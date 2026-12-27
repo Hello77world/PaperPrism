@@ -448,6 +448,24 @@ def diag_pdf_empty_text() -> ErrorDiagnostic:
     )
 
 
+def diag_scanned_requires_vision() -> ErrorDiagnostic:
+    return ErrorDiagnostic(
+        code="pdf_scanned_requires_vision",
+        title="扫描版 PDF 需要开启视觉增强或切换至支持视觉的模型",
+        message="检测到该文档为扫描版或纯图片 PDF（可提取文字极少），纯文本模式下无法直接读取扫描页内容，请开启视觉直读模式。",
+        causes=[
+            "该 PDF 为扫描件或图片封装文档，缺少完整内嵌文字层。",
+            "当前使用的是纯文本模型（如 DeepSeek），或在「模型设置」中关闭了「多模态视觉增强」。",
+        ],
+        solutions=[
+            "点击「打开模型设置」，切换到原生支持多模态视觉的模型（如 Google Gemini 2.5 Flash / Pro）。",
+            "若使用自定义 OpenAI 兼容视觉模型（如 GPT-4o / GLM-4V / Qwen-VL），请在「模型设置」中开启「多模态视觉增强」后重试。",
+        ],
+        retryable=True,
+        action="open_settings",
+    )
+
+
 def diag_missing_api_key(provider: str, message: str | None = None) -> ErrorDiagnostic:
     prov_label = {"gemini": "Gemini", "deepseek": "DeepSeek"}.get(provider.lower(), provider)
     return ErrorDiagnostic(

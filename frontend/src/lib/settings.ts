@@ -129,7 +129,79 @@ function sanitizeProfile(provider: LlmProvider, raw: Partial<ProviderProfile> | 
   };
 }
 
-export function loadAllProviderProfiles(): StoredLlmConfig {
+type SecretKeyMap = Record<LlmProvider, string>;
+
+const EMPTY_SECRET_KEYS: SecretKeyMap = {
+  gemini: '',
+  deepseek: '',
+  openai_compatible: '',
+};
+
+let secureKeysCache: SecretKeyMap = { ...EMPTY_SECRET_KEYS };
+let secureKeysHydrated = false;
+let dpapiVerifiedActive = false;
+
+export function hasDesktopSecureStorage(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.pywebview?.api?.secure_load_secrets === 'function' &&
+    typeof window.pywebview?.api?.secure_save_secrets === 'function'
+  );
+}
+
+export function isDpapiProtected(): boolean {
+  return dpapiVerifiedActive || hasDesktopSecureStorage();
+}
+
+function stripSensitiveKeys(config: StoredLlmConfig): StoredLlmConfig {
+  return {
+    activeProvider: config.activeProvider,
+    profiles: {
+      gemini: { ...config.profiles.gemini, apiKey: '' },
+      deepseek: { ...config.profiles.deepseek, apiKey: '' },
+      openai_compatible: { ...config.profiles.openai_compatible, apiKey: '' },
+    },
+  };
+}
+
+function extractSecretKeys(config: StoredLlmConfig): SecretKeyMap {
+  return {
+    gemini: config.profiles.gemini.apiKey || '',
+    deepseek: config.profiles.deepseek.apiKey || '',
+    openai_compatible: config.profiles.openai_compatible.apiKey || '',
+  };
+}
+
+function parseSecretsJson(rawJson: string): Partial<SecretKeyMap> {
+  if (!rawJson || !rawJson.trim()) return {};
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Partial<SecretKeyMap> = {};
+    const nestedProfiles =
+      parsed.profiles && typeof parsed.profiles === 'object'
+        ? (parsed.profiles as Record<string, Record<string, unknown>>)
+        : null;
+    for (const p of ['gemini', 'deepseek', 'openai_compatible'] as const) {
+      if (typeof parsed[p] === 'string') {
+        out[p] = parsed[p] as string;
+      } else if (nestedProfiles && typeof nestedProfiles[p]?.apiKey === 'string') {
+        out[p] = nestedProfiles[p].apiKey as string;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function readLocalStorageRawConfig(): {
+  config: StoredLlmConfig;
+  hadLegacyV1: boolean;
+  hadPlaintextKeys: boolean;
+} {
+  let hadLegacyV1 = false;
+  let hadPlaintextKeys = false;
   try {
     const rawV2 = window.localStorage.getItem(PROFILES_STORAGE_KEY);
     if (rawV2) {
@@ -137,7 +209,7 @@ export function loadAllProviderProfiles(): StoredLlmConfig {
       const activeProvider: LlmProvider = isValidProvider(parsed.activeProvider)
         ? parsed.activeProvider
         : 'gemini';
-      return {
+      const config: StoredLlmConfig = {
         activeProvider,
         profiles: {
           gemini: sanitizeProfile('gemini', parsed.profiles?.gemini),
@@ -148,11 +220,21 @@ export function loadAllProviderProfiles(): StoredLlmConfig {
           ),
         },
       };
+      hadPlaintextKeys = Boolean(
+        config.profiles.gemini.apiKey.trim() ||
+          config.profiles.deepseek.apiKey.trim() ||
+          config.profiles.openai_compatible.apiKey.trim()
+      );
+      if (window.localStorage.getItem(LEGACY_STORAGE_KEY)) {
+        hadLegacyV1 = true;
+      }
+      return { config, hadLegacyV1, hadPlaintextKeys };
     }
 
     // Seamless migration from v1 single-object settings
     const rawV1 = window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (rawV1) {
+      hadLegacyV1 = true;
       const parsed = JSON.parse(rawV1) as Partial<LlmSettings>;
       const provider: LlmProvider = isValidProvider(parsed.provider) ? parsed.provider : 'gemini';
       const migrated = createDefaultStoredConfig();
@@ -164,16 +246,201 @@ export function loadAllProviderProfiles(): StoredLlmConfig {
         useVision: parsed.useVision,
         reasoningEffort: parsed.reasoningEffort,
       });
-      saveAllProviderProfiles(migrated);
-      return migrated;
+      hadPlaintextKeys = Boolean(migrated.profiles[provider].apiKey.trim());
+      if (!hasDesktopSecureStorage()) {
+        try {
+          window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(migrated));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      return { config: migrated, hadLegacyV1, hadPlaintextKeys };
     }
   } catch {
     // Ignore parse/storage errors
   }
-  return createDefaultStoredConfig();
+  return { config: createDefaultStoredConfig(), hadLegacyV1, hadPlaintextKeys };
+}
+
+function persistSecretsToDesktopDpapi(keys: SecretKeyMap): void {
+  const api = typeof window !== 'undefined' ? window.pywebview?.api : undefined;
+  if (!api?.secure_save_secrets) return;
+  const hasAny = Boolean(
+    keys.gemini.trim() || keys.deepseek.trim() || keys.openai_compatible.trim()
+  );
+  if (!hasAny && api.secure_clear_secrets) {
+    void api.secure_clear_secrets().catch(() => {
+      // Ignore cleanup errors
+    });
+    return;
+  }
+  void api
+    .secure_save_secrets(JSON.stringify(keys))
+    .then((res) => {
+      if (res?.ok && res.dpapi) {
+        dpapiVerifiedActive = true;
+      }
+    })
+    .catch(() => {
+      // Keep in-memory cache; never fall back to plaintext localStorage on desktop
+    });
+}
+
+export interface SecureHydrationResult {
+  settings: LlmSettings;
+  dpapiActive: boolean;
+  migrated: boolean;
+}
+
+/**
+ * Hydrate API keys from Windows DPAPI encrypted storage on desktop startup.
+ * Automatically migrates any legacy plaintext keys found in localStorage into DPAPI
+ * and wipes plaintext keys from localStorage immediately.
+ */
+export async function hydrateSettingsFromSecureStorage(): Promise<SecureHydrationResult> {
+  const api = typeof window !== 'undefined' ? window.pywebview?.api : undefined;
+  if (!api?.secure_load_secrets || !api?.secure_save_secrets) {
+    return {
+      settings: loadLlmSettings(),
+      dpapiActive: false,
+      migrated: false,
+    };
+  }
+
+  const { config: rawLocal, hadLegacyV1, hadPlaintextKeys } = readLocalStorageRawConfig();
+  const localKeys = extractSecretKeys(rawLocal);
+
+  let dpapiKeys: Partial<SecretKeyMap> = {};
+  let loadOk = false;
+  let loadDpapi = false;
+
+  try {
+    const loaded = await api.secure_load_secrets();
+    loadOk = Boolean(loaded?.ok);
+    loadDpapi = Boolean(loaded?.dpapi);
+    if (loaded?.ok && loaded.exists && loaded.secrets_json) {
+      dpapiKeys = parseSecretsJson(loaded.secrets_json);
+    }
+  } catch {
+    loadOk = false;
+  }
+
+  const mergedKeys: SecretKeyMap = {
+    gemini: (dpapiKeys.gemini ?? '').trim() || localKeys.gemini.trim(),
+    deepseek: (dpapiKeys.deepseek ?? '').trim() || localKeys.deepseek.trim(),
+    openai_compatible:
+      (dpapiKeys.openai_compatible ?? '').trim() || localKeys.openai_compatible.trim(),
+  };
+
+  secureKeysCache = { ...mergedKeys };
+  secureKeysHydrated = true;
+  if (loadOk && loadDpapi) {
+    dpapiVerifiedActive = true;
+  }
+
+  let migrated = false;
+  if (hadPlaintextKeys) {
+    try {
+      const saveRes = await api.secure_save_secrets(JSON.stringify(mergedKeys));
+      if (saveRes?.ok) {
+        if (saveRes.dpapi) {
+          dpapiVerifiedActive = true;
+        }
+        migrated = true;
+        try {
+          window.localStorage.setItem(
+            PROFILES_STORAGE_KEY,
+            JSON.stringify(stripSensitiveKeys(rawLocal))
+          );
+          window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+        } catch {
+          // Ignore localStorage write errors
+        }
+      }
+    } catch {
+      // Keep keys in memory if migration save fails
+    }
+  } else if (loadOk && hadLegacyV1) {
+    try {
+      window.localStorage.setItem(
+        PROFILES_STORAGE_KEY,
+        JSON.stringify(stripSensitiveKeys(rawLocal))
+      );
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {
+      // Ignore localStorage cleanup errors
+    }
+  }
+
+  const finalConfig: StoredLlmConfig = {
+    activeProvider: rawLocal.activeProvider,
+    profiles: {
+      gemini: { ...rawLocal.profiles.gemini, apiKey: mergedKeys.gemini },
+      deepseek: { ...rawLocal.profiles.deepseek, apiKey: mergedKeys.deepseek },
+      openai_compatible: {
+        ...rawLocal.profiles.openai_compatible,
+        apiKey: mergedKeys.openai_compatible,
+      },
+    },
+  };
+
+  return {
+    settings: profileToLlmSettings(
+      finalConfig.activeProvider,
+      finalConfig.profiles[finalConfig.activeProvider]
+    ),
+    dpapiActive: dpapiVerifiedActive || (loadOk && loadDpapi),
+    migrated,
+  };
+}
+
+export function loadAllProviderProfiles(): StoredLlmConfig {
+  const { config } = readLocalStorageRawConfig();
+  if (secureKeysHydrated || hasDesktopSecureStorage()) {
+    return {
+      activeProvider: config.activeProvider,
+      profiles: {
+        gemini: {
+          ...config.profiles.gemini,
+          apiKey: secureKeysHydrated
+            ? secureKeysCache.gemini
+            : secureKeysCache.gemini || config.profiles.gemini.apiKey,
+        },
+        deepseek: {
+          ...config.profiles.deepseek,
+          apiKey: secureKeysHydrated
+            ? secureKeysCache.deepseek
+            : secureKeysCache.deepseek || config.profiles.deepseek.apiKey,
+        },
+        openai_compatible: {
+          ...config.profiles.openai_compatible,
+          apiKey: secureKeysHydrated
+            ? secureKeysCache.openai_compatible
+            : secureKeysCache.openai_compatible || config.profiles.openai_compatible.apiKey,
+        },
+      },
+    };
+  }
+  return config;
 }
 
 export function saveAllProviderProfiles(config: StoredLlmConfig): void {
+  const keys = extractSecretKeys(config);
+  secureKeysCache = { ...keys };
+
+  if (hasDesktopSecureStorage()) {
+    secureKeysHydrated = true;
+    try {
+      // Desktop mode: NEVER store plaintext apiKey in WebView localStorage
+      window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(stripSensitiveKeys(config)));
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {
+      // Ignore storage quota errors
+    }
+    persistSecretsToDesktopDpapi(keys);
+    return;
+  }
+
   try {
     window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(config));
   } catch {
@@ -215,19 +482,23 @@ export function saveLlmSettings(settings: LlmSettings): void {
 
 export function clearAllApiKeys(): StoredLlmConfig {
   const all = loadAllProviderProfiles();
-  const cleared: StoredLlmConfig = {
-    activeProvider: all.activeProvider,
-    profiles: {
-      gemini: { ...all.profiles.gemini, apiKey: '' },
-      deepseek: { ...all.profiles.deepseek, apiKey: '' },
-      openai_compatible: { ...all.profiles.openai_compatible, apiKey: '' },
-    },
-  };
-  saveAllProviderProfiles(cleared);
+  secureKeysCache = { ...EMPTY_SECRET_KEYS };
+  const cleared: StoredLlmConfig = stripSensitiveKeys(all);
   try {
+    window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(cleared));
     window.localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {
     // Ignore storage errors
+  }
+  const api = typeof window !== 'undefined' ? window.pywebview?.api : undefined;
+  if (api?.secure_clear_secrets) {
+    void api.secure_clear_secrets().catch(() => {
+      // Ignore cleanup errors
+    });
+  } else if (api?.secure_save_secrets) {
+    void api.secure_save_secrets(JSON.stringify(EMPTY_SECRET_KEYS)).catch(() => {
+      // Ignore cleanup errors
+    });
   }
   return cleared;
 }

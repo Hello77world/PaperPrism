@@ -32,4 +32,28 @@ export default defineConfig({
   optimizeDeps: {
     include: ['pdfjs-dist'],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/pdfjs-dist') || id.includes('node_modules\\pdfjs-dist')) {
+            return 'vendor-pdfjs';
+          }
+          if (id.includes('node_modules/@xyflow') || id.includes('node_modules\\@xyflow')) {
+            return 'vendor-xyflow';
+          }
+          if (id.includes('node_modules/katex') || id.includes('node_modules\\katex')) {
+            return 'vendor-katex';
+          }
+          if (
+            id.includes('node_modules/lucide-react') ||
+            id.includes('node_modules\\lucide-react')
+          ) {
+            return 'vendor-icons';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });

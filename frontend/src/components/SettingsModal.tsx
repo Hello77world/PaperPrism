@@ -31,6 +31,8 @@ import type {
 } from '../types';
 import {
   clearAllApiKeys,
+  hasDesktopSecureStorage,
+  isDpapiProtected,
   loadAllProviderProfiles,
   profileToLlmSettings,
   PROVIDER_PRESETS,
@@ -225,7 +227,12 @@ export function SettingsModal({
           .then((info) => setDesktopInfo(info))
           .catch(() => setDesktopInfo(null));
       } else if (window.pywebview?.api?.open_data_dir) {
-        setDesktopInfo({ is_desktop: true, portable_mode: false, version: '1.2' });
+        setDesktopInfo({
+          is_desktop: true,
+          portable_mode: false,
+          dpapi_available: hasDesktopSecureStorage(),
+          version: '1.3.0',
+        });
       } else {
         setDesktopInfo(null);
       }
@@ -525,7 +532,7 @@ export function SettingsModal({
     if (!fn) return;
     try {
       const res = await fn();
-      if (res?.ok) {
+      if (res?.ok || res?.opened) {
         setUtilityFeedback({
           type: 'ok',
           text: res.path ? `已打开本地数据目录：${res.path}` : '已打开本地数据目录。',
@@ -548,6 +555,7 @@ export function SettingsModal({
   const canOpenDesktopDataDir = Boolean(
     typeof window !== 'undefined' && window.pywebview?.api?.open_data_dir
   );
+  const dpapiEnabled = Boolean(desktopInfo?.dpapi_available || isDpapiProtected());
 
   const canQueryRemote = Boolean(draft.apiKey.trim()) || hasMatchingEnvKey;
 
@@ -1081,12 +1089,29 @@ export function SettingsModal({
 
           {/* Desktop Local Data Directory & Privacy Controls */}
           <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3 space-y-2.5">
+            {dpapiEnabled && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/90 dark:border-emerald-500/35 text-[11.5px] font-semibold text-emerald-800 dark:text-emerald-200">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>已启用 Windows DPAPI 本机加密存储（WebView 缓存无明文 Key）</span>
+              </div>
+            )}
+
             <div className="flex items-start justify-between flex-wrap gap-3">
               <div className="flex items-start gap-2 min-w-0 flex-1">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div className="text-xs text-ink-600 dark:text-slate-300 leading-relaxed">
                   <span>
-                    安全说明：API Key 仅保存在本机用户数据隔离区的 <code className="font-mono">localStorage</code> 中，仅随请求头临时透传，绝不会写入服务端数据库。
+                    {dpapiEnabled ? (
+                      <>
+                        安全说明：所有厂商的 API Key 均通过 Windows DPAPI 绑定当前系统账户加密保存于本地隔离数据区，WebView{' '}
+                        <code className="font-mono">localStorage</code> 不落盘明文密钥；仅在调用模型时随请求头临时透传，绝不会写入服务端数据库。
+                      </>
+                    ) : (
+                      <>
+                        安全说明：API Key 仅保存在本机用户数据隔离区的{' '}
+                        <code className="font-mono">localStorage</code> 中，仅随请求头临时透传，绝不会写入服务端数据库。
+                      </>
+                    )}
                   </span>
                   {desktopInfo?.is_desktop && (
                     <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-700 text-[10px] font-mono text-ink-600 dark:text-slate-300">

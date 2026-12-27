@@ -9,10 +9,13 @@ import {
   Home,
   Library,
   Loader2,
+  Quote,
   RefreshCw,
+  ScanEye,
   Settings2,
   Sparkles,
   Square,
+  Star,
 } from 'lucide-react';
 import type {
   ActualSpentInfo,
@@ -50,6 +53,8 @@ interface TopBarProps {
   onReanalyze: () => void;
   onStopAnalysis: () => void;
   onExportMarkdown: () => void;
+  onCopyBibTeX?: () => Promise<boolean> | boolean | void;
+  onToggleFavorite?: () => void;
   onOpenSettings: () => void;
   settings: LlmSettings;
   themeMode: ThemeMode;
@@ -131,6 +136,8 @@ export function TopBar({
   onReanalyze,
   onStopAnalysis,
   onExportMarkdown,
+  onCopyBibTeX,
+  onToggleFavorite,
   onOpenSettings,
   settings,
   themeMode,
@@ -138,6 +145,7 @@ export function TopBar({
 }: TopBarProps) {
   const [usageOpen, setUsageOpen] = useState(false);
   const [domainMenuOpen, setDomainMenuOpen] = useState(false);
+  const [bibtexCopied, setBibtexCopied] = useState(false);
   const usageRef = useRef<HTMLDivElement | null>(null);
   const domainMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -205,12 +213,38 @@ export function TopBar({
         <div className="h-4 w-px bg-paper-200 dark:bg-slate-700 mx-0.5 shrink-0" />
 
         <div className="flex items-center gap-2 min-w-0">
+          {paper && onToggleFavorite && (
+            <button
+              type="button"
+              onClick={onToggleFavorite}
+              className={`p-1 rounded-lg transition-colors shrink-0 ${
+                paper.is_favorite
+                  ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/15'
+                  : 'text-ink-400 dark:text-slate-500 hover:text-amber-500 hover:bg-paper-100 dark:hover:bg-slate-800'
+              }`}
+              title={paper.is_favorite ? '取消收藏' : '收藏论文'}
+              aria-label={paper.is_favorite ? '取消收藏' : '收藏论文'}
+            >
+              <Star className={`w-3.5 h-3.5 ${paper.is_favorite ? 'fill-current' : ''}`} />
+            </button>
+          )}
+
           <h1
             className="text-sm font-semibold text-ink-900 dark:text-slate-100 truncate font-serif tracking-tight"
             title={displayTitle}
           >
             {displayTitle}
           </h1>
+
+          {paper?.is_scanned && (
+            <span
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-medium whitespace-nowrap shrink-0 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35"
+              title="该 PDF 为扫描图像版，支持视觉直读模式解析"
+            >
+              <ScanEye className="w-3 h-3 shrink-0" />
+              <span>扫描版 PDF（视觉直读）</span>
+            </span>
+          )}
 
           {/* Domain Badge + Re-analyze Preset Switcher */}
           <div ref={domainMenuRef} className="relative shrink-0 hidden lg:block">
@@ -470,12 +504,39 @@ export function TopBar({
           <span className="hidden lg:inline">重新解析</span>
         </button>
 
+        {onCopyBibTeX && (
+          <button
+            type="button"
+            disabled={!paper}
+            onClick={async () => {
+              const ok = await onCopyBibTeX();
+              if (ok !== false) {
+                setBibtexCopied(true);
+                window.setTimeout(() => setBibtexCopied(false), 1800);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+              bibtexCopied
+                ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+            }`}
+            title="一键复制 BibTeX 引用格式（适配 Zotero / Obsidian / Overleaf）"
+          >
+            {bibtexCopied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Quote className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden xl:inline">{bibtexCopied ? '已复制' : '复制 BibTeX'}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onExportMarkdown}
           disabled={!analysis}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-          title="导出 Markdown 笔记"
+          title="导出 Obsidian / Notion 友好 Markdown 笔记（含 YAML Frontmatter 与 BibTeX）"
         >
           <Download className="w-3.5 h-3.5" />
           <span className="hidden lg:inline">导出 MD</span>

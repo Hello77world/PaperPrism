@@ -2125,3 +2125,578 @@ def test_interdisciplinary_and_chinese_section_caption_parsing() -> None:
     )
     assert pages == [2, 4, 3]
 
+
+def test_v13_tags_favorites_persistence_and_filtering(client: TestClient) -> None:
+    up1 = client.post(
+        "/api/papers/upload",
+        files={"file": ("tag_paper_1.pdf", _make_sample_pdf_bytes("Tagging & Favorites Paper One"), "application/pdf")},
+    )
+    assert up1.status_code == 200
+    d1 = up1.json()
+    pid1 = d1["id"]
+    assert d1["tags"] == []
+    assert d1["is_favorite"] is False
+    assert d1["is_scanned"] is False
+    assert d1["estimated_tokens"] > 0
+
+    up2 = client.post(
+        "/api/papers/upload",
+        files={"file": ("tag_paper_2.pdf", _make_sample_pdf_bytes("Tagging & Favorites Paper Two"), "application/pdf")},
+    )
+    assert up2.status_code == 200
+    pid2 = up2.json()["id"]
+
+    # Update tags (with duplicates, empty strings, excessive whitespace & >32 char tag) + favorite
+    long_tag = "A" * 50
+    patch_resp = client.patch(
+        f"/api/papers/{pid1}/meta",
+        json={
+            "tags": ["  NLP ", "nlp", "", "   ", "必读精读", long_tag],
+            "is_favorite": True,
+        },
+    )
+    assert patch_resp.status_code == 200
+    updated = patch_resp.json()
+    assert updated["id"] == pid1
+    assert updated["is_favorite"] is True
+    assert updated["tags"] == ["NLP", "必读精读", "A" * 32]
+    assert updated["estimated_tokens"] > 0
+
+    # Partial PATCH: toggling favorite only must preserve tags
+    patch_fav_only = client.patch(f"/api/papers/{pid1}/meta", json={"is_favorite": True})
+    assert patch_fav_only.status_code == 200
+    assert patch_fav_only.json()["tags"] == ["NLP", "必读精读", "A" * 32]
+
+    # Detail response exposes tags/is_favorite/is_scanned/estimated_tokens on both root & paper object
+    detail = client.get(f"/api/papers/{pid1}").json()
+    assert detail["tags"] == ["NLP", "必读精读", "A" * 32]
+    assert detail["is_favorite"] is True
+    assert detail["is_scanned"] is False
+    assert detail["estimated_tokens"] > 0
+    assert detail["paper"]["tags"] == detail["tags"]
+    assert detail["paper"]["is_favorite"] is True
+
+    # Library filtering by favorite & tag
+    fav_list = client.get("/api/papers", params={"favorite": "true"}).json()
+    assert [p["id"] for p in fav_list] == [pid1]
+
+    tag_list = client.get("/api/papers", params={"tag": "nlp"}).json()
+    assert [p["id"] for p in tag_list] == [pid1]
+
+    unfav_list = client.get("/api/papers", params={"favorite": "false"}).json()
+    assert [p["id"] for p in unfav_list] == [pid2]
+
+    # 404 on missing paper
+    assert client.patch("/api/papers/nonexistent_id/meta", json={"is_favorite": True}).status_code == 404
+
+
+def test_v13_multidisciplinary_demos_real_anchors_and_figures(client: TestClient) -> None:
+    from backend.services.demo_paper import DEMO_BIOMED_ID, DEMO_ECON_ID
+
+    demos_resp = client.get("/api/papers/demos")
+    assert demos_resp.status_code == 200
+    demos = demos_resp.json()
+    assert len(demos) == 3
+    demo_ids = [d["id"] for d in demos]
+    assert demo_ids == [DEMO_PAPER_ID, DEMO_BIOMED_ID, DEMO_ECON_ID]
+    for d in demos:
+        assert d["title"]
+        assert d["domain"] in ("ai_cs", "biomed", "econ_social")
+        assert d["domain_label"]
+        assert d["summary"]
+        assert d["badge"]
+
+    # Empty POST /api/papers/demo stays 100% backward compatible (returns demo-gsca-v1)
+    default_demo = client.post("/api/papers/demo")
+    assert default_demo.status_code == 200
+    assert default_demo.json()["id"] == DEMO_PAPER_ID
+
+    # Invalid demo_id returns 404
+    assert client.post("/api/papers/demo", json={"demo_id": "demo-unknown-v9"}).status_code == 404
+
+    expected_specs = [
+        (DEMO_PAPER_ID, "ai_cs", "architecture", "network_architecture"),
+        (DEMO_BIOMED_ID, "biomed", "clinical_study", "experimental_protocol"),
+        (DEMO_ECON_ID, "econ_social", "empirical_analysis", "research_framework"),
+    ]
+    for demo_id, exp_domain, exp_type, exp_mode in expected_specs:
+        load_resp = client.post("/api/papers/demo", json={"demo_id": demo_id})
+        assert load_resp.status_code == 200
+        meta = load_resp.json()
+        assert meta["id"] == demo_id
+        assert meta["cached_analysis"] is True
+        assert meta["page_count"] == 2
+        assert meta["is_scanned"] is False
+        assert meta["estimated_tokens"] > 0
+
+        detail = client.get(f"/api/papers/{demo_id}").json()
+        blocks = detail["blocks"]
+        assert len(blocks) >= 12
+        analysis = detail["analysis"]
+        assert analysis is not None
+        assert analysis["paper_meta"]["domain"] == exp_domain
+        assert analysis["paper_meta"]["paper_type"] == exp_type
+        assert analysis["architecture_graph"]["diagram_mode"] == exp_mode
+
+        nodes = analysis["architecture_graph"]["nodes"]
+        assert 6 <= len(nodes) <= 10
+        node_ids = {n["id"] for n in nodes}
+        for n in nodes:
+            assert n["group"]
+            assert len(n["anchor_ids"]) >= 1
+            for aid in n["anchor_ids"]:
+                assert aid in blocks, f"{demo_id} node {n['id']} invalid anchor {aid}"
+                bbox = blocks[aid]["bbox"]
+                assert len(bbox) == 4 and all(0.0 <= c <= 1.0 for c in bbox)
+
+        for e in analysis["architecture_graph"]["edges"]:
+            assert e["source"] in node_ids and e["target"] in node_ids
+
+        statuses = set()
+        for inn in analysis["innovations"]:
+            statuses.add(inn["status"])
+            assert inn["verification_reason"]
+            assert len(inn["claim_anchors"]) >= 1
+            for aid in inn["claim_anchors"] + inn["ablation_anchors"]:
+                assert aid in blocks
+            for nid in inn["related_node_ids"]:
+                assert nid in node_ids
+        assert statuses == {"verified", "unverified"}
+
+        kinds = set()
+        for g in analysis["glossary_and_symbols"]:
+            kinds.add(g["kind"])
+            assert g["first_anchor"] in blocks
+        assert kinds == {"paper_term", "symbol"}
+
+        # Real PDF & extracted vector figure served cleanly
+        pdf_resp = client.get(f"/api/papers/{demo_id}/pdf")
+        assert pdf_resp.status_code == 200 and pdf_resp.content.startswith(b"%PDF")
+        assert len(detail["figures"]) >= 1
+        fig_resp = client.get(detail["figures"][0]["image_url"])
+        assert fig_resp.status_code == 200 and fig_resp.content.startswith(b"\x89PNG")
+
+
+def _make_scanned_pdf_bytes(page_count: int = 12) -> bytes:
+    """Create a multi-page image-only/vector-only scanned PDF with zero extractable text."""
+    doc = fitz.open()
+    try:
+        for i in range(page_count):
+            page = doc.new_page(width=612, height=792)
+            # Draw simple grayscale scanned-like rectangles without any text layer
+            page.draw_rect(fitz.Rect(60, 80, 550, 140), color=(0.2, 0.2, 0.2), fill=(0.94, 0.94, 0.94), width=1.0)
+            page.draw_rect(fitz.Rect(60, 180 + (i % 4) * 30, 520, 260 + (i % 4) * 30), color=(0.3, 0.3, 0.3), width=0.8)
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def test_v13_scanned_pdf_vision_direct_read_and_text_only_diagnostic(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.config import get_figures_dir
+
+    # 1. Upload 12-page scanned PDF -> must NOT block ingest, renders evenly sampled 10 PNGs
+    scanned_bytes = _make_scanned_pdf_bytes(page_count=12)
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("scanned_classic_1998.pdf", scanned_bytes, "application/pdf")},
+    )
+    assert up.status_code == 200
+    meta = up.json()
+    paper_id = meta["id"]
+    assert meta["is_scanned"] is True
+    assert meta["page_count"] == 12
+    assert meta["estimated_tokens"] >= 10000
+
+    # Verify 10 evenly sampled scan_p{page}.png files were created in get_figures_dir() / paper_id
+    fig_dir = get_figures_dir() / paper_id
+    scan_pngs = sorted(fig_dir.glob("scan_p*.png"))
+    assert len(scan_pngs) == 10
+    assert (fig_dir / "scan_p1.png").exists()
+    assert (fig_dir / "scan_p12.png").exists()
+
+    # Also verify direct parser return structure includes scanned_page_images
+    pdf_path = db.resolve_pdf_path(db.get_paper(paper_id)["pdf_path"], paper_id)
+    parsed_doc = PyMuPDFParser().parse(pdf_path, paper_id=paper_id, figures_dir=fig_dir)
+    assert parsed_doc.is_scanned is True
+    assert len(parsed_doc.scanned_page_images) == 10
+    assert parsed_doc.scanned_page_images[0]["page"] == 1
+    assert parsed_doc.scanned_page_images[-1]["page"] == 12
+    assert Path(parsed_doc.scanned_page_images[0]["path"]).exists()
+
+    # 2. Analyzing in pure-text mode (DeepSeek / use_vision=False) yields diag_scanned_requires_vision
+    err_sse = client.post(
+        f"/api/papers/{paper_id}/analyze",
+        json={"force": True, "language": "zh"},
+        headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-text-only"},
+    )
+    assert err_sse.status_code == 200
+    err_events = _parse_sse_events(err_sse.text)
+    assert err_events[-1][0] == "error"
+    assert err_events[-1][1]["code"] == "pdf_scanned_requires_vision"
+    assert err_events[-1][1]["action"] == "open_settings"
+    assert "视觉" in err_events[-1][1]["title"]
+
+    # 3. Analyzing with vision-enabled model (Gemini) enters Vision Direct-Read Mode for BOTH Stage 1 & Stage 2
+    vision_calls: list[dict[str, Any]] = []
+
+    class FakeScannedVisionClient:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            images_b64: list[tuple[str, str]] | None = None,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            vision_calls.append({"image_count": len(images_b64 or []), "user_prompt": user_prompt})
+            if len(vision_calls) == 1:
+                return (
+                    {
+                        "paper_meta": {
+                            "title": "Scanned Classic Control Theory Paper (1998)",
+                            "authors": ["J. Doe"],
+                            "domain": "engineering",
+                            "paper_type": "theoretical_modeling",
+                            "one_line_summary": "通过视觉直读解析扫描版经典控制理论论文。",
+                            "core_problem": "非线性系统的鲁棒稳定性证明。",
+                            "core_method": "构造 Lyapunov 能量函数并进行频域验证。",
+                        },
+                        "glossary_and_symbols": [
+                            {
+                                "id": "t1",
+                                "term": "Lyapunov Function",
+                                "kind": "paper_term",
+                                "plain_meaning": "李雅普诺夫函数",
+                                "context_meaning": "用于证明闭环系统全局渐近稳定性。",
+                                "first_anchor": "",
+                            }
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=13000, completion_tokens=500, total_tokens=13500),
+                )
+            return (
+                {
+                    "architecture_graph": {
+                        "diagram_title": "扫描版闭环控制系统框图",
+                        "diagram_mode": "system_workflow",
+                        "nodes": [
+                            {"id": f"n{i}", "label": f"环节 {i}", "diff_tag": "proposed" if i == 2 else "backbone", "group": "控制回路", "param_state": "none", "summary": f"s{i}", "anchor_ids": []}
+                            for i in range(1, 7)
+                        ],
+                        "edges": [{"id": f"e{i}", "source": f"n{i}", "target": f"n{i+1}", "kind": "flow"} for i in range(1, 6)],
+                    },
+                    "innovations": [
+                        {
+                            "id": "inn_s1",
+                            "title": "基于视觉直读识别的鲁棒控制律",
+                            "claim": "在有界扰动下保持闭环稳定。",
+                            "diff_from_baseline": "改进了传统线性反馈增益。",
+                            "related_node_ids": ["n2"],
+                            "ablation_evidence": "仿真曲线显示稳态误差收敛至零。",
+                            "status": "verified",
+                            "verification_reason": "扫描页仿真图给出了与传统 PID 的定量对比。",
+                            "claim_anchors": [],
+                            "ablation_anchors": [],
+                        }
+                    ],
+                },
+                TokenUsage(prompt_tokens=14000, completion_tokens=900, total_tokens=14900),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeScannedVisionClient())
+    ok_sse = client.post(
+        f"/api/papers/{paper_id}/analyze",
+        json={"force": True, "language": "zh"},
+        headers={
+            "X-LLM-Provider": "gemini",
+            "X-LLM-Api-Key": "AIza-scan-vision",
+            "X-LLM-Model": "gemini-2.5-flash",
+        },
+    )
+    assert ok_sse.status_code == 200
+    events = _parse_sse_events(ok_sse.text)
+    assert events[-1][0] == "done"
+    assert any(
+        ev == "stage" and "扫描版 PDF 已自动启用视觉直读模式" in data.get("message", "")
+        for ev, data in events
+    )
+    assert len(vision_calls) == 2
+    assert vision_calls[0]["image_count"] == 10  # Stage 1 got 10 scanned page images
+    assert vision_calls[1]["image_count"] == 10  # Stage 2 got 10 scanned page images
+    assert events[-1][1]["analysis"]["paper_meta"]["title"] == "Scanned Classic Control Theory Paper (1998)"
+
+
+def test_v13_explain_selection_and_translate_mock_llm(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    demo = client.post("/api/papers/demo").json()
+    paper_id = demo["id"]
+
+    # Empty/whitespace selection rejected with 400
+    empty_resp = client.post(
+        f"/api/papers/{paper_id}/explain-selection",
+        json={"selected_text": "   ", "page": 1, "mode": "explain"},
+        headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test"},
+    )
+    assert empty_resp.status_code == 400
+
+    captured: list[dict[str, Any]] = []
+
+    class FakeExplainClient:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            captured.append({"config": config, "system": system_prompt, "user": user_prompt})
+            if "精准学术翻译" in user_prompt:
+                return (
+                    {"answer": "**译文**：自适应路由门控为每个词元预测标量显著性分数 $g_t$。"},
+                    TokenUsage(prompt_tokens=400, completion_tokens=80, total_tokens=480),
+                )
+            return (
+                {"answer": "该公式定义了自适应路由门控（ARG）的打分机制，通过 $\\rho$ 控制保留的 Top-k 键值比例。"},
+                TokenUsage(prompt_tokens=420, completion_tokens=90, total_tokens=510),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeExplainClient())
+
+    # 1. Explain mode with X-LLM-* headers (priority over body)
+    exp_resp = client.post(
+        f"/api/papers/{paper_id}/explain-selection",
+        json={
+            "selected_text": "g_t = sigmoid( (h_t * W_r) / tau )",
+            "page": 1,
+            "mode": "explain",
+            "provider": "gemini",
+            "api_key": "should-not-override-header",
+        },
+        headers={
+            "X-LLM-Provider": "deepseek",
+            "X-LLM-Api-Key": "sk-header-priority",
+            "X-LLM-Model": "deepseek-chat",
+        },
+    )
+    assert exp_resp.status_code == 200
+    exp_data = exp_resp.json()
+    assert exp_data["mode"] == "explain"
+    assert exp_data["page"] == 1
+    assert "自适应路由门控" in exp_data["answer"]
+    assert captured[-1]["config"].provider == "deepseek"
+    assert captured[-1]["config"].api_key == "sk-header-priority"
+    assert "Gated Sparse-Context Attention" in captured[-1]["user"]
+    assert "Adaptive Router Gate" in captured[-1]["user"]
+
+    # 2. Translate mode using body fallback credentials + overly long selection safely truncated
+    huge_selection = "Adaptive Router Gate predicts a scalar saliency score. " * 80
+    assert len(huge_selection) > 2500
+    tr_resp = client.post(
+        f"/api/papers/{paper_id}/explain-selection",
+        json={
+            "selected_text": huge_selection,
+            "page": 2,
+            "mode": "translate",
+            "provider": "deepseek",
+            "api_key": "sk-body-fallback",
+        },
+    )
+    assert tr_resp.status_code == 200
+    tr_data = tr_resp.json()
+    assert tr_data["mode"] == "translate"
+    assert tr_data["page"] == 2
+    assert len(tr_data["selected_text"]) <= 2000
+    assert "译文" in tr_data["answer"]
+    assert captured[-1]["config"].api_key == "sk-body-fallback"
+
+
+def test_v13_paper_chat_retrieval_and_real_anchor_resolution(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    demo = client.post("/api/papers/demo").json()
+    paper_id = demo["id"]
+    detail = client.get(f"/api/papers/{paper_id}").json()
+    blocks = detail["blocks"]
+
+    # Find real block IDs on page 2 for Load-Balancing Loss and Table 2
+    eq3_bid = next(bid for bid, b in blocks.items() if "lambda_bal = 0.02" in b["text"])
+    tab2_bid = next(bid for bid, b in blocks.items() if "Router Collapse Rate" in b["text"])
+
+    # Empty question rejected with 400
+    assert (
+        client.post(
+            f"/api/papers/{paper_id}/chat",
+            json={"question": "   "},
+            headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-chat"},
+        ).status_code
+        == 400
+    )
+
+    captured_prompts: list[str] = []
+
+    class FakeChatClient:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            captured_prompts.append(user_prompt)
+            return (
+                {
+                    "answer": f"根据公式 Eq. (3) [{eq3_bid}]，负载均衡损失系数 $\\lambda_{{bal}}=0.02$；关闭后路由坍缩率从 1.2% 飙升至 34.8% [{tab2_bid}]。",
+                    "cited_block_ids": [eq3_bid, "p99_fake_block", tab2_bid],
+                    "suggested_followups": [
+                        "如果将 rho 从 0.25 调低到 0.10，LongBench 检索精度会如何变化？",
+                        "Local Window Fusion 的窗口大小 w=128 对短序列延迟有何影响？",
+                        "GSCA 在 128k 长度下相比 StreamingLLM 的核心优势是什么？",
+                    ],
+                },
+                TokenUsage(prompt_tokens=900, completion_tokens=220, total_tokens=1120),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeChatClient())
+    resp = client.post(
+        f"/api/papers/{paper_id}/chat",
+        json={
+            "question": "Table 2 中关闭 Load-Balancing Loss 后路由坍缩率变化了多少？",
+            "history": [
+                {"role": "user", "content": "这篇论文提出了什么核心架构？"},
+                {"role": "assistant", "content": "提出了门控稀疏上下文注意力 GSCA。"},
+            ],
+        },
+        headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-chat-test"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # Verify retriever surfaced both relevant blocks with [BLOCK_ID|p.X] tags in prompt
+    assert f"[{eq3_bid}|p.2]" in captured_prompts[-1]
+    assert f"[{tab2_bid}|p.2]" in captured_prompts[-1]
+
+    # Verify fake block_id was filtered out and real anchors carry accurate page, bbox, quote
+    assert "34.8%" in data["answer"]
+    anchors = data["anchors"]
+    anchor_ids = [a["block_id"] for a in anchors]
+    assert anchor_ids == [eq3_bid, tab2_bid]
+    for a in anchors:
+        real_blk = blocks[a["block_id"]]
+        assert a["page"] == real_blk["page"]
+        assert a["bbox"] == real_blk["bbox"]
+        assert len(a["bbox"]) == 4
+        assert a["quote"] and a["quote"][:20] in real_blk["text"]
+
+    assert 2 <= len(data["suggested_followups"]) <= 3
+
+
+def test_v13_token_and_cost_estimation(client: TestClient) -> None:
+    # 1. Short demo paper estimation across known and unknown models
+    demo = client.post("/api/papers/demo").json()
+    demo_id = demo["id"]
+
+    est_gm = client.post(
+        f"/api/papers/{demo_id}/estimate",
+        json={"provider": "gemini", "model": "gemini-2.5-flash", "use_vision": True},
+    )
+    assert est_gm.status_code == 200
+    d_gm = est_gm.json()
+    assert set(d_gm.keys()) == {
+        "paper_id",
+        "page_count",
+        "total_chars",
+        "is_scanned",
+        "estimated_input_tokens",
+        "estimated_output_tokens",
+        "vision_image_count",
+        "estimated_cost_usd",
+        "estimated_cost_cny",
+        "currency_note",
+        "warn_long_paper",
+    }
+    assert d_gm["paper_id"] == demo_id
+    assert d_gm["page_count"] == 2
+    assert d_gm["total_chars"] > 1000
+    assert d_gm["is_scanned"] is False
+    assert d_gm["estimated_input_tokens"] > 2000
+    assert d_gm["estimated_output_tokens"] > 2000
+    assert 1 <= d_gm["vision_image_count"] <= 3
+    assert d_gm["estimated_cost_usd"] is not None and d_gm["estimated_cost_usd"] > 0
+    assert d_gm["estimated_cost_cny"] is not None and d_gm["estimated_cost_cny"] > d_gm["estimated_cost_usd"]
+    assert d_gm["warn_long_paper"] is False
+
+    # DeepSeek forces vision_image_count=0 and computes cost
+    est_ds = client.post(
+        f"/api/papers/{demo_id}/estimate",
+        json={"provider": "deepseek", "model": "deepseek-chat", "use_vision": True},
+    ).json()
+    assert est_ds["vision_image_count"] == 0
+    assert est_ds["estimated_cost_usd"] is not None and est_ds["estimated_cost_cny"] is not None
+
+    # Unknown custom model returns null cost but still accurate token estimates
+    est_unk = client.post(
+        f"/api/papers/{demo_id}/estimate",
+        json={"provider": "openai_compatible", "model": "my-private-finetune-70b", "use_vision": False},
+    ).json()
+    assert est_unk["estimated_input_tokens"] > 0
+    assert est_unk["estimated_output_tokens"] > 0
+    assert est_unk["estimated_cost_usd"] is None
+    assert est_unk["estimated_cost_cny"] is None
+    assert "暂无内置参考单价" in est_unk["currency_note"]
+
+    # 2. Long paper (>= 25 pages) triggers warn_long_paper=True
+    doc = fitz.open()
+    try:
+        for i in range(26):
+            p = doc.new_page(width=612, height=792)
+            p.insert_textbox(
+                fitz.Rect(50, 60, 560, 740),
+                f"Section {i + 1}: Long Academic Monograph Content. " + ("Empirical methodology and results. " * 20),
+                fontsize=10,
+                fontname="helv",
+            )
+        long_pdf_bytes = doc.tobytes()
+    finally:
+        doc.close()
+
+    up_long = client.post(
+        "/api/papers/upload",
+        files={"file": ("long_thesis_26p.pdf", long_pdf_bytes, "application/pdf")},
+    )
+    assert up_long.status_code == 200
+    long_id = up_long.json()["id"]
+
+    est_long = client.post(
+        f"/api/papers/{long_id}/estimate",
+        json={"provider": "gemini", "model": "gemini-2.5-pro", "use_vision": True},
+    ).json()
+    assert est_long["page_count"] == 26
+    assert est_long["warn_long_paper"] is True
+    assert est_long["estimated_cost_usd"] is not None
+    assert est_long["estimated_cost_cny"] is not None
+
+    # 3. Scanned 12-page PDF estimates 10 vision images
+    up_scan = client.post(
+        "/api/papers/upload",
+        files={"file": ("scan_est.pdf", _make_scanned_pdf_bytes(12), "application/pdf")},
+    )
+    assert up_scan.status_code == 200
+    scan_id = up_scan.json()["id"]
+    est_scan = client.post(
+        f"/api/papers/{scan_id}/estimate",
+        json={"provider": "gemini", "model": "gemini-2.5-flash", "use_vision": True},
+    ).json()
+    assert est_scan["is_scanned"] is True
+    assert est_scan["vision_image_count"] == 10
+    assert est_scan["estimated_input_tokens"] >= 24000
+
+

@@ -17,6 +17,7 @@ export interface PyWebViewSaveResult {
 
 export interface PyWebViewOpenDirResult {
   ok: boolean;
+  opened?: boolean;
   path?: string;
   error?: string;
 }
@@ -24,7 +25,38 @@ export interface PyWebViewOpenDirResult {
 export interface PyWebViewRuntimeInfo {
   is_desktop: boolean;
   portable_mode: boolean;
+  dpapi_available?: boolean;
   version: string;
+}
+
+export interface PyWebViewSecureSaveResult {
+  ok: boolean;
+  dpapi: boolean;
+  error?: string;
+}
+
+export interface PyWebViewSecureLoadResult {
+  ok: boolean;
+  dpapi: boolean;
+  secrets_json: string;
+  exists: boolean;
+  error?: string;
+}
+
+export interface PyWebViewSecureClearResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface PyWebViewClipboardReadResult {
+  ok: boolean;
+  text: string;
+  error?: string;
+}
+
+export interface PyWebViewClipboardWriteResult {
+  ok: boolean;
+  error?: string;
 }
 
 export interface PyWebViewApi {
@@ -36,6 +68,11 @@ export interface PyWebViewApi {
   ) => Promise<PyWebViewSaveResult>;
   open_data_dir?: () => Promise<PyWebViewOpenDirResult>;
   get_runtime_info?: () => Promise<PyWebViewRuntimeInfo>;
+  secure_save_secrets?: (secretsJson: string) => Promise<PyWebViewSecureSaveResult>;
+  secure_load_secrets?: () => Promise<PyWebViewSecureLoadResult>;
+  secure_clear_secrets?: () => Promise<PyWebViewSecureClearResult>;
+  clipboard_read?: () => Promise<PyWebViewClipboardReadResult>;
+  clipboard_write?: (text: string) => Promise<PyWebViewClipboardWriteResult>;
 }
 
 declare global {
@@ -66,6 +103,9 @@ export interface PaperListItem {
   page_count: number;
   status: string;
   is_scanned?: boolean;
+  tags?: string[];
+  is_favorite?: boolean;
+  estimated_tokens?: number;
   has_partial?: boolean;
   last_provider?: string | null;
   last_model?: string | null;
@@ -85,7 +125,91 @@ export interface PaperUploadResponse {
   page_count: number;
   status: string;
   is_scanned?: boolean;
+  tags?: string[];
+  is_favorite?: boolean;
+  estimated_tokens?: number;
   cached_analysis: boolean;
+}
+
+export interface DemoPaperOption {
+  id: string;
+  title: string;
+  domain: string;
+  domain_label: string;
+  summary: string;
+  badge: string;
+}
+
+export interface PaperMetaUpdateRequest {
+  tags?: string[];
+  is_favorite?: boolean;
+}
+
+export type ExplainSelectionMode = 'explain' | 'translate';
+
+export interface ExplainSelectionRequest {
+  selected_text: string;
+  page?: number | null;
+  mode?: ExplainSelectionMode;
+}
+
+export interface ExplainSelectionResponse {
+  mode: string;
+  selected_text: string;
+  answer: string;
+  page?: number | null;
+}
+
+export interface ChatHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface ChatAnchor {
+  block_id: string;
+  page: number;
+  bbox?: [number, number, number, number];
+  quote?: string | null;
+}
+
+export interface PaperChatRequest {
+  question: string;
+  history: ChatHistoryItem[];
+}
+
+export interface PaperChatResponse {
+  answer: string;
+  anchors: ChatAnchor[];
+  suggested_followups: string[];
+}
+
+export interface EstimateRequest {
+  provider?: string | null;
+  model?: string | null;
+  use_vision?: boolean | null;
+}
+
+export interface EstimateResponse {
+  paper_id: string;
+  page_count: number;
+  total_chars: number;
+  is_scanned: boolean;
+  estimated_input_tokens: number;
+  estimated_output_tokens: number;
+  vision_image_count: number;
+  estimated_cost_usd?: number | null;
+  estimated_cost_cny?: number | null;
+  currency_note: string;
+  warn_long_paper: boolean;
+}
+
+export interface BatchUploadProgress {
+  total: number;
+  currentIndex: number;
+  currentFileName: string;
+  succeeded: number;
+  failed: number;
+  cancelling: boolean;
 }
 
 export interface PdfBlock {

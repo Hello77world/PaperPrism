@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from backend.config import get_figures_dir
-from backend.parsers.pymupdf_parser import load_figure_images_base64, render_pages_to_base64
+from backend.config import PROVIDER_DEFAULTS, get_figures_dir, has_env_deepseek, has_env_gemini
+from backend.parsers.pymupdf_parser import (
+    load_figure_images_base64,
+    load_scanned_page_images_base64,
+    render_pages_to_base64,
+)
 from backend.pipeline.domain_profiles import (
     default_diagram_mode_for_paper_type,
     get_domain_profile,
@@ -19,8 +24,12 @@ from backend.pipeline.domain_profiles import (
 from backend.pipeline.prompts import (
     build_critic_graph_system_prompt,
     build_critic_graph_user_prompt,
+    build_explain_selection_system_prompt,
+    build_explain_selection_user_prompt,
     build_graph_edit_system_prompt,
     build_graph_edit_user_prompt,
+    build_paper_chat_system_prompt,
+    build_paper_chat_user_prompt,
     build_stage1_system_prompt,
     build_stage1_user_prompt,
     build_stage2_system_prompt,
@@ -29,18 +38,20 @@ from backend.pipeline.prompts import (
 from backend.schemas import (
     VALID_DIAGRAM_MODES,
     VALID_PAPER_TYPES,
+    Anchor,
     ArchEdge,
     ArchNode,
     ArchitectureGraph,
     GlossaryItem,
     InnovationItem,
     PaperAnalysisResult,
+    PaperEstimateResponse,
     PaperMeta,
     UsageStats,
     normalize_diagram_mode_value,
     normalize_paper_type_value,
 )
-from backend.services.diagnostics import diag_pdf_empty_text
+from backend.services.diagnostics import diag_pdf_empty_text, diag_scanned_requires_vision
 from backend.services.llm_client import (
     AnalysisCancelledError,
     LLMConfig,
@@ -948,16 +959,19 @@ async def analyze_paper_stream(
     pdf_path = db.resolve_pdf_path(paper_record.get("pdf_path"), paper_id)
     had_full_analysis = paper_record.get("analysis") is not None
     normalized_preset = normalize_domain_preset(domain_preset)
+    is_scanned_doc = bool(paper_record.get("is_scanned", False)) or (not blocks)
+    page_count = int(paper_record.get("page_count") or 1)
 
-    if not blocks and not llm_config.use_vision:
+    if is_scanned_doc and not llm_config.use_vision:
         db.update_status(paper_id, "error")
-        yield format_sse("error", diag_pdf_empty_text().model_dump())
+        yield format_sse("error", diag_scanned_requires_vision().model_dump())
         return
 
     start_ts = time.perf_counter()
     total_usage = TokenUsage()
     fallback_notified = False
     stage1_saved = False
+    scanned_images_b64: list[tuple[str, str]] = []
 
     existing_partial = paper_record.get("partial")
     partial_preset = normalize_domain_preset(
@@ -979,17 +993,45 @@ async def analyze_paper_stream(
     )
 
     try:
-        yield format_sse(
-            "stage",
-            {
-                "stage": "preparing",
-                "message": f"正在按章节角色装配上下文（共 {len(blocks)} 个定位区块，使用 {llm_config.provider} / {llm_config.model}）...",
-                "progress": 10,
-            },
-        )
+        if is_scanned_doc and llm_config.use_vision:
+            fig_dir = get_figures_dir() / paper_id
+            scanned_images_b64 = await asyncio.to_thread(
+                load_scanned_page_images_base64,
+                fig_dir,
+                pdf_path=pdf_path,
+                page_count=page_count,
+                max_pages=10,
+            )
+            yield format_sse(
+                "stage",
+                {
+                    "stage": "preparing",
+                    "message": (
+                        f"扫描版 PDF 已自动启用视觉直读模式（共加载 {len(scanned_images_b64)} 页清晰扫描图像，"
+                        f"使用 {llm_config.provider} / {llm_config.model}）..."
+                    ),
+                    "progress": 12,
+                },
+            )
+        else:
+            yield format_sse(
+                "stage",
+                {
+                    "stage": "preparing",
+                    "message": f"正在按章节角色装配上下文（共 {len(blocks)} 个定位区块，使用 {llm_config.provider} / {llm_config.model}）...",
+                    "progress": 10,
+                },
+            )
 
         stage1_context = build_stage1_context(blocks)
         stage2_context = build_stage2_context(blocks)
+        if is_scanned_doc and scanned_images_b64:
+            scan_hint = (
+                f"[扫描版 PDF 视觉直读模式] 本 PDF 共 {page_count} 页，文本层极少，已附带 {len(scanned_images_b64)} 张清晰扫描页图像。"
+                "请直接阅读全部随附扫描页图像完成结构化提取与核验；若下方无对应文本区块 ID，相关 anchor_ids 可留空。"
+            )
+            stage1_context = f"{scan_hint}\n\n{stage1_context}".strip() if stage1_context.strip() else scan_hint
+            stage2_context = f"{scan_hint}\n\n{stage2_context}".strip() if stage2_context.strip() else scan_hint
 
         # --- Stage 1: Paper Meta + Domain + Glossary & Symbols + Key Visual Refs (or Resume from Checkpoint) ---
         if can_resume_stage1:
@@ -1016,6 +1058,8 @@ async def analyze_paper_stream(
                 if normalized_preset == "auto"
                 else get_domain_profile(normalized_preset).sse_stage1_msg
             )
+            if is_scanned_doc and scanned_images_b64:
+                stage1_msg = f"Stage 1/2（扫描版 PDF 已自动启用视觉直读模式，正在阅读 {len(scanned_images_b64)} 页图像）..."
             yield format_sse(
                 "stage",
                 {
@@ -1036,6 +1080,7 @@ async def analyze_paper_stream(
                     language=language,
                     domain_preset=normalized_preset,
                 ),
+                images_b64=scanned_images_b64 if (is_scanned_doc and scanned_images_b64) else None,
                 stage_name="stage1",
                 stage_label="Stage 1/2",
                 base_progress=35,
@@ -1113,7 +1158,9 @@ async def analyze_paper_stream(
 
         # --- Stage 2: Domain-routed Graph + Innovations (with targeted Vision images via to_thread) ---
         images_b64: list[tuple[str, str]] = []
-        if llm_config.use_vision:
+        if is_scanned_doc and scanned_images_b64:
+            images_b64 = list(scanned_images_b64)
+        elif llm_config.use_vision:
             fig_dir = get_figures_dir() / paper_id
             target_pages = resolve_visual_pages(
                 blocks=blocks,
@@ -1129,7 +1176,10 @@ async def analyze_paper_stream(
                 images_b64.extend(rendered)
             images_b64 = images_b64[:3]
 
-        vision_msg = f"（已附加 {len(images_b64)} 张高清视觉图像）" if images_b64 else "（纯文本精解析模式）"
+        if is_scanned_doc and images_b64:
+            vision_msg = f"（扫描版视觉直读模式：已附加 {len(images_b64)} 页扫描图像）"
+        else:
+            vision_msg = f"（已附加 {len(images_b64)} 张高清视觉图像）" if images_b64 else "（纯文本精解析模式）"
         yield format_sse(
             "stage",
             {
@@ -1372,3 +1422,550 @@ async def edit_architecture_graph(
 
     db.save_analysis(paper_id, updated_analysis, status="analyzed")
     return revised_graph, usage_stats
+
+
+# ---- V1.3: Selection Explain / Translate, Paper Chat with Anchors, Token & Cost Estimation ----
+
+_STOPWORDS_EN = {
+    "the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "have", "has",
+    "had", "what", "which", "when", "where", "how", "why", "who", "does", "did", "can", "could",
+    "would", "should", "about", "into", "their", "there", "these", "those", "paper", "study",
+    "using", "used", "also", "more", "than", "between", "through", "such", "been", "being",
+}
+_EN_TOKEN_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_\-\.]{1,}")
+_ZH_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_PAGE_REF_RE = re.compile(r"(?:p\.?\s*(\d+)|page\s*(\d+)|第\s*(\d+)\s*页)", re.IGNORECASE)
+_FIG_TAB_EQ_RE = re.compile(
+    r"(?:fig(?:ure)?|tab(?:le)?|eq(?:uation)?|sec(?:tion)?|图|表|公式)\s*\.?\s*[sS]?\d+(?:[\.\-]\d+)*",
+    re.IGNORECASE,
+)
+_BLOCK_ID_INLINE_RE = re.compile(r"\b(p\d+_[bt]\d+)\b")
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]")
+
+_USD_TO_CNY_RATE = 7.25
+
+# (match_substrings, display_label, input_usd_per_1m, output_usd_per_1m)
+# Ordered from most specific to most general so e.g. gpt-4o-mini matches before gpt-4o.
+_MODEL_PRICING_TABLE: tuple[tuple[tuple[str, ...], str, float, float], ...] = (
+    (("gemini-2.5-flash-lite",), "Gemini 2.5 Flash-Lite", 0.10, 0.40),
+    (("gemini-2.5-flash",), "Gemini 2.5 Flash", 0.30, 2.50),
+    (("gemini-2.5-pro",), "Gemini 2.5 Pro", 1.25, 10.00),
+    (("gemini-2.0-flash",), "Gemini 2.0 Flash", 0.10, 0.40),
+    (("deepseek-reasoner", "deepseek-r1"), "DeepSeek Reasoner", 0.55, 2.19),
+    (("deepseek-chat", "deepseek-v3"), "DeepSeek Chat", 0.27, 1.10),
+    (("gpt-4o-mini",), "GPT-4o mini", 0.15, 0.60),
+    (("gpt-4o",), "GPT-4o", 2.50, 10.00),
+    (("gpt-4.1-mini",), "GPT-4.1 mini", 0.40, 1.60),
+    (("gpt-4.1",), "GPT-4.1", 2.00, 8.00),
+    (("glm-4.5-air",), "GLM-4.5-Air", 0.14, 0.55),
+    (("glm-5",), "GLM-5", 0.60, 2.20),
+    (("glm-4.7", "glm-4.6", "glm-4.5"), "GLM-4.5+", 0.60, 2.20),
+    (("claude-3-7-sonnet", "claude-sonnet-4"), "Claude Sonnet", 3.00, 15.00),
+)
+
+
+def _extract_query_terms(text: str) -> list[str]:
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    for m in _EN_TOKEN_RE.findall(text or ""):
+        tok = m.strip(".").lower()
+        if len(tok) < 2 or tok in _STOPWORDS_EN:
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            terms.append(tok)
+
+    for run in _ZH_RUN_RE.findall(text or ""):
+        if run not in seen:
+            seen.add(run)
+            terms.append(run)
+        if len(run) > 2:
+            for i in range(len(run) - 1):
+                bg = run[i : i + 2]
+                if bg not in seen:
+                    seen.add(bg)
+                    terms.append(bg)
+    return terms
+
+
+def retrieve_relevant_blocks(
+    question: str,
+    blocks: dict[str, dict[str, Any]],
+    *,
+    history: list[dict[str, str]] | None = None,
+    top_k: int = 18,
+) -> list[tuple[dict[str, Any], float]]:
+    """Lightweight full-text block retriever scoring keywords, CJK n-grams, page refs, and captions/tables."""
+    if not blocks:
+        return []
+
+    query_text = question.strip()
+    if history and len(query_text) < 28:
+        recent_users = [
+            str(h.get("content") or "").strip()
+            for h in history[-4:]
+            if isinstance(h, dict) and h.get("role") == "user"
+        ]
+        if recent_users:
+            query_text = f"{query_text} {recent_users[-1]}"
+
+    terms = _extract_query_terms(query_text)
+    mentioned_pages: set[int] = set()
+    for m in _PAGE_REF_RE.finditer(query_text):
+        for grp in m.groups():
+            if grp and grp.isdigit():
+                mentioned_pages.add(int(grp))
+
+    fig_tab_refs = [m.group(0).strip().lower() for m in _FIG_TAB_EQ_RE.finditer(query_text)]
+
+    # Document frequency for simple IDF weighting
+    doc_freq: dict[str, int] = {}
+    all_blocks = list(blocks.values())
+    total_docs = max(len(all_blocks), 1)
+    lowered_texts: dict[str, str] = {}
+    for b in all_blocks:
+        bid = str(b.get("block_id") or "")
+        txt_low = str(b.get("text") or "").lower()
+        lowered_texts[bid] = txt_low
+        for t in terms:
+            if t in txt_low:
+                doc_freq[t] = doc_freq.get(t, 0) + 1
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for b in all_blocks:
+        bid = str(b.get("block_id") or "")
+        txt_low = lowered_texts.get(bid, "")
+        if not txt_low.strip():
+            continue
+        btype = str(b.get("type") or "text")
+        page_num = int(b.get("page") or 1)
+        score = 0.0
+
+        for t in terms:
+            if t in txt_low:
+                idf = math.log((total_docs + 1.0) / (doc_freq.get(t, 1) + 0.5)) + 1.0
+                weight = 1.6 if len(t) >= 4 else 1.0
+                score += idf * weight
+
+        if page_num in mentioned_pages:
+            score += 6.0
+
+        for ref in fig_tab_refs:
+            num_m = re.search(r"[sS]?\d+(?:[\.\-]\d+)*", ref)
+            num_tok = num_m.group(0) if num_m else ref
+            if ref in txt_low:
+                score += 8.5 if btype in ("caption", "table", "equation", "heading") else 4.0
+            elif num_tok in txt_low and btype in ("caption", "table", "equation"):
+                score += 4.5
+
+        if score > 0 and btype in ("caption", "table", "equation", "heading"):
+            score += 0.9
+
+        scored.append((score, b))
+
+    scored.sort(key=lambda pair: (-pair[0], _block_sort_key(pair[1])))
+    selected = scored[:top_k]
+
+    # If nothing matched keywords (e.g. generic Chinese question on an English paper), prioritize front + method + tables
+    if selected and selected[0][0] <= 0.0:
+        buckets = _partition_blocks_by_role(blocks)
+        fallback_pool: list[dict[str, Any]] = []
+        for role in ("front", "intro", "method", "experiments", "conclusion"):
+            fallback_pool.extend(buckets.get(role, []))
+        if not fallback_pool:
+            fallback_pool = sorted(all_blocks, key=_block_sort_key)
+        selected = [(0.0, b) for b in fallback_pool[:top_k]]
+
+    # Restore natural reading order for coherent LLM reading
+    selected.sort(key=lambda pair: _block_sort_key(pair[1]))
+    return [(b, sc) for sc, b in selected]
+
+
+async def explain_paper_selection(
+    *,
+    paper_record: dict[str, Any],
+    selected_text: str,
+    page: int | None,
+    mode: str,
+    llm_config: LLMConfig,
+    llm_client: UnifiedLLMClient | None = None,
+) -> dict[str, Any]:
+    """Explain or translate a user-selected PDF text snippet in the context of the paper."""
+    client = llm_client or default_llm_client
+    cleaned_text = re.sub(r"\s+", " ", (selected_text or "")).strip()
+    if not cleaned_text:
+        raise ValueError("划选文本不能为空。")
+    if len(cleaned_text) > 2000:
+        cleaned_text = cleaned_text[:2000].rstrip()
+
+    resolved_mode = "translate" if str(mode).strip().lower() == "translate" else "explain"
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    analysis = paper_record.get("analysis") if isinstance(paper_record.get("analysis"), dict) else None
+    partial = paper_record.get("partial") if isinstance(paper_record.get("partial"), dict) else None
+
+    meta = (
+        analysis.get("paper_meta")
+        if analysis and isinstance(analysis.get("paper_meta"), dict)
+        else (partial.get("paper_meta") if partial and isinstance(partial.get("paper_meta"), dict) else {})
+    )
+    paper_title = str(meta.get("title") or paper_record.get("title") or paper_record.get("filename") or "Untitled Paper")
+    domain = normalize_concrete_domain(meta.get("domain") or paper_record.get("domain"), fallback="general")
+    summary_parts = [
+        str(meta.get("one_line_summary") or "").strip(),
+        str(meta.get("core_method") or "").strip(),
+    ]
+    summary = " ".join(p for p in summary_parts if p)
+
+    # Gather same-page context if page is provided, otherwise retrieve top matching blocks
+    context_blocks: list[dict[str, Any]] = []
+    if page is not None:
+        page_blks = [b for b in blocks.values() if int(b.get("page") or 0) == page]
+        page_blks.sort(key=_block_sort_key)
+        context_blocks.extend(page_blks)
+    if not context_blocks and blocks:
+        retrieved = retrieve_relevant_blocks(cleaned_text, blocks, top_k=8)
+        context_blocks = [b for b, _ in retrieved]
+
+    ctx_lines, _ = _take_within_budget(context_blocks, char_budget=5500)
+    page_context = "\n".join(ctx_lines)
+
+    # Relevant glossary excerpt
+    raw_glossary = (
+        analysis.get("glossary_and_symbols")
+        if analysis and isinstance(analysis.get("glossary_and_symbols"), list)
+        else (partial.get("glossary_and_symbols") if partial and isinstance(partial.get("glossary_and_symbols"), list) else [])
+    )
+    sel_low = cleaned_text.lower()
+    glossary_lines: list[str] = []
+    matched_first: list[dict[str, Any]] = []
+    other_items: list[dict[str, Any]] = []
+    for g in raw_glossary:
+        if not isinstance(g, dict):
+            continue
+        term = str(g.get("term") or "").strip()
+        if not term:
+            continue
+        if term.lower() in sel_low:
+            matched_first.append(g)
+        else:
+            other_items.append(g)
+    for g in (matched_first + other_items)[:8]:
+        glossary_lines.append(f"- {g.get('term')}: {g.get('context_meaning') or g.get('plain_meaning') or ''}")
+    glossary_excerpt = "\n".join(glossary_lines)
+
+    raw_resp, _usage = await _call_client_with_usage(
+        client,
+        config=llm_config,
+        system_prompt=build_explain_selection_system_prompt(mode=resolved_mode, domain=domain),
+        user_prompt=build_explain_selection_user_prompt(
+            selected_text=cleaned_text,
+            mode=resolved_mode,
+            paper_title=paper_title,
+            summary=summary,
+            page_context=page_context,
+            glossary_excerpt=glossary_excerpt,
+            page=page,
+        ),
+    )
+
+    answer = str(
+        raw_resp.get("answer")
+        or raw_resp.get("explanation")
+        or raw_resp.get("translation")
+        or raw_resp.get("content")
+        or ""
+    ).strip()
+    if not answer:
+        answer = json.dumps(raw_resp, ensure_ascii=False)
+
+    return {
+        "mode": resolved_mode,
+        "selected_text": cleaned_text,
+        "answer": answer,
+        "page": page,
+    }
+
+
+async def chat_with_paper(
+    *,
+    paper_record: dict[str, Any],
+    question: str,
+    history: list[dict[str, str]],
+    llm_config: LLMConfig,
+    llm_client: UnifiedLLMClient | None = None,
+) -> dict[str, Any]:
+    """Answer user questions about a paper using retrieved top-18 blocks and resolve real PDF Anchor[] citations."""
+    client = llm_client or default_llm_client
+    cleaned_question = (question or "").strip()
+    if not cleaned_question:
+        raise ValueError("提问内容不能为空。")
+    if len(cleaned_question) > 3000:
+        cleaned_question = cleaned_question[:3000].rstrip()
+
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    analysis = paper_record.get("analysis") if isinstance(paper_record.get("analysis"), dict) else None
+    partial = paper_record.get("partial") if isinstance(paper_record.get("partial"), dict) else None
+
+    meta = (
+        analysis.get("paper_meta")
+        if analysis and isinstance(analysis.get("paper_meta"), dict)
+        else (partial.get("paper_meta") if partial and isinstance(partial.get("paper_meta"), dict) else {})
+    )
+    paper_title = str(meta.get("title") or paper_record.get("title") or paper_record.get("filename") or "Untitled Paper")
+    domain = normalize_concrete_domain(meta.get("domain") or paper_record.get("domain"), fallback="general")
+    summary_parts = [
+        str(meta.get("one_line_summary") or "").strip(),
+        str(meta.get("core_problem") or "").strip(),
+        str(meta.get("core_method") or "").strip(),
+    ]
+    paper_summary = " ".join(p for p in summary_parts if p)
+
+    innov_lines: list[str] = []
+    if analysis and isinstance(analysis.get("innovations"), list):
+        for inn in analysis["innovations"][:6]:
+            if not isinstance(inn, dict):
+                continue
+            innov_lines.append(
+                f"- {inn.get('title', '')} [{inn.get('status', 'unverified')}]: {inn.get('claim', '')} "
+                f"(证据: {inn.get('ablation_evidence', '')})"
+            )
+    innovations_summary = "\n".join(innov_lines)
+
+    trimmed_history = history[-8:] if history else []
+    history_lines = "\n".join(
+        f"{'用户' if h.get('role') == 'user' else '助手'}：{str(h.get('content') or '').strip()[:600]}"
+        for h in trimmed_history
+        if isinstance(h, dict) and str(h.get("content") or "").strip()
+    )
+
+    retrieved = retrieve_relevant_blocks(cleaned_question, blocks, history=trimmed_history, top_k=18)
+    retrieved_lines = [
+        f"[{b['block_id']}|p.{int(b.get('page') or 1)}] ({b.get('type', 'text')}) {str(b.get('text') or '').strip()[:900]}"
+        for b, _score in retrieved
+    ]
+    retrieved_context = "\n".join(retrieved_lines)
+
+    raw_resp, _usage = await _call_client_with_usage(
+        client,
+        config=llm_config,
+        system_prompt=build_paper_chat_system_prompt(domain=domain),
+        user_prompt=build_paper_chat_user_prompt(
+            question=cleaned_question,
+            retrieved_context=retrieved_context,
+            paper_title=paper_title,
+            paper_summary=paper_summary,
+            innovations_summary=innovations_summary,
+            history_lines=history_lines,
+        ),
+    )
+
+    answer = str(raw_resp.get("answer") or raw_resp.get("response") or "").strip()
+    if not answer:
+        answer = "未能生成有效回答，请尝试换一种问法重试。"
+
+    # Collect cited block_ids from structured field and inline [pX_bY] citations
+    candidate_ids: list[str] = []
+    raw_cited = raw_resp.get("cited_block_ids")
+    if isinstance(raw_cited, list):
+        for item in raw_cited:
+            if isinstance(item, dict) and item.get("block_id"):
+                candidate_ids.append(str(item["block_id"]).strip("[]() "))
+            elif item is not None:
+                raw_s = str(item).strip("[]() ")
+                if "|" in raw_s:
+                    raw_s = raw_s.split("|", 1)[0].strip()
+                candidate_ids.append(raw_s)
+
+    raw_anchors_field = raw_resp.get("anchors")
+    if isinstance(raw_anchors_field, list):
+        for item in raw_anchors_field:
+            if isinstance(item, dict) and item.get("block_id"):
+                candidate_ids.append(str(item["block_id"]).strip("[]() "))
+            elif isinstance(item, str):
+                raw_s = item.strip("[]() ")
+                if "|" in raw_s:
+                    raw_s = raw_s.split("|", 1)[0].strip()
+                candidate_ids.append(raw_s)
+
+    for m in _BLOCK_ID_INLINE_RE.finditer(answer):
+        candidate_ids.append(m.group(1))
+
+    # Resolve strictly against real blocks in SQLite
+    anchors: list[Anchor] = []
+    seen_bids: set[str] = set()
+    for bid in candidate_ids:
+        if bid in seen_bids or bid not in blocks:
+            continue
+        blk = blocks[bid]
+        bbox = blk.get("bbox")
+        if not isinstance(bbox, list) or len(bbox) != 4:
+            continue
+        seen_bids.add(bid)
+        anchors.append(
+            Anchor(
+                block_id=bid,
+                page=max(1, int(blk.get("page") or 1)),
+                bbox=[float(v) for v in bbox],
+                quote=str(blk.get("text") or "").strip()[:180],
+            )
+        )
+        if len(anchors) >= 6:
+            break
+
+    # Safe fallback: if LLM forgot to cite IDs, attach top 2 positively matched retrieved blocks
+    if not anchors and retrieved:
+        for b, score in sorted(retrieved, key=lambda pair: -pair[1]):
+            if score <= 0 and len(anchors) >= 1:
+                break
+            bid = str(b.get("block_id") or "")
+            bbox = b.get("bbox")
+            if bid in blocks and isinstance(bbox, list) and len(bbox) == 4 and bid not in seen_bids:
+                seen_bids.add(bid)
+                anchors.append(
+                    Anchor(
+                        block_id=bid,
+                        page=max(1, int(b.get("page") or 1)),
+                        bbox=[float(v) for v in bbox],
+                        quote=str(b.get("text") or "").strip()[:180],
+                    )
+                )
+            if len(anchors) >= 2:
+                break
+
+    # Clean 2-3 suggested followups
+    raw_followups = raw_resp.get("suggested_followups")
+    followups: list[str] = []
+    if isinstance(raw_followups, list):
+        for item in raw_followups:
+            s = str(item or "").strip()
+            if s and s not in followups:
+                followups.append(s[:120])
+            if len(followups) >= 3:
+                break
+
+    default_followups = [
+        "这项研究与现有最强基线方法相比，核心优势和额外代价分别是什么？",
+        "原文的消融实验或对照验证中，哪项证据最关键？是否存在未充分验证的假设？",
+        "核心公式或实验设定中的关键超参数/控制变量是如何选择的？",
+    ]
+    for fb in default_followups:
+        if len(followups) >= 2:
+            break
+        if fb not in followups:
+            followups.append(fb)
+
+    return {
+        "answer": answer,
+        "anchors": [a.model_dump() for a in anchors],
+        "suggested_followups": followups[:3],
+    }
+
+
+def estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    cjk = len(_CJK_CHAR_RE.findall(text))
+    other = max(0, len(text) - cjk)
+    return int(math.ceil(cjk * 0.72 + other / 3.8))
+
+
+def _lookup_model_pricing(model: str) -> tuple[str, float, float] | None:
+    low = (model or "").strip().lower()
+    if not low:
+        return None
+    for patterns, label, in_price, out_price in _MODEL_PRICING_TABLE:
+        if any(pat in low for pat in patterns):
+            return label, in_price, out_price
+    return None
+
+
+def estimate_paper_analysis_cost(
+    *,
+    paper_record: dict[str, Any],
+    provider: str | None = None,
+    model: str | None = None,
+    use_vision: bool | None = None,
+) -> PaperEstimateResponse:
+    """Estimate Stage 1 + Stage 2 + Critic input/output tokens and reference USD/CNY cost before analysis."""
+    paper_id = str(paper_record["id"])
+    page_count = max(1, int(paper_record.get("page_count") or 1))
+    is_scanned = bool(paper_record.get("is_scanned", False))
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    figures: list[dict[str, Any]] = paper_record.get("figures") or []
+    method_pages: list[int] = paper_record.get("method_pages") or [1]
+
+    resolved_provider = (provider or "").strip().lower()
+    if resolved_provider not in PROVIDER_DEFAULTS:
+        if has_env_gemini():
+            resolved_provider = "gemini"
+        elif has_env_deepseek():
+            resolved_provider = "deepseek"
+        else:
+            resolved_provider = "gemini"
+    defaults = PROVIDER_DEFAULTS[resolved_provider]
+    resolved_model = (model or "").strip() or str(defaults["model"])
+    if use_vision is None:
+        resolved_vision = bool(defaults["use_vision"])
+    else:
+        resolved_vision = bool(use_vision)
+    if resolved_provider == "deepseek":
+        resolved_vision = False
+
+    total_chars = sum(len(str(b.get("text") or "")) for b in blocks.values())
+    stage1_ctx = build_stage1_context(blocks)
+    stage2_ctx = build_stage2_context(blocks)
+
+    stage1_text_tokens = estimate_text_tokens(stage1_ctx)
+    stage2_text_tokens = estimate_text_tokens(stage2_ctx)
+
+    # Prompt templates + expected lightweight Critic pass (~1500 input tokens)
+    prompt_overhead_tokens = 900 + 1300 + 1500
+
+    if resolved_vision:
+        if is_scanned:
+            vision_image_count = min(page_count, 10)
+            # Scanned direct-read sends scanned page images to BOTH Stage 1 and Stage 2
+            vision_input_tokens = vision_image_count * 1200 * 2
+        else:
+            vision_image_count = min(3, max(1, len(figures) + min(len(method_pages), 2)))
+            vision_input_tokens = vision_image_count * 1100
+    else:
+        vision_image_count = 0
+        vision_input_tokens = 0
+
+    estimated_input_tokens = stage1_text_tokens + stage2_text_tokens + prompt_overhead_tokens + vision_input_tokens
+    # Output tokens: Stage 1 (~1200) + Stage 2 (~2400-3800) + Critic (~600)
+    estimated_output_tokens = 3800 + min(page_count, 30) * 60
+
+    pricing = _lookup_model_pricing(resolved_model)
+    if pricing is not None:
+        label, in_per_m, out_per_m = pricing
+        cost_usd = (estimated_input_tokens / 1_000_000.0) * in_per_m + (estimated_output_tokens / 1_000_000.0) * out_per_m
+        cost_cny = cost_usd * _USD_TO_CNY_RATE
+        estimated_cost_usd: float | None = round(cost_usd, 5)
+        estimated_cost_cny: float | None = round(cost_cny, 4)
+        currency_note = (
+            f"按 {label} 参考单价估算（输入 ${in_per_m}/M、输出 ${out_per_m}/M，含 Stage 1+2+拓扑自检，"
+            f"汇率 1 USD ≈ {_USD_TO_CNY_RATE} CNY，仅供参考）"
+        )
+    else:
+        estimated_cost_usd = None
+        estimated_cost_cny = None
+        currency_note = f"模型 {resolved_model} 暂无内置参考单价，仅展示 Token 预估（汇率参考 1 USD ≈ {_USD_TO_CNY_RATE} CNY）"
+
+    warn_long_paper = (page_count >= 25) or (estimated_input_tokens >= 30000)
+
+    return PaperEstimateResponse(
+        paper_id=paper_id,
+        page_count=page_count,
+        total_chars=total_chars,
+        is_scanned=is_scanned,
+        estimated_input_tokens=estimated_input_tokens,
+        estimated_output_tokens=estimated_output_tokens,
+        vision_image_count=vision_image_count,
+        estimated_cost_usd=estimated_cost_usd,
+        estimated_cost_cny=estimated_cost_cny,
+        currency_note=currency_note,
+        warn_long_paper=warn_long_paper,
+    )

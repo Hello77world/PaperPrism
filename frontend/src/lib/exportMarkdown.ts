@@ -1,9 +1,123 @@
-import type { EdgeKind, PaperAnalysisResult, PaperListItem } from '../types';
+import type { EdgeKind, PaperAnalysisResult, PaperDetailResponse, PaperListItem } from '../types';
 import {
   getDomainProfile,
   PAPER_TYPE_LABELS,
   resolvePaperSourceDisplay,
 } from './domainProfiles';
+
+function escapeYamlString(value: string | null | undefined): string {
+  const cleaned = (value ?? '').replace(/\r?\n/g, ' ').trim();
+  return `"${cleaned.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function formatIsoDateOnly(iso?: string | null): string {
+  if (iso) {
+    const d = new Date(iso);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function escapeBibTeX(value: string): string {
+  return value.replace(/\r?\n/g, ' ').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function inferPaperYear(input: {
+  arxivId?: string | null;
+  sourceId?: string | null;
+  createdAt?: string | null;
+}): string {
+  const idCandidate = (input.arxivId || input.sourceId || '').trim();
+  const arxivMatch = idCandidate.match(/^(\d{2})(\d{2})\.\d{4,5}/);
+  if (arxivMatch) {
+    const yy = Number.parseInt(arxivMatch[1], 10);
+    if (Number.isFinite(yy)) {
+      return String(yy >= 90 ? 1900 + yy : 2000 + yy);
+    }
+  }
+  const yearMatch = idCandidate.match(/\b(19|20)\d{2}\b/);
+  if (yearMatch) return yearMatch[0];
+  if (input.createdAt) {
+    const d = new Date(input.createdAt);
+    if (!Number.isNaN(d.getTime())) return String(d.getFullYear());
+  }
+  return String(new Date().getFullYear());
+}
+
+export type BibTeXSourceInput =
+  | PaperDetailResponse
+  | {
+      paper?: Partial<PaperListItem> | null;
+      analysis?: PaperAnalysisResult | null;
+    };
+
+/**
+ * Generate a Zotero / Obsidian / Overleaf compatible BibTeX entry from a paper detail.
+ */
+export function generateBibTeX(detail: BibTeXSourceInput): string {
+  const meta = detail.analysis?.paper_meta;
+  const paper = detail.paper;
+
+  const title = (meta?.title || paper?.title || paper?.filename || 'Untitled Paper').trim();
+  const authors = meta?.authors?.filter((a) => a && a.trim()) ?? [];
+  const sourceType = (meta?.source_type ?? paper?.source_type ?? '').toLowerCase();
+  const arxivId = (meta?.arxiv_id ?? paper?.arxiv_id ?? '').trim();
+  const sourceId = (meta?.source_id ?? paper?.source_id ?? arxivId).trim();
+  const sourceDisplay = resolvePaperSourceDisplay({
+    arxiv_id: arxivId || null,
+    source_type: sourceType || null,
+    source_id: sourceId || null,
+    source_url: meta?.source_url ?? paper?.source_url ?? null,
+  });
+  const sourceUrl = sourceDisplay?.href || (meta?.source_url ?? paper?.source_url ?? '').trim();
+  const year = inferPaperYear({
+    arxivId,
+    sourceId,
+    createdAt: paper?.created_at,
+  });
+
+  // Build clean ASCII citation key: <firstAuthorLast><year><firstSignificantWord>
+  const firstAuthor = authors[0] || 'paperlens';
+  const lastName = firstAuthor
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .pop()
+    ?.replace(/[^A-Za-z0-9]/g, '')
+    .toLowerCase();
+  const titleWord =
+    title
+      .replace(/[^A-Za-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .find((w) => w.length >= 3 && !/^(the|and|for|with|from|via|into|that|this)$/i.test(w))
+      ?.toLowerCase() || 'paper';
+  const citeKey = `${lastName || 'paper'}${year}${titleWord}`;
+
+  const isArxiv = sourceType === 'arxiv' || (!sourceType && Boolean(arxivId));
+  const isDoi = sourceType === 'doi' || /^10\.\d{4,9}\//.test(sourceId);
+  const entryType = isArxiv ? 'misc' : 'article';
+
+  const fields: string[] = [];
+  fields.push(`  title = {${escapeBibTeX(title)}}`);
+  if (authors.length > 0) {
+    fields.push(`  author = {${authors.map(escapeBibTeX).join(' and ')}}`);
+  }
+  fields.push(`  year = {${year}}`);
+  if (isArxiv && (sourceId || arxivId)) {
+    fields.push(`  eprint = {${escapeBibTeX(sourceId || arxivId)}}`);
+    fields.push('  archivePrefix = {arXiv}');
+  }
+  if (isDoi && sourceId) {
+    fields.push(`  doi = {${escapeBibTeX(sourceId)}}`);
+  }
+  if (sourceUrl) {
+    fields.push(`  url = {${escapeBibTeX(sourceUrl)}}`);
+  }
+  fields.push('  note = {Exported by PaperLens}');
+
+  return `@${entryType}{${citeKey},\n${fields.join(',\n')}\n}`;
+}
 
 function escapeMdCell(value: string | null | undefined): string {
   if (!value) return '—';
@@ -40,13 +154,50 @@ export interface ExportSaveResult {
   method: 'desktop' | 'browser';
 }
 
+type ExportPaperMeta = Pick<
+  PaperListItem,
+  'arxiv_id' | 'source_type' | 'source_id' | 'source_url' | 'domain' | 'tags' | 'created_at' | 'title' | 'filename'
+>;
+
 export function generatePaperMarkdown(
   analysis: PaperAnalysisResult,
-  paper?: Pick<PaperListItem, 'arxiv_id' | 'source_type' | 'source_id' | 'source_url' | 'domain'> | null
+  paper?: Partial<ExportPaperMeta> | null
 ): string {
   const { paper_meta, architecture_graph, innovations, glossary_and_symbols } = analysis;
   const profile = getDomainProfile(paper_meta.domain ?? paper?.domain);
+  const source = resolvePaperSourceDisplay({
+    arxiv_id: paper_meta.arxiv_id ?? paper?.arxiv_id,
+    source_type: paper_meta.source_type ?? paper?.source_type,
+    source_id: paper_meta.source_id ?? paper?.source_id,
+    source_url: paper_meta.source_url ?? paper?.source_url,
+  });
+  const resolvedSourceId =
+    (paper_meta.source_id ?? paper?.source_id ?? paper_meta.arxiv_id ?? paper?.arxiv_id ?? '').trim();
+  const resolvedSourceUrl = (source?.href ?? paper_meta.source_url ?? paper?.source_url ?? '').trim();
+  const paperTags = Array.isArray(paper?.tags) ? paper.tags.filter((t) => Boolean(t?.trim())) : [];
+  const createdDate = formatIsoDateOnly(paper?.created_at);
+
   const lines: string[] = [];
+
+  // Standard YAML Frontmatter for Obsidian / Notion / Zotero knowledge bases
+  lines.push('---');
+  lines.push(`title: ${escapeYamlString(paper_meta.title)}`);
+  lines.push(`domain: ${escapeYamlString(profile.id)}`);
+  lines.push(`paper_type: ${escapeYamlString(paper_meta.paper_type)}`);
+  lines.push(`source_id: ${escapeYamlString(resolvedSourceId)}`);
+  lines.push(`source_url: ${escapeYamlString(resolvedSourceUrl)}`);
+  if (paperTags.length > 0) {
+    lines.push('tags:');
+    for (const tag of paperTags) {
+      lines.push(`  - ${escapeYamlString(tag)}`);
+    }
+  } else {
+    lines.push('tags: []');
+  }
+  lines.push(`created: ${escapeYamlString(createdDate)}`);
+  lines.push('generator: PaperLens');
+  lines.push('---');
+  lines.push('');
 
   lines.push(`# ${paper_meta.title}`);
   lines.push('');
@@ -54,12 +205,6 @@ export function generatePaperMarkdown(
     lines.push(`- **作者**：${paper_meta.authors.join(', ')}`);
   }
 
-  const source = resolvePaperSourceDisplay({
-    arxiv_id: paper_meta.arxiv_id ?? paper?.arxiv_id,
-    source_type: paper_meta.source_type ?? paper?.source_type,
-    source_id: paper_meta.source_id ?? paper?.source_id,
-    source_url: paper_meta.source_url ?? paper?.source_url,
-  });
   if (source) {
     lines.push(
       source.href
@@ -180,6 +325,12 @@ export function generatePaperMarkdown(
     lines.push('');
   }
 
+  lines.push('## 引用格式 (BibTeX)');
+  lines.push('');
+  lines.push('```bibtex');
+  lines.push(generateBibTeX({ analysis, paper }));
+  lines.push('```');
+  lines.push('');
   lines.push('---');
   lines.push('*由 PaperLens 多学科论文精读工作台自动导出*');
   return lines.join('\n');
@@ -187,7 +338,7 @@ export function generatePaperMarkdown(
 
 export async function downloadPaperMarkdown(
   analysis: PaperAnalysisResult,
-  paper?: Pick<PaperListItem, 'arxiv_id' | 'source_type' | 'source_id' | 'source_url' | 'domain'> | null
+  paper?: Partial<ExportPaperMeta> | null
 ): Promise<ExportSaveResult> {
   const md = generatePaperMarkdown(analysis, paper);
   const safeName = (analysis.paper_meta.title || 'paper-notes')

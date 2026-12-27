@@ -1,15 +1,23 @@
 import type {
   AccountBalanceResponse,
+  DemoPaperOption,
   DomainPreset,
   ErrorAction,
   ErrorDiagnostic,
+  EstimateRequest,
+  EstimateResponse,
+  ExplainSelectionRequest,
+  ExplainSelectionResponse,
   FetchModelsResponse,
   GraphEditResponse,
   HealthResponse,
   LlmSettings,
   PaperAnalysisResult,
+  PaperChatRequest,
+  PaperChatResponse,
   PaperDetailResponse,
   PaperListItem,
+  PaperMetaUpdateRequest,
   PaperUploadResponse,
   PartialPaperAnalysis,
 } from '../types';
@@ -294,14 +302,123 @@ export async function importPaperByUrl(
   return (await res.json()) as PaperUploadResponse;
 }
 
-export async function createDemoPaper(): Promise<PaperUploadResponse> {
-  const res = await safeFetch('/api/papers/demo', {
-    method: 'POST',
-  });
+export async function listDemoPapers(): Promise<DemoPaperOption[]> {
+  const res = await safeFetch('/api/papers/demos');
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '获取示例论文列表失败'));
+  }
+  return (await res.json()) as DemoPaperOption[];
+}
+
+export async function openDemoPaper(demoId?: string): Promise<PaperUploadResponse> {
+  const init: RequestInit = demoId
+    ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ demo_id: demoId }),
+      }
+    : {
+        method: 'POST',
+      };
+  const res = await safeFetch('/api/papers/demo', init);
   if (!res.ok) {
     throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '加载示例论文失败'));
   }
   return (await res.json()) as PaperUploadResponse;
+}
+
+export async function createDemoPaper(): Promise<PaperUploadResponse> {
+  return openDemoPaper();
+}
+
+export async function updatePaperMeta(
+  paperId: string,
+  payload: PaperMetaUpdateRequest
+): Promise<PaperListItem> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/meta`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '更新论文标签与收藏状态失败'));
+  }
+  return (await res.json()) as PaperListItem;
+}
+
+export async function explainPaperSelection(
+  paperId: string,
+  payload: ExplainSelectionRequest,
+  settings: LlmSettings,
+  signal?: AbortSignal
+): Promise<ExplainSelectionResponse> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/explain-selection`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...buildLlmHeaders(settings),
+    },
+    body: JSON.stringify({
+      selected_text: payload.selected_text,
+      page: payload.page ?? null,
+      mode: payload.mode ?? 'explain',
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(
+      await parseErrorDiagnostic(
+        res,
+        payload.mode === 'translate' ? '划词精准翻译失败' : '划词结合本文解释失败'
+      )
+    );
+  }
+  return (await res.json()) as ExplainSelectionResponse;
+}
+
+export async function chatWithPaper(
+  paperId: string,
+  payload: PaperChatRequest,
+  settings: LlmSettings,
+  signal?: AbortSignal
+): Promise<PaperChatResponse> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/chat`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...buildLlmHeaders(settings),
+    },
+    body: JSON.stringify({
+      question: payload.question,
+      history: payload.history,
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '论文追问请求失败'));
+  }
+  return (await res.json()) as PaperChatResponse;
+}
+
+export async function estimatePaperCost(
+  paperId: string,
+  payload: EstimateRequest,
+  signal?: AbortSignal
+): Promise<EstimateResponse> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/estimate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: payload.provider ?? null,
+      model: payload.model ?? null,
+      use_vision: payload.use_vision ?? null,
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '预估解析 Token 与费用失败'));
+  }
+  return (await res.json()) as EstimateResponse;
 }
 
 export async function getPaperDetail(paperId: string): Promise<PaperDetailResponse> {

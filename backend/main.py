@@ -22,19 +22,35 @@ from backend.config import (
     has_env_gemini,
 )
 from backend.parsers.pymupdf_parser import PDFCorruptedError, PDFEncryptedError, PyMuPDFParser
-from backend.pipeline.extractor import analyze_paper_stream, edit_architecture_graph, format_sse
+from backend.pipeline.extractor import (
+    analyze_paper_stream,
+    chat_with_paper,
+    edit_architecture_graph,
+    estimate_paper_analysis_cost,
+    explain_paper_selection,
+    format_sse,
+)
 from backend.schemas import (
     AccountBalanceResponse,
     AnalyzeRequest,
     ArxivRequest,
+    DemoLoadRequest,
+    DemoPaperOption,
     ErrorDiagnostic,
+    EstimateRequest,
+    ExplainSelectionRequest,
+    ExplainSelectionResponse,
     GraphEditRequest,
     GraphEditResponse,
     HealthResponse,
     ImportUrlRequest,
     ModelsListResponse,
+    PaperChatRequest,
+    PaperChatResponse,
     PaperDetailResponse,
+    PaperEstimateResponse,
     PaperListItem,
+    PaperMetaUpdateRequest,
     PaperUploadResponse,
     PartialAnalysis,
 )
@@ -43,7 +59,11 @@ from backend.services.arxiv_service import (
     ArxivInvalidIdError,
     download_arxiv_pdf,
 )
-from backend.services.demo_paper import create_or_get_demo_paper, ensure_fresh_demo_if_exists
+from backend.services.demo_paper import (
+    create_or_get_demo_paper,
+    ensure_fresh_demo_if_exists,
+    list_available_demos,
+)
 from backend.services.diagnostics import (
     AppDiagnosticError,
     diag_arxiv_download_failed,
@@ -89,7 +109,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="PaperLens - Multi-Disciplinary Academic Paper Workbench API",
-    version="1.2.0",
+    version="1.3.0",
     lifespan=lifespan,
 )
 
@@ -195,7 +215,10 @@ def _record_to_upload_response(record: dict[str, Any]) -> PaperUploadResponse:
         page_count=record["page_count"],
         status=record["status"],
         cached_analysis=record.get("analysis") is not None,
+        tags=list(record.get("tags") or []),
+        is_favorite=bool(record.get("is_favorite", False)),
         is_scanned=bool(record.get("is_scanned", False)),
+        estimated_tokens=int(record.get("estimated_tokens") or 0),
     )
 
 
@@ -213,13 +236,41 @@ def _record_to_list_item(record: dict[str, Any]) -> PaperListItem:
         source_url=record.get("source_url"),
         page_count=record["page_count"],
         status=record["status"],
+        tags=list(record.get("tags") or []),
+        is_favorite=bool(record.get("is_favorite", False)),
         is_scanned=bool(record.get("is_scanned", False)),
+        estimated_tokens=int(record.get("estimated_tokens") or 0),
         has_partial=bool(record.get("has_partial", False)),
         last_provider=record.get("last_provider"),
         last_model=record.get("last_model"),
         created_at=record["created_at"],
         updated_at=record["updated_at"],
     )
+
+
+def _merge_llm_headers(
+    request_headers: dict[str, str],
+    *,
+    provider: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+) -> dict[str, str]:
+    """Prefer X-LLM-* request headers, falling back to optional request-body overrides."""
+    merged = dict(request_headers)
+    existing_lower = {k.lower(): str(v or "").strip() for k, v in merged.items()}
+    fallbacks = (
+        ("x-llm-provider", provider),
+        ("x-llm-api-key", api_key),
+        ("x-llm-base-url", base_url),
+        ("x-llm-model", model),
+        ("x-llm-reasoning-effort", reasoning_effort),
+    )
+    for h_key, val in fallbacks:
+        if val is not None and str(val).strip() and not existing_lower.get(h_key):
+            merged[h_key] = str(val).strip()
+    return merged
 
 
 def _extract_partial_analysis(record: dict[str, Any]) -> PartialAnalysis | None:
@@ -278,8 +329,11 @@ async def get_account_balance(request: Request) -> AccountBalanceResponse:
 
 
 @app.get("/api/papers", response_model=list[PaperListItem])
-async def list_papers() -> list[PaperListItem]:
-    rows = db.list_papers()
+async def list_papers(
+    favorite: bool | None = None,
+    tag: str | None = None,
+) -> list[PaperListItem]:
+    rows = db.list_papers(favorite=favorite, tag=tag)
     return [PaperListItem(**row) for row in rows]
 
 
@@ -353,9 +407,20 @@ async def import_paper_url(payload: ImportUrlRequest, request: Request) -> Paper
     return _record_to_upload_response(record)
 
 
+@app.get("/api/papers/demos", response_model=list[DemoPaperOption])
+async def get_demo_options() -> list[DemoPaperOption]:
+    return list_available_demos()
+
+
 @app.post("/api/papers/demo", response_model=PaperUploadResponse)
-async def load_demo_paper() -> PaperUploadResponse:
-    record = await asyncio.to_thread(create_or_get_demo_paper, parser)
+async def load_demo_paper(
+    payload: DemoLoadRequest | None = Body(default=None),
+) -> PaperUploadResponse:
+    demo_id = payload.demo_id if payload is not None else None
+    try:
+        record = await asyncio.to_thread(create_or_get_demo_paper, parser, demo_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return _record_to_upload_response(record)
 
 
@@ -364,13 +429,151 @@ async def get_paper_detail(paper_id: str) -> PaperDetailResponse:
     record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
+    list_item = _record_to_list_item(record)
     return PaperDetailResponse(
-        paper=_record_to_list_item(record),
+        paper=list_item,
         blocks=record["blocks"],
         figures=record["figures"],
         analysis=record.get("analysis"),
         partial_analysis=_extract_partial_analysis(record),
+        tags=list_item.tags,
+        is_favorite=list_item.is_favorite,
+        is_scanned=list_item.is_scanned,
+        estimated_tokens=list_item.estimated_tokens,
     )
+
+
+@app.patch("/api/papers/{paper_id}/meta", response_model=PaperListItem)
+async def update_paper_meta(
+    paper_id: str,
+    payload: PaperMetaUpdateRequest,
+) -> PaperListItem:
+    updated = db.update_paper_user_meta(
+        paper_id,
+        tags=payload.tags,
+        is_favorite=payload.is_favorite,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    return _record_to_list_item(updated)
+
+
+@app.post("/api/papers/{paper_id}/estimate", response_model=PaperEstimateResponse)
+async def estimate_paper_cost(
+    paper_id: str,
+    payload: EstimateRequest | None = Body(default=None),
+) -> PaperEstimateResponse:
+    body = payload or EstimateRequest()
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    return estimate_paper_analysis_cost(
+        paper_record=record,
+        provider=body.provider,
+        model=body.model,
+        use_vision=body.use_vision,
+    )
+
+
+@app.post("/api/papers/{paper_id}/explain-selection", response_model=ExplainSelectionResponse)
+async def explain_selection(
+    paper_id: str,
+    request: Request,
+    payload: ExplainSelectionRequest,
+) -> ExplainSelectionResponse:
+    if not (payload.selected_text or "").strip():
+        raise HTTPException(status_code=400, detail="划选文本不能为空。")
+
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+
+    merged_headers = _merge_llm_headers(
+        dict(request.headers),
+        provider=payload.provider,
+        api_key=payload.api_key,
+        base_url=payload.base_url,
+        model=payload.model,
+        reasoning_effort=payload.reasoning_effort,
+    )
+    try:
+        llm_config = resolve_llm_config(merged_headers)
+    except LLMConfigurationError as exc:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=diag_missing_api_key(merged_headers.get("x-llm-provider", "大模型"), message=str(exc)),
+        ) from exc
+
+    try:
+        result = await explain_paper_selection(
+            paper_record=record,
+            selected_text=payload.selected_text,
+            page=payload.page,
+            mode=payload.mode,
+            llm_config=llm_config,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        status_code, diagnostic = diagnose_llm_exception(
+            exc,
+            provider=llm_config.provider,
+            model=llm_config.model,
+            api_key=llm_config.api_key,
+        )
+        raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
+
+    return ExplainSelectionResponse(**result)
+
+
+@app.post("/api/papers/{paper_id}/chat", response_model=PaperChatResponse)
+async def paper_chat(
+    paper_id: str,
+    request: Request,
+    payload: PaperChatRequest,
+) -> PaperChatResponse:
+    if not (payload.question or "").strip():
+        raise HTTPException(status_code=400, detail="提问内容不能为空。")
+
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+
+    merged_headers = _merge_llm_headers(
+        dict(request.headers),
+        provider=payload.provider,
+        api_key=payload.api_key,
+        base_url=payload.base_url,
+        model=payload.model,
+        reasoning_effort=payload.reasoning_effort,
+    )
+    try:
+        llm_config = resolve_llm_config(merged_headers)
+    except LLMConfigurationError as exc:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=diag_missing_api_key(merged_headers.get("x-llm-provider", "大模型"), message=str(exc)),
+        ) from exc
+
+    try:
+        result = await chat_with_paper(
+            paper_record=record,
+            question=payload.question,
+            history=[item.model_dump() for item in payload.history],
+            llm_config=llm_config,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        status_code, diagnostic = diagnose_llm_exception(
+            exc,
+            provider=llm_config.provider,
+            model=llm_config.model,
+            api_key=llm_config.api_key,
+        )
+        raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
+
+    return PaperChatResponse(**result)
 
 
 @app.get("/api/papers/{paper_id}/pdf")

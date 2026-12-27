@@ -16,6 +16,8 @@ backend/.env
 *.pem
 *.key
 *secret*.json
+*.dpapi
+secrets.dpapi
 
 # Build / Packaging / Release Artifacts (keep paperlens.spec tracked)
 dist/

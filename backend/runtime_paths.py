@@ -114,6 +114,10 @@ def get_db_path() -> Path:
     return get_user_data_dir() / "papers.db"
 
 
+def get_secrets_path() -> Path:
+    return get_user_data_dir() / "secrets.dpapi"
+
+
 def get_logs_dir() -> Path:
     return get_user_data_dir() / "logs"
 

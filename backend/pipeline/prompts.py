@@ -322,6 +322,114 @@ def build_graph_edit_user_prompt(
 """
 
 
+def build_explain_selection_system_prompt(mode: str = "explain", domain: str = "general") -> str:
+    profile = get_domain_profile(domain, fallback="general")
+    if mode == "translate":
+        return f"""{profile.reviewer_role_zh}
+你正在辅助用户精读一篇学术论文。用户从 PDF 原文中划选了一段文字，请求你结合论文语境进行**精准学术翻译**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象：`{{"answer": "..."}}`，不要输出额外解释或 Markdown 外层包裹。
+2. `answer` 字段使用专业、准确、自然的中文学术表达翻译划选内容：
+   - 保留必要的英文专有名词缩写、基因/材料/模型名和数学符号（公式请使用标准 `$...$` 或 `$$...$$` LaTeX 格式）；
+   - 如涉及论文特指术语或符号，可在译文后附 1–2 句简明「语境注解」，帮助读者立刻理解其在本文中的指代。
+3. 严禁胡编原文未提及的数值或结论。
+"""
+    return f"""{profile.reviewer_role_zh}
+你正在辅助用户精读一篇学术论文。用户从 PDF 原文中划选了一段文字（可能是术语、公式、实验结果或长难句），请求你**结合本论文上下文即时解释**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象：`{{"answer": "..."}}`，不要输出额外解释或 Markdown 外层包裹。
+2. `answer` 字段使用清晰、结构化的中文给出高信息密度解释（支持 Markdown 要点与标准 `$...$` LaTeX 公式）：
+   - 先用一句话直白点明这段划选内容在本文中的核心含义；
+   - 再结合论文上下文与术语表，拆解关键概念/符号/逻辑作用或实验意义；
+   - 保持精炼可读（建议 120–350 字），避免空泛废话。
+"""
+
+
+def build_explain_selection_user_prompt(
+    *,
+    selected_text: str,
+    mode: str,
+    paper_title: str,
+    summary: str,
+    page_context: str,
+    glossary_excerpt: str,
+    page: int | None = None,
+) -> str:
+    task_label = "精准学术翻译（附简要语境注解）" if mode == "translate" else "结合本文上下文的清晰解释"
+    page_hint = f"第 {page} 页" if page is not None else "未指定页码"
+    return f"""【任务】对下方用户划选的论文片段执行：{task_label}
+
+【论文信息】
+- 标题：{paper_title}
+- 核心摘要：{summary or '（论文尚未完成完整结构化解析，请直接依据下方原文上下文回答）'}
+- 划选位置：{page_hint}
+
+【相关术语/符号表】
+{glossary_excerpt or '无'}
+
+【当页/相关原文上下文】
+---
+{page_context or '无额外上下文'}
+---
+
+【用户划选原文】
+\"\"\"
+{selected_text}
+\"\"\"
+
+请仅输出合法 JSON：`{{"answer": "..."}}`。
+"""
+
+
+def build_paper_chat_system_prompt(domain: str = "general") -> str:
+    profile = get_domain_profile(domain, fallback="general")
+    return f"""{profile.reviewer_role_zh}
+你正在「论文追问（Chat with Paper）」模式下回答用户关于本篇论文的深度提问。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下：
+{{
+  "answer": "严谨、清晰的中文回答（支持 Markdown 与标准 $...$ LaTeX 公式）",
+  "cited_block_ids": ["p1_b2", "p2_b5"],
+  "suggested_followups": ["紧扣本文的推荐后续追问1？", "紧扣本文的推荐后续追问2？", "紧扣本文的推荐后续追问3？"]
+}}
+2. **证据忠实性**：回答必须严格基于下方提供的论文摘要、创新点与带 `[BLOCK_ID|p.X]` 编号的原文高相关片段。若原文未提及某项数据或实验，请如实指出「原文未给出相关说明」，严禁编造数值或结论。
+3. **真实原文锚点**：`cited_block_ids` 必须只填写下方原文片段中真实出现过的 `BLOCK_ID`（例如 `"p2_b4"`、`"p2_t0"`，不要带 `|p.2` 后缀），选择 1–5 个最直接支撑你回答的区块；也可以在 `answer` 关键论据句末用 `[p2_b4]` 标注出处。
+4. **后续追问**：`suggested_followups` 必须提供 2–3 条有深度、可直接点击提问的中文后续问题（如消融细节、方法局限、公式推导、对照实验或适用边界）。
+"""
+
+
+def build_paper_chat_user_prompt(
+    *,
+    question: str,
+    retrieved_context: str,
+    paper_title: str,
+    paper_summary: str,
+    innovations_summary: str,
+    history_lines: str,
+) -> str:
+    return f"""【论文标题】{paper_title}
+【核心摘要】{paper_summary or '（尚未完成完整结构化解析，请直接依据下方原文片段回答）'}
+【核心创新点与证据摘要】
+{innovations_summary or '无'}
+
+【最近对话历史】
+{history_lines or '（首轮提问）'}
+
+【高相关原文片段（格式为 [BLOCK_ID|p.页码]）】
+---
+{retrieved_context or '（暂无可提取文本区块）'}
+---
+
+【用户当前提问】
+{question}
+
+请严格按 JSON 格式返回 `answer`、`cited_block_ids` 与 `suggested_followups`。
+"""
+
+
 # Backward-compatible default prompt constants
 STAGE1_SYSTEM_PROMPT = build_stage1_system_prompt("auto")
 STAGE2_SYSTEM_PROMPT = build_stage2_system_prompt("ai_cs")
@@ -338,8 +446,12 @@ __all__ = [
     "VALID_PAPER_TYPES",
     "build_critic_graph_system_prompt",
     "build_critic_graph_user_prompt",
+    "build_explain_selection_system_prompt",
+    "build_explain_selection_user_prompt",
     "build_graph_edit_system_prompt",
     "build_graph_edit_user_prompt",
+    "build_paper_chat_system_prompt",
+    "build_paper_chat_user_prompt",
     "build_stage1_system_prompt",
     "build_stage1_user_prompt",
     "build_stage2_system_prompt",

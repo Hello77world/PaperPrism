@@ -318,7 +318,10 @@ class PaperListItem(BaseModel):
     source_url: str | None = None
     page_count: int
     status: str
+    tags: list[str] = Field(default_factory=list)
+    is_favorite: bool = False
     is_scanned: bool = False
+    estimated_tokens: int = 0
     has_partial: bool = False
     last_provider: str | None = None
     last_model: str | None = None
@@ -337,7 +340,10 @@ class PaperUploadResponse(BaseModel):
     page_count: int
     status: str
     cached_analysis: bool
+    tags: list[str] = Field(default_factory=list)
+    is_favorite: bool = False
     is_scanned: bool = False
+    estimated_tokens: int = 0
 
 
 class PartialAnalysis(BaseModel):
@@ -354,6 +360,94 @@ class PaperDetailResponse(BaseModel):
     figures: list[PdfFigure]
     analysis: PaperAnalysisResult | None = None
     partial_analysis: PartialAnalysis | None = None
+    tags: list[str] = Field(default_factory=list)
+    is_favorite: bool = False
+    is_scanned: bool = False
+    estimated_tokens: int = 0
+
+
+class PaperMetaUpdateRequest(BaseModel):
+    tags: list[str] | None = None
+    is_favorite: bool | None = None
+
+
+class DemoPaperOption(BaseModel):
+    id: str
+    title: str
+    domain: str
+    domain_label: str
+    summary: str
+    badge: str
+
+
+class DemoLoadRequest(BaseModel):
+    demo_id: str | None = None
+
+
+class ExplainSelectionRequest(BaseModel):
+    selected_text: str
+    page: int | None = Field(default=None, ge=1)
+    mode: Literal["explain", "translate"] = "explain"
+    provider: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+
+
+class ExplainSelectionResponse(BaseModel):
+    mode: Literal["explain", "translate"]
+    selected_text: str
+    answer: str
+    page: int | None = None
+
+
+class ChatHistoryItem(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class PaperChatRequest(BaseModel):
+    question: str
+    history: list[ChatHistoryItem] = Field(default_factory=list)
+    provider: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+
+
+class Anchor(BaseModel):
+    block_id: str
+    page: int = Field(..., ge=1)
+    bbox: list[float] = Field(..., min_length=4, max_length=4)
+    quote: str = ""
+
+
+class PaperChatResponse(BaseModel):
+    answer: str
+    anchors: list[Anchor] = Field(default_factory=list)
+    suggested_followups: list[str] = Field(default_factory=list)
+
+
+class EstimateRequest(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    use_vision: bool | None = None
+
+
+class PaperEstimateResponse(BaseModel):
+    paper_id: str
+    page_count: int
+    total_chars: int
+    is_scanned: bool
+    estimated_input_tokens: int
+    estimated_output_tokens: int
+    vision_image_count: int
+    estimated_cost_usd: float | None = None
+    estimated_cost_cny: float | None = None
+    currency_note: str
+    warn_long_paper: bool
 
 
 class ArxivRequest(BaseModel):

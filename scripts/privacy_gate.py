@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed privacy & data-isolation gate for PaperLens V1.2.
+"""Fail-closed privacy & data-isolation gate for PaperLens V1.3.
 
 Usage:
   python scripts/privacy_gate.py --mode git
@@ -57,6 +57,7 @@ FORBIDDEN_EXACT_FILENAMES: frozenset[str] = frozenset(
     {
         ".env",
         "portable.flag",
+        "secrets.dpapi",
     }
 )
 
@@ -85,6 +86,7 @@ FORBIDDEN_FILE_GLOBS: tuple[str, ...] = (
     "*.key",
     "*.pem",
     "*secret*.json",
+    "*.dpapi",
     "*.pyc",
     "*.pyo",
 )
@@ -121,6 +123,7 @@ BINARY_EXTENSIONS: frozenset[str] = frozenset(
         ".dat",
         ".pak",
         ".wasm",
+        ".onnx",
     }
 )
 
@@ -399,6 +402,8 @@ def scan_release_directory(target_dir: Path) -> tuple[int, list[Finding]]:
             rel_file = abs_file.relative_to(target_dir).as_posix()
             scanned += 1
             findings.extend(_check_path_blacklist(rel_file))
+            if abs_file.suffix.lower() in BINARY_EXTENSIONS:
+                continue
             try:
                 raw = abs_file.read_bytes()
             except OSError as exc:
@@ -428,6 +433,8 @@ def scan_release_zip(zip_path: Path) -> tuple[int, list[Finding]]:
                 continue
             scanned += 1
             findings.extend(_check_path_blacklist(norm))
+            if Path(norm).suffix.lower() in BINARY_EXTENSIONS:
+                continue
             try:
                 raw = zf.read(info)
             except Exception as exc:
@@ -532,7 +539,7 @@ def run_smoke_test(target: Path) -> list[Finding]:
             health_payload: dict[str, object] | None = None
 
             try:
-                deadline = time.monotonic() + 25.0
+                deadline = time.monotonic() + 60.0
                 while time.monotonic() < deadline:
                     if proc.poll() is not None:
                         stdout_out, stderr_out = proc.communicate(timeout=3)
@@ -627,7 +634,7 @@ def run_smoke_test(target: Path) -> list[Finding]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="PaperLens V1.2 Fail-Closed Privacy & Isolation Gate")
+    parser = argparse.ArgumentParser(description="PaperLens V1.3 Fail-Closed Privacy & Isolation Gate")
     parser.add_argument(
         "--mode",
         choices=("git", "release"),

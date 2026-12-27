@@ -1,10 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for PaperLens V1.2 Windows standalone desktop bundle.
+"""PyInstaller spec for PaperLens V1.3 Windows standalone desktop bundle.
 
 Security invariants:
   - Bundles ONLY read-only production frontend (`frontend/dist`) and static `assets/`.
-  - NEVER bundles `.env`, `backend/data`, `logs`, `webview_storage`, `edge_app_profile`,
-    `backend/tests`, or `_github_refs`.
+  - NEVER bundles `.env`, `*.dpapi`, `secrets.dpapi`, `backend/data`, `logs`,
+    `webview_storage`, `edge_app_profile`, `backend/tests`, or `_github_refs`.
 """
 from __future__ import annotations
 
@@ -36,13 +36,40 @@ datas = [
 ]
 datas += collect_data_files("webview")
 datas += collect_data_files("certifi")
+datas += collect_data_files("clr_loader")
+datas += collect_data_files("pythonnet")
 
 binaries = []
 binaries += collect_dynamic_libs("pymupdf")
 binaries += collect_dynamic_libs("webview")
+binaries += collect_dynamic_libs("clr_loader")
+binaries += collect_dynamic_libs("pythonnet")
 
 hiddenimports = [
-    # Uvicorn / FastAPI / Starlette / AnyIO dynamic imports
+    # PaperLens backend core & V1.3 modules
+    "backend.runtime_paths",
+    "backend.config",
+    "backend.schemas",
+    "backend.main",
+    "backend.pipeline.domain_profiles",
+    "backend.pipeline.extractor",
+    "backend.pipeline.prompts",
+    "backend.services.paper_importer",
+    "backend.services.demo_paper",
+    "backend.services.arxiv_service",
+    "backend.services.llm_client",
+    "backend.services.diagnostics",
+    "backend.parsers.base",
+    "backend.parsers.pymupdf_parser",
+    "backend.storage.db",
+    # Uvicorn / FastAPI / Starlette / AnyIO / Multipart dynamic imports
+    "fastapi",
+    "starlette",
+    "starlette.responses",
+    "starlette.staticfiles",
+    "starlette.middleware",
+    "starlette.middleware.cors",
+    "uvicorn",
     "uvicorn.logging",
     "uvicorn.loops",
     "uvicorn.loops.auto",
@@ -60,25 +87,29 @@ hiddenimports = [
     "uvicorn.lifespan.on",
     "uvicorn.lifespan.off",
     "anyio._backends._asyncio",
+    "sniffio",
     "multipart",
     "python_multipart",
     # PDF parsing
     "fitz",
     "pymupdf",
-    # Desktop WebView2 shell
+    # Desktop WebView2 & .NET bridge
     "webview",
     "webview.platforms.edgechromium",
     "webview.platforms.winforms",
     "clr",
+    "clr_loader",
+    "clr_loader.ffi",
     "pythonnet",
     "bottle",
     "proxy_tools",
-    # LLM & HTTP clients
+    # LLM & HTTP & Validation clients
     "openai",
     "httpx",
     "httpcore",
     "h11",
     "pydantic",
+    "pydantic_core",
     "dotenv",
     "sqlite3",
     "certifi",
@@ -87,6 +118,9 @@ hiddenimports += collect_submodules(
     "backend",
     filter=lambda name: not name.startswith("backend.tests"),
 )
+hiddenimports += collect_submodules("clr_loader")
+hiddenimports += collect_submodules("uvicorn")
+hiddenimports = sorted(set(hiddenimports))
 
 excludes = [
     "pytest",
@@ -100,6 +134,30 @@ excludes = [
     "IPython",
     "jupyter",
 ]
+
+
+def _is_forbidden_bundle_entry(dest_name: str, src_name: str = "") -> bool:
+    """Fail-safe filter ensuring runtime data, logs, tests, .env, and *.dpapi are never bundled."""
+    for raw in (dest_name, src_name):
+        norm = str(raw or "").replace("\\", "/").lower()
+        parts = [p for p in norm.split("/") if p]
+        if not parts:
+            continue
+        fname = parts[-1]
+        if fname in {".env", "secrets.dpapi", "portable.flag"} or fname.endswith(".dpapi"):
+            return True
+        if fname.endswith(".env") and fname != ".env.example":
+            return True
+        if fname.startswith(".env.") and fname != ".env.example":
+            return True
+        if any(seg in {"logs", "webview_storage", "edge_app_profile", "_github_refs", ".paperlens_user_data"} for seg in parts):
+            return True
+        for idx in range(len(parts) - 1):
+            pair = (parts[idx], parts[idx + 1])
+            if pair in {("backend", "data"), ("backend", "tests")}:
+                return True
+    return False
+
 
 block_cipher = None
 
@@ -118,6 +176,9 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+
+a.datas = [item for item in a.datas if not _is_forbidden_bundle_entry(item[0], item[1])]
+a.binaries = [item for item in a.binaries if not _is_forbidden_bundle_entry(item[0], item[1])]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

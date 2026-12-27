@@ -36,6 +36,7 @@ from backend.runtime_paths import (  # noqa: E402
     get_edge_profile_dir,
     get_frontend_dist_dir,
     get_logs_dir,
+    get_secrets_path,
     get_user_data_dir,
     get_webview_storage_dir,
     is_portable_mode,
@@ -51,12 +52,16 @@ EDGE_PROFILE_DIR = get_edge_profile_dir()
 
 APP_TITLE = "PaperLens — 多学科论文精读工作台"
 APP_TITLE_PREFIX = "PaperLens"
-APP_USER_MODEL_ID = "PaperLens.Desktop.V1.2"
-APP_VERSION = "1.2.0"
+APP_USER_MODEL_ID = "PaperLens.Desktop.V1.3"
+APP_VERSION = "1.3.0"
 PREFERRED_HOST = "127.0.0.1"
 PREFERRED_PORT = 8765
 PORT_CANDIDATES: tuple[int, ...] = (8765, 8766, 8767)
 SINGLE_INSTANCE_MUTEX_NAME = r"Local\PaperLensDesktopSingleInstance"
+
+CRYPTPROTECT_UI_FORBIDDEN = 0x01
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
 
 _WEBVIEW2_CLIENT_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
@@ -454,6 +459,8 @@ def _file_types_for_extension(ext: str) -> tuple[str, ...]:
     normalized = ext.lower().lstrip(".")
     if normalized == "md":
         return ("Markdown (*.md)", "Text (*.txt)", "All files (*.*)")
+    if normalized == "bib":
+        return ("BibTeX (*.bib)", "Text (*.txt)", "All files (*.*)")
     if normalized == "png":
         return ("PNG Image (*.png)", "All files (*.*)")
     if normalized == "svg":
@@ -467,8 +474,233 @@ def _file_types_for_extension(ext: str) -> tuple[str, ...]:
     return ("All files (*.*)",)
 
 
+class _DATA_BLOB(ctypes.Structure):
+    """Win32 CRYPT_INTEGER_BLOB / DATA_BLOB for 64-bit safe DPAPI calls."""
+
+    _fields_ = [
+        ("cbData", ctypes.c_uint32),
+        ("pbData", ctypes.POINTER(ctypes.c_char)),
+    ]
+
+
+def _configure_dpapi_functions() -> tuple[Any, Any]:
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    blob_ptr = ctypes.POINTER(_DATA_BLOB)
+
+    crypt32.CryptProtectData.argtypes = [
+        blob_ptr,
+        ctypes.c_wchar_p,
+        blob_ptr,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        blob_ptr,
+    ]
+    crypt32.CryptProtectData.restype = ctypes.c_int
+
+    crypt32.CryptUnprotectData.argtypes = [
+        blob_ptr,
+        ctypes.POINTER(ctypes.c_void_p),
+        blob_ptr,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        blob_ptr,
+    ]
+    crypt32.CryptUnprotectData.restype = ctypes.c_int
+
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    kernel32.GetLastError.argtypes = []
+    kernel32.GetLastError.restype = ctypes.c_uint32
+    return crypt32, kernel32
+
+
+def _dpapi_protect(data: bytes) -> bytes:
+    """Encrypt bytes using Windows per-user DPAPI (CryptProtectData)."""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows DPAPI is only available on win32.")
+    raw = bytes(data)
+    crypt32, kernel32 = _configure_dpapi_functions()
+
+    buf = ctypes.create_string_buffer(raw, max(len(raw), 1))
+    blob_in = _DATA_BLOB(
+        len(raw),
+        ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)),
+    )
+    blob_out = _DATA_BLOB()
+
+    ok = crypt32.CryptProtectData(
+        ctypes.byref(blob_in),
+        "PaperLens.Secrets",
+        None,
+        None,
+        None,
+        CRYPTPROTECT_UI_FORBIDDEN,
+        ctypes.byref(blob_out),
+    )
+    if not ok:
+        err_code = int(kernel32.GetLastError())
+        raise ctypes.WinError(err_code) if err_code else OSError("CryptProtectData failed")
+
+    try:
+        if blob_out.cbData and blob_out.pbData:
+            return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+        return b""
+    finally:
+        if blob_out.pbData:
+            kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+
+
+def _dpapi_unprotect(blob: bytes) -> bytes:
+    """Decrypt bytes previously protected by Windows DPAPI (CryptUnprotectData)."""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows DPAPI is only available on win32.")
+    raw = bytes(blob)
+    if not raw:
+        raise ValueError("Empty DPAPI blob.")
+    crypt32, kernel32 = _configure_dpapi_functions()
+
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    blob_in = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _DATA_BLOB()
+
+    ok = crypt32.CryptUnprotectData(
+        ctypes.byref(blob_in),
+        None,
+        None,
+        None,
+        None,
+        CRYPTPROTECT_UI_FORBIDDEN,
+        ctypes.byref(blob_out),
+    )
+    if not ok:
+        err_code = int(kernel32.GetLastError())
+        raise ctypes.WinError(err_code) if err_code else OSError("CryptUnprotectData failed")
+
+    try:
+        if blob_out.cbData and blob_out.pbData:
+            return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+        return b""
+    finally:
+        if blob_out.pbData:
+            kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+
+
+def _configure_clipboard_functions() -> tuple[Any, Any]:
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = ctypes.c_int
+
+    user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+    user32.IsClipboardFormatAvailable.restype = ctypes.c_int
+
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    kernel32.GetLastError.argtypes = []
+    kernel32.GetLastError.restype = ctypes.c_uint32
+    return user32, kernel32
+
+
+def _open_clipboard_with_retry(user32: Any, retries: int = 5, delay: float = 0.02) -> bool:
+    for attempt in range(retries):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt + 1 < retries:
+            time.sleep(delay)
+    return False
+
+
+def _win32_clipboard_read() -> str:
+    if sys.platform != "win32":
+        raise RuntimeError("Win32 clipboard API is only available on win32.")
+    user32, kernel32 = _configure_clipboard_functions()
+    if not _open_clipboard_with_retry(user32):
+        raise OSError("Unable to open Windows clipboard.")
+    try:
+        if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+            return ""
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def _win32_clipboard_write(text: str) -> None:
+    if sys.platform != "win32":
+        raise RuntimeError("Win32 clipboard API is only available on win32.")
+    user32, kernel32 = _configure_clipboard_functions()
+    payload = "" if text is None else str(text)
+    raw = (payload + "\x00").encode("utf-16-le")
+
+    hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+    if not hmem:
+        raise MemoryError("GlobalAlloc failed for clipboard payload.")
+
+    owned_by_system = False
+    try:
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            raise MemoryError("GlobalLock failed for clipboard payload.")
+        try:
+            ctypes.memmove(ptr, raw, len(raw))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+
+        if not _open_clipboard_with_retry(user32):
+            err = int(kernel32.GetLastError())
+            raise ctypes.WinError(err) if err else OSError("Unable to open Windows clipboard.")
+        try:
+            if not user32.EmptyClipboard():
+                err = int(kernel32.GetLastError())
+                raise ctypes.WinError(err) if err else OSError("EmptyClipboard failed.")
+            if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+                err = int(kernel32.GetLastError())
+                raise ctypes.WinError(err) if err else OSError("SetClipboardData failed.")
+            owned_by_system = True
+        finally:
+            user32.CloseClipboard()
+    finally:
+        if not owned_by_system:
+            kernel32.GlobalFree(hmem)
+
+
 class DesktopJsApi:
-    """Bridge exposed to frontend via ``window.pywebview.api`` for native file export & runtime info."""
+    """Bridge exposed to frontend via ``window.pywebview.api`` for native export, DPAPI & clipboard."""
 
     def __init__(self, logger: logging.Logger) -> None:
         self._logger = logger
@@ -549,10 +781,117 @@ class DesktopJsApi:
             self._logger.warning("open_data_dir failed: %s", exc)
             return {"ok": False, "opened": False, "error": str(exc)}
 
+    def secure_save_secrets(self, secrets_json: str) -> dict[str, Any]:
+        if sys.platform != "win32":
+            return {"ok": False, "dpapi": False, "error": "DPAPI is only available on Windows."}
+        tmp_path: Path | None = None
+        try:
+            payload = "" if secrets_json is None else str(secrets_json)
+            encrypted = _dpapi_protect(payload.encode("utf-8"))
+            secrets_path = get_secrets_path()
+            secrets_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = secrets_path.with_name(
+                f".{secrets_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            with tmp_path.open("wb") as fh:
+                fh.write(encrypted)
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(str(tmp_path), str(secrets_path))
+            tmp_path = None
+            try:
+                os.chmod(secrets_path, 0o600)
+            except OSError:
+                pass
+            self._logger.info("Saved DPAPI-encrypted secrets (%d bytes).", len(encrypted))
+            return {"ok": True, "dpapi": True}
+        except Exception as exc:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            safe_err = redact_sensitive_text(str(exc))
+            self._logger.warning("secure_save_secrets failed: %s", safe_err)
+            return {"ok": False, "dpapi": False, "error": safe_err}
+
+    def secure_load_secrets(self) -> dict[str, Any]:
+        if sys.platform != "win32":
+            return {
+                "ok": False,
+                "dpapi": False,
+                "exists": False,
+                "secrets_json": "",
+                "error": "DPAPI is only available on Windows.",
+            }
+        secrets_path = get_secrets_path()
+        try:
+            if not secrets_path.is_file():
+                return {"ok": True, "dpapi": True, "exists": False, "secrets_json": ""}
+            blob = secrets_path.read_bytes()
+            if not blob:
+                return {"ok": True, "dpapi": True, "exists": False, "secrets_json": ""}
+            plain = _dpapi_unprotect(blob).decode("utf-8")
+            return {"ok": True, "dpapi": True, "exists": True, "secrets_json": plain}
+        except Exception as exc:
+            safe_err = redact_sensitive_text(str(exc))
+            self._logger.warning("secure_load_secrets failed: %s", safe_err)
+            return {
+                "ok": False,
+                "dpapi": False,
+                "exists": secrets_path.is_file(),
+                "secrets_json": "",
+                "error": safe_err,
+            }
+
+    def secure_clear_secrets(self) -> dict[str, Any]:
+        try:
+            secrets_path = get_secrets_path()
+            if secrets_path.is_file():
+                try:
+                    size = secrets_path.stat().st_size
+                    if size > 0:
+                        with secrets_path.open("r+b") as fh:
+                            fh.write(b"\x00" * size)
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                except OSError:
+                    pass
+                secrets_path.unlink(missing_ok=True)
+                self._logger.info("Cleared DPAPI secrets file.")
+            return {"ok": True}
+        except Exception as exc:
+            safe_err = redact_sensitive_text(str(exc))
+            self._logger.warning("secure_clear_secrets failed: %s", safe_err)
+            return {"ok": False, "error": safe_err}
+
+    def clipboard_read(self) -> dict[str, Any]:
+        try:
+            text = _win32_clipboard_read()
+            return {"ok": True, "text": text}
+        except Exception as exc:
+            safe_err = redact_sensitive_text(str(exc))
+            self._logger.warning("clipboard_read failed: %s", safe_err)
+            return {"ok": False, "text": "", "error": safe_err}
+
+    def clipboard_write(self, text: str) -> dict[str, Any]:
+        try:
+            _win32_clipboard_write(text)
+            return {"ok": True}
+        except Exception as exc:
+            safe_err = redact_sensitive_text(str(exc))
+            self._logger.warning("clipboard_write failed: %s", safe_err)
+            return {"ok": False, "error": safe_err}
+
     def get_runtime_info(self) -> dict[str, Any]:
         return {
             "is_desktop": True,
             "portable_mode": is_portable_mode(),
+            "dpapi_available": sys.platform == "win32",
             "version": APP_VERSION,
         }
 

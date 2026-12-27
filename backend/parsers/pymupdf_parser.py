@@ -8,9 +8,17 @@ from pathlib import Path
 from typing import Any
 
 import pymupdf as fitz  # PyMuPDF
+from pydantic import Field
 
+from backend.config import get_figures_dir
 from backend.parsers.base import BaseParser, ParsedDoc
 from backend.schemas import BlockType, PdfBlock, PdfFigure
+
+
+class PyMuPDFParsedDoc(ParsedDoc):
+    """Extended ParsedDoc carrying rendered scanned page images when is_scanned=True."""
+
+    scanned_page_images: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PDFEncryptedError(ValueError):
@@ -264,6 +272,19 @@ def detect_is_scanned(plain_text: str, page_count: int) -> bool:
     return False
 
 
+def select_scanned_sample_pages(page_count: int, max_pages: int = 10) -> list[int]:
+    """Select up to max_pages 1-indexed pages (all if <= max_pages, else evenly sampled across the document)."""
+    if page_count <= 0:
+        return []
+    if page_count <= max_pages:
+        return list(range(1, page_count + 1))
+    if max_pages <= 1:
+        return [1]
+    step = (page_count - 1) / float(max_pages - 1)
+    sampled = [int(round(1 + i * step)) for i in range(max_pages)]
+    return list(dict.fromkeys(sampled))
+
+
 class PyMuPDFParser(BaseParser):
     """Fast local PDF parser built on PyMuPDF (fitz) with two-column sorting, tables, and clustered vector figures."""
 
@@ -400,7 +421,33 @@ class PyMuPDFParser(BaseParser):
             is_scanned = detect_is_scanned(plain_joined, page_count)
             full_text = "\n".join(f"[{b.block_id}] {b.text}" for b in blocks)
 
-            return ParsedDoc(
+            scanned_page_images: list[dict[str, Any]] = []
+            if is_scanned:
+                effective_fig_dir = figures_dir
+                if effective_fig_dir is None and paper_id is not None:
+                    effective_fig_dir = get_figures_dir() / paper_id
+                if effective_fig_dir is not None:
+                    effective_fig_dir.mkdir(parents=True, exist_ok=True)
+                    sample_pages = select_scanned_sample_pages(page_count, max_pages=10)
+                    for pno in sample_pages:
+                        try:
+                            scan_page = doc[pno - 1]
+                            longest = max(float(scan_page.rect.width), float(scan_page.rect.height), 1.0)
+                            scale = min(2.0, 1600.0 / longest)
+                            pix = scan_page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                            out_path = effective_fig_dir / f"scan_p{pno}.png"
+                            pix.save(str(out_path))
+                            entry: dict[str, Any] = {
+                                "page": pno,
+                                "path": str(out_path),
+                            }
+                            if paper_id is not None:
+                                entry["image_url"] = f"/api/papers/{paper_id}/figures/scan_p{pno}"
+                            scanned_page_images.append(entry)
+                        except Exception:
+                            continue
+
+            return PyMuPDFParsedDoc(
                 title=title,
                 page_count=page_count,
                 blocks=blocks,
@@ -408,6 +455,7 @@ class PyMuPDFParser(BaseParser):
                 method_pages=method_pages,
                 is_scanned=is_scanned,
                 full_text=full_text,
+                scanned_page_images=scanned_page_images,
             )
         finally:
             doc.close()
@@ -636,4 +684,54 @@ def load_figure_images_base64(
         b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
         label = fig.get("caption") or f"Figure {fig_id} (Page {fig.get('page', '?')})"
         out.append((label, f"data:image/png;base64,{b64}"))
+    return out
+
+
+_SCAN_PNG_RE = re.compile(r"^scan_p(\d+)\.png$", re.IGNORECASE)
+
+
+def load_scanned_page_images_base64(
+    figures_dir: Path,
+    *,
+    pdf_path: Path | None = None,
+    page_count: int = 0,
+    max_pages: int = 10,
+) -> list[tuple[str, str]]:
+    """Load cached scan_p{page}.png files as base64 data URLs, rendering from pdf_path if missing."""
+    existing_scans: list[tuple[int, Path]] = []
+    if figures_dir.exists():
+        for p in figures_dir.iterdir():
+            if not p.is_file():
+                continue
+            m = _SCAN_PNG_RE.match(p.name)
+            if m:
+                existing_scans.append((int(m.group(1)), p))
+    existing_scans.sort(key=lambda item: item[0])
+
+    if not existing_scans and pdf_path is not None and pdf_path.exists():
+        figures_dir.mkdir(parents=True, exist_ok=True)
+        doc = fitz.open(str(pdf_path))
+        try:
+            total_pages = len(doc)
+            sample_pages = select_scanned_sample_pages(page_count or total_pages, max_pages=max_pages)
+            for pno in sample_pages:
+                if pno < 1 or pno > total_pages:
+                    continue
+                page = doc[pno - 1]
+                longest = max(float(page.rect.width), float(page.rect.height), 1.0)
+                scale = min(2.0, 1600.0 / longest)
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                out_path = figures_dir / f"scan_p{pno}.png"
+                pix.save(str(out_path))
+                existing_scans.append((pno, out_path))
+        finally:
+            doc.close()
+
+    out: list[tuple[str, str]] = []
+    for pno, img_path in existing_scans[:max_pages]:
+        try:
+            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+            out.append((f"Scanned Page {pno}", f"data:image/png;base64,{b64}"))
+        except OSError:
+            continue
     return out

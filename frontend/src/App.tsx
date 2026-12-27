@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  Coins,
   FileUp,
   GripHorizontal,
+  KeyRound,
+  LayoutPanelTop,
+  Loader2,
+  MessageSquareText,
   Play,
   RefreshCw,
   ScanEye,
@@ -15,8 +21,13 @@ import type {
   ActualSpentInfo,
   AnalysisStageState,
   ArchNode,
+  BatchUploadProgress,
+  ChatAnchor,
+  DemoPaperOption,
   DomainPreset,
   ErrorDiagnostic,
+  EstimateResponse,
+  ExplainSelectionMode,
   GlossaryTerm,
   HealthResponse,
   InnovationItem,
@@ -28,20 +39,24 @@ import type {
 } from './types';
 import {
   analyzePaperStream,
-  createDemoPaper,
   deletePaper,
   editPaperGraph,
+  estimatePaperCost,
   fetchAccountBalance,
   getHealth,
   getPaperDetail,
   getPaperPdfUrl,
   importPaperByUrl,
+  listDemoPapers,
   listPapers,
   normalizeErrorDiagnostic,
+  openDemoPaper,
+  updatePaperMeta,
   uploadPaper,
 } from './lib/api';
 import {
   formatProviderModelLabel,
+  hydrateSettingsFromSecureStorage,
   loadDefaultDomainPreset,
   loadLlmSettings,
   saveDefaultDomainPreset,
@@ -49,17 +64,63 @@ import {
 } from './lib/settings';
 import { DOMAIN_PRESET_OPTIONS, getDomainProfile } from './lib/domainProfiles';
 import { useTheme } from './lib/theme';
-import { downloadPaperMarkdown } from './lib/exportMarkdown';
+import { downloadPaperMarkdown, generateBibTeX } from './lib/exportMarkdown';
 import { HomePage } from './components/HomePage';
 import { formatElapsedTime, TopBar } from './components/TopBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
-import { SettingsModal } from './components/SettingsModal';
-import { PdfViewer } from './components/PdfViewer';
-import { SummaryBanner } from './components/SummaryBanner';
-import { ArchGraph } from './components/ArchGraph';
-import { InnovationPanel } from './components/InnovationPanel';
-import { TermDrawer } from './components/TermDrawer';
 import { ErrorDiagnosticBanner } from './components/ErrorDiagnosticBanner';
+import { ContextMenu, copyTextReliable } from './components/ContextMenu';
+import type { ExternalPdfExplainRequest } from './components/PdfViewer';
+
+const PdfViewer = lazy(() =>
+  import('./components/PdfViewer').then((m) => ({ default: m.PdfViewer }))
+);
+const SummaryBanner = lazy(() =>
+  import('./components/SummaryBanner').then((m) => ({ default: m.SummaryBanner }))
+);
+const ArchGraph = lazy(() =>
+  import('./components/ArchGraph').then((m) => ({ default: m.ArchGraph }))
+);
+const InnovationPanel = lazy(() =>
+  import('./components/InnovationPanel').then((m) => ({ default: m.InnovationPanel }))
+);
+const TermDrawer = lazy(() =>
+  import('./components/TermDrawer').then((m) => ({ default: m.TermDrawer }))
+);
+const PaperChatPanel = lazy(() =>
+  import('./components/PaperChatPanel').then((m) => ({ default: m.PaperChatPanel }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+
+function WorkbenchPaneSkeleton({ label }: { label: string }) {
+  return (
+    <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 bg-paper-50/70 dark:bg-slate-950 text-ink-500 dark:text-slate-400 text-xs p-6">
+      <Loader2 className="w-5 h-5 animate-spin text-indigo-600 dark:text-indigo-400" />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function formatEstimatedCostText(est: EstimateResponse): string {
+  const parts: string[] = [];
+  if (typeof est.estimated_cost_usd === 'number' && Number.isFinite(est.estimated_cost_usd)) {
+    parts.push(
+      est.estimated_cost_usd < 0.01
+        ? `$${est.estimated_cost_usd.toFixed(4)}`
+        : `$${est.estimated_cost_usd.toFixed(3)}`
+    );
+  }
+  if (typeof est.estimated_cost_cny === 'number' && Number.isFinite(est.estimated_cost_cny)) {
+    parts.push(
+      est.estimated_cost_cny < 0.01
+        ? `¥${est.estimated_cost_cny.toFixed(4)}`
+        : `¥${est.estimated_cost_cny.toFixed(3)}`
+    );
+  }
+  return parts.length > 0 ? parts.join(' / ') : '未知模型单价（仅展示 Token 估算）';
+}
 
 const INITIAL_STAGE: AnalysisStageState = {
   running: false,
@@ -124,12 +185,29 @@ export default function App() {
   const [windowFileDragOver, setWindowFileDragOver] = useState(false);
 
   const [papers, setPapers] = useState<PaperListItem[]>([]);
+  const [demoOptions, setDemoOptions] = useState<DemoPaperOption[]>([]);
   const [loadingPapers, setLoadingPapers] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<BatchUploadProgress | null>(null);
 
   const [activePaperDetail, setActivePaperDetail] = useState<PaperDetailResponse | null>(null);
   const [partialAnalysis, setPartialAnalysis] = useState<PartialPaperAnalysis>({});
   const [stageState, setStageState] = useState<AnalysisStageState>(INITIAL_STAGE);
+  const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat'>('reading');
+
+  const [externalPdfExplainRequest, setExternalPdfExplainRequest] =
+    useState<ExternalPdfExplainRequest | null>(null);
+
+  const [longPaperEstimateModal, setLongPaperEstimateModal] = useState<{
+    paperId: string;
+    paperTitle: string;
+    force: boolean;
+    resume: boolean;
+    presetOverride?: DomainPreset;
+    estimate: EstimateResponse;
+  } | null>(null);
+  const [reanalyzeEstimate, setReanalyzeEstimate] = useState<EstimateResponse | null>(null);
+  const [loadingReanalyzeEstimate, setLoadingReanalyzeEstimate] = useState(false);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [termDrawerOpen, setTermDrawerOpen] = useState(() =>
@@ -156,12 +234,14 @@ export default function App() {
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
+  const batchCancelRef = useRef(false);
   const stopRefreshTimerRef = useRef<number | null>(null);
   const workbenchToastTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
   const mainColumnsRef = useRef<HTMLDivElement | null>(null);
   const rightColRef = useRef<HTMLDivElement | null>(null);
   const triggerCounterRef = useRef(0);
+  const explainTriggerCounterRef = useRef(0);
 
   const handleChangeDomainPreset = useCallback((next: DomainPreset) => {
     setDomainPreset(next);
@@ -202,8 +282,71 @@ export default function App() {
     getHealth()
       .then(setHealth)
       .catch(() => setHealth(null));
+    listDemoPapers()
+      .then(setDemoOptions)
+      .catch(() => {
+        // Fallback demo options inside HomePage remain active
+      });
     refreshPapers();
   }, [refreshPapers]);
+
+  // Hydrate desktop DPAPI encrypted API keys at startup (and when pywebviewready fires)
+  useEffect(() => {
+    let active = true;
+    const runHydration = () => {
+      hydrateSettingsFromSecureStorage()
+        .then((res) => {
+          if (!active) return;
+          setSettings(res.settings);
+        })
+        .catch(() => {
+          // Keep current local settings
+        });
+    };
+
+    runHydration();
+    window.addEventListener('pywebviewready', runHydration);
+    return () => {
+      active = false;
+      window.removeEventListener('pywebviewready', runHydration);
+    };
+  }, []);
+
+  // Fetch cost/token estimate whenever Re-analyze modal opens
+  useEffect(() => {
+    if (!reanalyzeConfirmOpen || !activePaperDetail) {
+      setReanalyzeEstimate(null);
+      setLoadingReanalyzeEstimate(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingReanalyzeEstimate(true);
+    estimatePaperCost(
+      activePaperDetail.paper.id,
+      {
+        provider: settings.provider,
+        model: settings.model,
+        use_vision: settings.provider === 'deepseek' ? false : settings.useVision,
+      },
+      controller.signal
+    )
+      .then((est) => {
+        if (!controller.signal.aborted) {
+          setReanalyzeEstimate(est);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setReanalyzeEstimate(null);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingReanalyzeEstimate(false);
+        }
+      });
+    return () => controller.abort();
+  }, [reanalyzeConfirmOpen, activePaperDetail, settings.provider, settings.model, settings.useVision]);
 
   useEffect(() => {
     return () => {
@@ -234,16 +377,17 @@ export default function App() {
 
   // Close confirmation dialogs on Esc
   useEffect(() => {
-    if (!reanalyzeConfirmOpen && !incompletePromptOpen) return;
+    if (!reanalyzeConfirmOpen && !incompletePromptOpen && !longPaperEstimateModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setReanalyzeConfirmOpen(false);
         setIncompletePromptOpen(false);
+        setLongPaperEstimateModal(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [reanalyzeConfirmOpen, incompletePromptOpen]);
+  }, [reanalyzeConfirmOpen, incompletePromptOpen, longPaperEstimateModal]);
 
   const toggleHighlight = useCallback(
     (highlightKey: string, anchorIds: string[], quote?: string | null, label?: string) => {
@@ -520,6 +664,40 @@ export default function App() {
     }, 350);
   }, [activePaperDetail?.paper.id, refreshPapers]);
 
+  const requestAnalysisWithEstimateCheck = useCallback(
+    async (
+      paperId: string,
+      paperTitle: string,
+      force: boolean,
+      currentSettings: LlmSettings,
+      resume = true,
+      presetOverride?: DomainPreset
+    ) => {
+      try {
+        const est = await estimatePaperCost(paperId, {
+          provider: currentSettings.provider,
+          model: currentSettings.model,
+          use_vision: currentSettings.provider === 'deepseek' ? false : currentSettings.useVision,
+        });
+        if (est.warn_long_paper) {
+          setLongPaperEstimateModal({
+            paperId,
+            paperTitle,
+            force,
+            resume,
+            presetOverride,
+            estimate: est,
+          });
+          return;
+        }
+      } catch {
+        // Non-blocking: if estimate fails, proceed directly with analysis
+      }
+      void startStreamingAnalysis(paperId, force, currentSettings, resume, presetOverride);
+    },
+    [startStreamingAnalysis]
+  );
+
   const openPaperById = useCallback(
     async (paperId: string, incompleteMode: 'auto' | 'prompt' = 'auto') => {
       streamAbortRef.current?.abort();
@@ -533,6 +711,8 @@ export default function App() {
       setStageState(INITIAL_STAGE);
       setScannedNoticeDismissed(false);
       setIncompletePromptOpen(false);
+      setLongPaperEstimateModal(null);
+      setRightPaneTab('reading');
 
       try {
         const detail = await getPaperDetail(paperId);
@@ -544,7 +724,13 @@ export default function App() {
             setPartialAnalysis(detail.partial_analysis);
           }
           if (incompleteMode === 'auto') {
-            startStreamingAnalysis(paperId, false, settings, true);
+            void requestAnalysisWithEstimateCheck(
+              paperId,
+              detail.paper.title || detail.paper.filename,
+              false,
+              settings,
+              true
+            );
           } else {
             setIncompletePromptOpen(true);
           }
@@ -555,7 +741,7 @@ export default function App() {
         lastHomeRetryRef.current = () => openPaperById(paperId, incompleteMode);
       }
     },
-    [refreshPapers, settings, startStreamingAnalysis]
+    [refreshPapers, settings, requestAnalysisWithEstimateCheck]
   );
 
   const handleCancelImport = useCallback(() => {
@@ -572,6 +758,12 @@ export default function App() {
           : '已取消当前操作'
     );
   }, [busyAction]);
+
+  const handleCancelBatchQueue = useCallback(() => {
+    batchCancelRef.current = true;
+    importAbortRef.current?.abort();
+    setBatchProgress((prev) => (prev ? { ...prev, cancelling: true } : null));
+  }, []);
 
   const handleUploadFile = useCallback(
     async (file: File) => {
@@ -603,6 +795,88 @@ export default function App() {
       }
     },
     [openPaperById]
+  );
+
+  const handleUploadFiles = useCallback(
+    async (files: File[]) => {
+      const pdfs = files.filter(
+        (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+      );
+      const targets = pdfs.length > 0 ? pdfs : files;
+      if (targets.length === 0) return;
+
+      // Single file preserves direct upload + immediate open UX
+      if (targets.length === 1) {
+        await handleUploadFile(targets[0]);
+        return;
+      }
+
+      // Multi-file sequential batch upload queue
+      importAbortRef.current?.abort();
+      batchCancelRef.current = false;
+      setBusyAction('batch');
+      setHomeDiagnostic(null);
+      setHomeNotice(null);
+
+      let succeeded = 0;
+      let failed = 0;
+      const failedNames: string[] = [];
+
+      for (let i = 0; i < targets.length; i += 1) {
+        if (batchCancelRef.current) break;
+        const file = targets[i];
+        setBatchProgress({
+          total: targets.length,
+          currentIndex: i + 1,
+          currentFileName: file.name,
+          succeeded,
+          failed,
+          cancelling: false,
+        });
+
+        const controller = new AbortController();
+        importAbortRef.current = controller;
+        try {
+          await uploadPaper(file, controller.signal);
+          succeeded += 1;
+        } catch (err) {
+          if (
+            batchCancelRef.current ||
+            controller.signal.aborted ||
+            (err instanceof DOMException && err.name === 'AbortError')
+          ) {
+            break;
+          }
+          failed += 1;
+          failedNames.push(file.name);
+        } finally {
+          if (importAbortRef.current === controller) {
+            importAbortRef.current = null;
+          }
+        }
+      }
+
+      const wasCancelled = batchCancelRef.current;
+      batchCancelRef.current = false;
+      setBatchProgress(null);
+      setBusyAction(null);
+      await refreshPapers();
+
+      if (wasCancelled) {
+        setHomeNotice(
+          `已取消剩余导入队列：已成功入库 ${succeeded} 篇${failed > 0 ? `，失败 ${failed} 篇` : ''}。`
+        );
+      } else if (failed > 0) {
+        setHomeNotice(
+          `批量导入完成：成功 ${succeeded} 篇，失败 ${failed} 篇（${failedNames
+            .slice(0, 2)
+            .join('、')}${failedNames.length > 2 ? ' 等' : ''}）。`
+        );
+      } else {
+        setHomeNotice(`批量导入完成：已成功入库 ${succeeded} 篇 PDF 论文，点击任意卡片即可开始精读。`);
+      }
+    },
+    [handleUploadFile, refreshPapers]
   );
 
   const handleImportUrl = useCallback(
@@ -674,12 +948,14 @@ export default function App() {
       if (activePaperDetail || busyAction) return;
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
-      const pdfFile =
-        Array.from(files).find(
-          (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
-        ) ?? files[0];
-      if (pdfFile) {
-        handleUploadFile(pdfFile);
+      const droppedList = Array.from(files);
+      const pdfFiles = droppedList.filter(
+        (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+      );
+      if (pdfFiles.length > 0) {
+        void handleUploadFiles(pdfFiles);
+      } else if (droppedList[0]) {
+        void handleUploadFiles([droppedList[0]]);
       }
     };
 
@@ -693,15 +969,15 @@ export default function App() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [activePaperDetail, busyAction, handleUploadFile]);
+  }, [activePaperDetail, busyAction, handleUploadFiles]);
 
-  const handleOpenDemo = async () => {
+  const handleOpenDemo = async (demoId?: string) => {
     setBusyAction('demo');
     setHomeDiagnostic(null);
     setHomeNotice(null);
-    lastHomeRetryRef.current = () => handleOpenDemo();
+    lastHomeRetryRef.current = () => handleOpenDemo(demoId);
     try {
-      const demo = await createDemoPaper();
+      const demo = await openDemoPaper(demoId);
       await openPaperById(demo.id, demo.cached_analysis ? 'prompt' : 'auto');
     } catch (err) {
       setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '加载示例论文失败' }));
@@ -709,6 +985,94 @@ export default function App() {
       setBusyAction(null);
     }
   };
+
+  const handleToggleFavorite = useCallback(
+    async (paperId: string, nextFavorite: boolean) => {
+      setPapers((prev) =>
+        prev.map((p) => (p.id === paperId ? { ...p, is_favorite: nextFavorite } : p))
+      );
+      setActivePaperDetail((prev) =>
+        prev && prev.paper.id === paperId
+          ? { ...prev, paper: { ...prev.paper, is_favorite: nextFavorite } }
+          : prev
+      );
+      try {
+        const updated = await updatePaperMeta(paperId, { is_favorite: nextFavorite });
+        setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, ...updated } : p)));
+        setActivePaperDetail((prev) =>
+          prev && prev.paper.id === paperId
+            ? { ...prev, paper: { ...prev.paper, ...updated } }
+            : prev
+        );
+      } catch (err) {
+        // Revert optimistic update on failure
+        setPapers((prev) =>
+          prev.map((p) => (p.id === paperId ? { ...p, is_favorite: !nextFavorite } : p))
+        );
+        setActivePaperDetail((prev) =>
+          prev && prev.paper.id === paperId
+            ? { ...prev, paper: { ...prev.paper, is_favorite: !nextFavorite } }
+            : prev
+        );
+        const msg = err instanceof Error ? err.message : '更新收藏状态失败';
+        if (activePaperDetail) {
+          showWorkbenchToast('err', msg);
+        } else {
+          setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '更新收藏状态失败' }));
+        }
+      }
+    },
+    [activePaperDetail, showWorkbenchToast]
+  );
+
+  const handleUpdatePaperTags = useCallback(
+    async (paperId: string, nextTags: string[]) => {
+      const prevPapers = papers;
+      setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, tags: nextTags } : p)));
+      setActivePaperDetail((prev) =>
+        prev && prev.paper.id === paperId
+          ? { ...prev, paper: { ...prev.paper, tags: nextTags } }
+          : prev
+      );
+      try {
+        const updated = await updatePaperMeta(paperId, { tags: nextTags });
+        setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, ...updated } : p)));
+        setActivePaperDetail((prev) =>
+          prev && prev.paper.id === paperId
+            ? { ...prev, paper: { ...prev.paper, ...updated } }
+            : prev
+        );
+      } catch (err) {
+        setPapers(prevPapers);
+        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '更新论文标签失败' }));
+      }
+    },
+    [papers]
+  );
+
+  const handleLocateChatAnchor = useCallback((anchor: ChatAnchor) => {
+    triggerCounterRef.current += 1;
+    setActiveHighlight({
+      highlightKey: `chat:${anchor.block_id}:${triggerCounterRef.current}`,
+      anchorIds: anchor.block_id ? [anchor.block_id] : [],
+      quote: anchor.quote ?? undefined,
+      label: `追问引用 · P.${anchor.page}`,
+      triggerId: triggerCounterRef.current,
+    });
+  }, []);
+
+  const handleContextExplainPdf = useCallback(
+    (text: string, page: number | null, mode: ExplainSelectionMode) => {
+      explainTriggerCounterRef.current += 1;
+      setExternalPdfExplainRequest({
+        text,
+        page,
+        mode,
+        triggerId: explainTriggerCounterRef.current,
+      });
+    },
+    []
+  );
 
   const handleDeletePaper = async (paperId: string) => {
     try {
@@ -924,7 +1288,9 @@ export default function App() {
   };
 
   const showScannedNotice =
-    Boolean(activePaperDetail?.paper.is_scanned) && !settings.useVision && !scannedNoticeDismissed;
+    Boolean(activePaperDetail?.paper.is_scanned) &&
+    (!settings.useVision || settings.provider === 'deepseek') &&
+    !scannedNoticeDismissed;
 
   const hasStage1Checkpoint = Boolean(
     activePaperDetail &&
@@ -962,8 +1328,25 @@ export default function App() {
     }
   };
 
+  const handleCopyBibTeX = async (): Promise<boolean> => {
+    if (!activePaperDetail) return false;
+    const bib = generateBibTeX(activePaperDetail);
+    const ok = await copyTextReliable(bib);
+    if (ok) {
+      showWorkbenchToast('ok', '已复制 BibTeX 引用格式到剪贴板');
+    } else {
+      showWorkbenchToast('err', '复制 BibTeX 失败，请重试');
+    }
+    return ok;
+  };
+
   return (
     <div className="relative h-screen w-screen overflow-hidden flex flex-col bg-paper-50 dark:bg-slate-950 text-ink-900 dark:text-slate-100">
+      <ContextMenu
+        onExplainPdfSelection={activePaperDetail ? handleContextExplainPdf : undefined}
+        onNotify={showWorkbenchToast}
+      />
+
       {/* Full-Window Drop Overlay on Home View */}
       {windowFileDragOver && !activePaperDetail && (
         <div className="fixed inset-0 z-50 bg-indigo-950/35 dark:bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
@@ -972,12 +1355,12 @@ export default function App() {
               <FileUp className="w-6 h-6" />
             </div>
             <p className="text-base font-semibold text-ink-900 dark:text-slate-100">
-              松开鼠标即可导入 PDF 论文
+              松开鼠标即可导入 PDF 论文（支持一次拖入多篇）
             </p>
             <p className="text-xs text-ink-500 dark:text-slate-400">
-              将自动入库、提取文本坐标，并按当前学科预设（
+              单篇将自动打开并按「
               {DOMAIN_PRESET_OPTIONS.find((d) => d.id === domainPreset)?.shortLabel || '自动识别'}
-              ）启动流式解析
+              」启动流式解析；多篇将自动顺序批量入库
             </p>
           </div>
         </div>
@@ -988,6 +1371,8 @@ export default function App() {
           papers={papers}
           loadingPapers={loadingPapers}
           busyAction={busyAction}
+          batchProgress={batchProgress}
+          demoOptions={demoOptions}
           settings={settings}
           health={health}
           domainPreset={domainPreset}
@@ -997,12 +1382,15 @@ export default function App() {
           onDismissError={() => setHomeDiagnostic(null)}
           onDismissNotice={() => setHomeNotice(null)}
           onCancelImport={handleCancelImport}
+          onCancelBatchQueue={handleCancelBatchQueue}
           onRetryLastAction={() => lastHomeRetryRef.current?.()}
-          onUploadFile={handleUploadFile}
+          onUploadFiles={handleUploadFiles}
           onImportUrl={handleImportUrl}
           onOpenDemo={handleOpenDemo}
           onSelectPaper={(id) => openPaperById(id, 'prompt')}
           onDeletePaper={handleDeletePaper}
+          onToggleFavorite={handleToggleFavorite}
+          onUpdatePaperTags={handleUpdatePaperTags}
           onOpenSettings={() => setSettingsOpen(true)}
           themeMode={themeMode}
           onChangeTheme={setThemeMode}
@@ -1027,6 +1415,13 @@ export default function App() {
             onReanalyze={() => setReanalyzeConfirmOpen(true)}
             onStopAnalysis={handleStopAnalysis}
             onExportMarkdown={handleExportMarkdown}
+            onCopyBibTeX={handleCopyBibTeX}
+            onToggleFavorite={() =>
+              void handleToggleFavorite(
+                activePaperDetail.paper.id,
+                !activePaperDetail.paper.is_favorite
+              )
+            }
             onOpenSettings={() => setSettingsOpen(true)}
             settings={settings}
             themeMode={themeMode}
@@ -1114,17 +1509,23 @@ export default function App() {
           {/* Core Resizable 3-Pane Workbench */}
           <div className="flex-1 flex min-h-0 overflow-hidden">
             <div ref={mainColumnsRef} className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
-              {/* Left Pane: PDF Viewer */}
+              {/* Left Pane: PDF Viewer (Lazy Loaded) */}
               <div
                 style={{ width: `${pdfWidthPct}%` }}
                 className="min-w-[240px] h-full shrink-0 overflow-hidden"
               >
-                <PdfViewer
-                  pdfUrl={getPaperPdfUrl(activePaperDetail.paper.id)}
-                  blocks={activePaperDetail.blocks}
-                  activeHighlight={activeHighlight}
-                  onClearHighlight={() => setActiveHighlight(null)}
-                />
+                <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载 PDF 原文阅读器..." />}>
+                  <PdfViewer
+                    paperId={activePaperDetail.paper.id}
+                    pdfUrl={getPaperPdfUrl(activePaperDetail.paper.id)}
+                    blocks={activePaperDetail.blocks}
+                    activeHighlight={activeHighlight}
+                    onClearHighlight={() => setActiveHighlight(null)}
+                    llmSettings={settings}
+                    externalExplainRequest={externalPdfExplainRequest}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                  />
+                </Suspense>
               </div>
 
               {/* Vertical Drag Splitter 1 */}
@@ -1148,89 +1549,178 @@ export default function App() {
                 <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
               </div>
 
-              {/* Middle Pane */}
+              {/* Middle Pane: Compact Tab Switcher (结构化精读 | 论文追问) */}
               <div className="flex-1 min-w-[280px] h-full flex flex-col overflow-hidden">
-                {effectiveMeta && (
-                  <SummaryBanner meta={effectiveMeta} paper={activePaperDetail.paper} />
-                )}
-
-                <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                <div className="h-9 shrink-0 px-3 bg-white/95 dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2">
                   <div
-                    style={{
-                      height: innovationCollapsed ? 'calc(100% - 40px)' : `${graphRatio}%`,
-                    }}
-                    className="min-h-[180px] overflow-hidden"
+                    role="tablist"
+                    aria-label="分析视图切换"
+                    className="inline-flex items-center rounded-lg bg-paper-100/90 dark:bg-slate-800/90 p-0.5 border border-paper-200/80 dark:border-slate-700"
                   >
-                    <ArchGraph
-                      graph={effectiveGraph}
-                      domain={effectiveDomain}
-                      innovations={effectiveInnovations}
-                      highlightedNodeIds={highlightedNodeIds}
-                      selectedNodeId={selectedNodeId}
-                      activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                      onSelectNode={(nodeId) => {
-                        setSelectedNodeId(nodeId);
-                        if (nodeId) {
-                          setHighlightedNodeIds([]);
-                          setHighlightedNodeGroupKey(null);
-                        }
-                      }}
-                      onLocateNode={handleLocateNode}
-                      onSelectInnovation={(innId) => {
-                        setSelectedInnovationId(innId);
-                        setInnovationCollapsed(false);
-                      }}
-                      onEditGraph={activePaperDetail.analysis ? handleEditGraph : undefined}
-                      isStreaming={stageState.running}
-                      elapsedText={
-                        stageState.running ? formatElapsedTime(stageState.elapsedSec) : undefined
-                      }
-                      stageMessage={stageState.message}
-                      stoppedManually={Boolean(stageState.stoppedManually)}
-                      canResumePartial={canResumeCurrentPaper}
-                      onResumeAnalysis={() =>
-                        startStreamingAnalysis(activePaperDetail.paper.id, false, settings, true)
-                      }
-                      onRestartAnalysis={() =>
-                        startStreamingAnalysis(activePaperDetail.paper.id, true, settings, false)
-                      }
-                      onOpenSettings={() => setSettingsOpen(true)}
-                      isDark={isDark}
-                    />
-                  </div>
-
-                  {!innovationCollapsed && (
-                    <div
-                      onMouseDown={handleResizeMouseDown}
-                      onDoubleClick={() => setGraphRatio(64)}
-                      className="h-2 shrink-0 bg-paper-100 dark:bg-slate-800/95 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border-y border-paper-200 dark:border-slate-700 cursor-row-resize flex items-center justify-center transition-colors group"
-                      title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightPaneTab === 'reading'}
+                      onClick={() => setRightPaneTab('reading')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                        rightPaneTab === 'reading'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                          : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                      }`}
                     >
-                      <GripHorizontal className="w-4 h-3 text-ink-400 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-300" />
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      height: innovationCollapsed ? '40px' : `${100 - graphRatio}%`,
-                    }}
-                    className="min-h-[40px] flex-1 overflow-hidden"
-                  >
-                    <InnovationPanel
-                      innovations={effectiveInnovations}
-                      domain={effectiveDomain}
-                      collapsed={innovationCollapsed}
-                      onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
-                      selectedInnovationId={selectedInnovationId}
-                      activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                      activeNodeGroupKey={highlightedNodeGroupKey}
-                      onLocateClaim={handleLocateClaim}
-                      onLocateAblation={handleLocateAblation}
-                      onHighlightNodes={handleHighlightNodes}
-                      isStreaming={stageState.running}
-                    />
+                      <LayoutPanelTop className="w-3.5 h-3.5" />
+                      <span>结构化精读</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rightPaneTab === 'chat'}
+                      onClick={() => setRightPaneTab('chat')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                        rightPaneTab === 'chat'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                          : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      <MessageSquareText className="w-3.5 h-3.5" />
+                      <span>论文追问</span>
+                    </button>
                   </div>
+
+                  {activePaperDetail.paper.is_scanned && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/35 shrink-0">
+                      <ScanEye className="w-3 h-3" />
+                      <span>扫描版 · 视觉直读</span>
+                    </span>
+                  )}
                 </div>
+
+                {rightPaneTab === 'reading' ? (
+                  <>
+                    {effectiveMeta && (
+                      <Suspense fallback={null}>
+                        <SummaryBanner meta={effectiveMeta} paper={activePaperDetail.paper} />
+                      </Suspense>
+                    )}
+
+                    <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                      <div
+                        style={{
+                          height: innovationCollapsed ? 'calc(100% - 40px)' : `${graphRatio}%`,
+                        }}
+                        className="min-h-[180px] overflow-hidden"
+                      >
+                        <Suspense
+                          fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
+                        >
+                          <ArchGraph
+                            graph={effectiveGraph}
+                            domain={effectiveDomain}
+                            innovations={effectiveInnovations}
+                            highlightedNodeIds={highlightedNodeIds}
+                            selectedNodeId={selectedNodeId}
+                            activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                            onSelectNode={(nodeId) => {
+                              setSelectedNodeId(nodeId);
+                              if (nodeId) {
+                                setHighlightedNodeIds([]);
+                                setHighlightedNodeGroupKey(null);
+                              }
+                            }}
+                            onLocateNode={handleLocateNode}
+                            onSelectInnovation={(innId) => {
+                              setSelectedInnovationId(innId);
+                              setInnovationCollapsed(false);
+                            }}
+                            onEditGraph={activePaperDetail.analysis ? handleEditGraph : undefined}
+                            isStreaming={stageState.running}
+                            elapsedText={
+                              stageState.running
+                                ? formatElapsedTime(stageState.elapsedSec)
+                                : undefined
+                            }
+                            stageMessage={stageState.message}
+                            stoppedManually={Boolean(stageState.stoppedManually)}
+                            canResumePartial={canResumeCurrentPaper}
+                            onResumeAnalysis={() =>
+                              startStreamingAnalysis(
+                                activePaperDetail.paper.id,
+                                false,
+                                settings,
+                                true
+                              )
+                            }
+                            onRestartAnalysis={() =>
+                              startStreamingAnalysis(
+                                activePaperDetail.paper.id,
+                                true,
+                                settings,
+                                false
+                              )
+                            }
+                            onOpenSettings={() => setSettingsOpen(true)}
+                            isDark={isDark}
+                          />
+                        </Suspense>
+                      </div>
+
+                      {!innovationCollapsed && (
+                        <div
+                          onMouseDown={handleResizeMouseDown}
+                          onDoubleClick={() => setGraphRatio(64)}
+                          className="h-2 shrink-0 bg-paper-100 dark:bg-slate-800/95 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border-y border-paper-200 dark:border-slate-700 cursor-row-resize flex items-center justify-center transition-colors group"
+                          title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
+                        >
+                          <GripHorizontal className="w-4 h-3 text-ink-400 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-300" />
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          height: innovationCollapsed ? '40px' : `${100 - graphRatio}%`,
+                        }}
+                        className="min-h-[40px] flex-1 overflow-hidden"
+                      >
+                        <Suspense
+                          fallback={<WorkbenchPaneSkeleton label="正在加载创新与证据核验面板..." />}
+                        >
+                          <InnovationPanel
+                            innovations={effectiveInnovations}
+                            domain={effectiveDomain}
+                            collapsed={innovationCollapsed}
+                            onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
+                            selectedInnovationId={selectedInnovationId}
+                            activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                            activeNodeGroupKey={highlightedNodeGroupKey}
+                            onLocateClaim={handleLocateClaim}
+                            onLocateAblation={handleLocateAblation}
+                            onHighlightNodes={handleHighlightNodes}
+                            isStreaming={stageState.running}
+                          />
+                        </Suspense>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex-1 min-h-0 overflow-hidden">
+                    <Suspense
+                      fallback={<WorkbenchPaneSkeleton label="正在加载论文追问对话面板..." />}
+                    >
+                      <PaperChatPanel
+                        paperId={activePaperDetail.paper.id}
+                        paperTitle={
+                          effectiveMeta?.title ||
+                          activePaperDetail.paper.title ||
+                          activePaperDetail.paper.filename
+                        }
+                        domain={effectiveDomain}
+                        settings={settings}
+                        onLocateAnchor={handleLocateChatAnchor}
+                        onOpenSettings={() => setSettingsOpen(true)}
+                      />
+                    </Suspense>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1256,17 +1746,30 @@ export default function App() {
               </div>
             )}
 
-            <TermDrawer
-              open={termDrawerOpen}
-              width={termDrawerWidth}
-              onClose={() => setTermDrawerOpen(false)}
-              items={effectiveGlossary}
-              domain={effectiveDomain}
-              activeHighlightKey={activeHighlight?.highlightKey ?? null}
-              onLocateTerm={handleLocateTerm}
-              onClearHighlight={() => setActiveHighlight(null)}
-              isStreaming={stageState.running}
-            />
+            {termDrawerOpen && (
+              <Suspense
+                fallback={
+                  <div
+                    style={{ width: `${termDrawerWidth}px` }}
+                    className="shrink-0 h-full border-l border-paper-200 dark:border-slate-800"
+                  >
+                    <WorkbenchPaneSkeleton label="正在加载术语与符号抽屉..." />
+                  </div>
+                }
+              >
+                <TermDrawer
+                  open={termDrawerOpen}
+                  width={termDrawerWidth}
+                  onClose={() => setTermDrawerOpen(false)}
+                  items={effectiveGlossary}
+                  domain={effectiveDomain}
+                  activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                  onLocateTerm={handleLocateTerm}
+                  onClearHighlight={() => setActiveHighlight(null)}
+                  isStreaming={stageState.running}
+                />
+              </Suspense>
+            )}
           </div>
         </>
       )}
@@ -1280,18 +1783,136 @@ export default function App() {
         onDeletePaper={handleDeletePaper}
       />
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        settings={settings}
-        onSave={handleSaveSettings}
-        onClearAllKeys={() => setCachedBalance(null)}
-        health={health}
-        cachedBalance={cachedBalance}
-        onBalanceLoaded={setCachedBalance}
-        themeMode={themeMode}
-        onChangeTheme={setThemeMode}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            settings={settings}
+            onSave={handleSaveSettings}
+            onClearAllKeys={() => setCachedBalance(null)}
+            health={health}
+            cachedBalance={cachedBalance}
+            onBalanceLoaded={setCachedBalance}
+            themeMode={themeMode}
+            onChangeTheme={setThemeMode}
+          />
+        </Suspense>
+      )}
+
+      {/* Long Paper Token & Cost Pre-Analysis Confirmation Modal */}
+      {longPaperEstimateModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 dark:bg-black/65 backdrop-blur-[2px] p-4"
+          onClick={() => setLongPaperEstimateModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-paper-200 dark:border-slate-700 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/35 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
+                <Coins className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-ink-900 dark:text-slate-100">
+                    长论文解析预估确认
+                  </h3>
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-semibold">
+                    较长篇幅
+                  </span>
+                </div>
+                <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  检测到该论文篇幅较长（{longPaperEstimateModal.estimate.page_count} 页 / 约{' '}
+                  {longPaperEstimateModal.estimate.estimated_input_tokens.toLocaleString()} 输入
+                  Tokens），以下为调用前估算参考，确认后再启动解析：
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-paper-50 dark:bg-slate-800/80 border border-paper-200 dark:border-slate-700 px-3.5 py-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-500 dark:text-slate-400">当前论文</span>
+                <span className="font-medium text-ink-900 dark:text-slate-100 truncate max-w-[230px]">
+                  {longPaperEstimateModal.paperTitle}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-500 dark:text-slate-400">当前模型</span>
+                <span className="font-mono font-medium text-ink-900 dark:text-slate-100 truncate max-w-[230px]">
+                  {formatProviderModelLabel(settings)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-paper-200/70 dark:border-slate-700">
+                <span className="text-ink-500 dark:text-slate-400">论文页数 / 视觉图像</span>
+                <span className="font-mono text-ink-800 dark:text-slate-200">
+                  {longPaperEstimateModal.estimate.page_count} 页 ·{' '}
+                  {longPaperEstimateModal.estimate.vision_image_count} 张图
+                  {longPaperEstimateModal.estimate.is_scanned ? '（扫描版）' : ''}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-500 dark:text-slate-400">估算输入 / 输出 Token</span>
+                <span className="font-mono text-ink-800 dark:text-slate-200">
+                  {longPaperEstimateModal.estimate.estimated_input_tokens.toLocaleString()} /{' '}
+                  {longPaperEstimateModal.estimate.estimated_output_tokens.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-paper-200/70 dark:border-slate-700">
+                <span className="text-ink-500 dark:text-slate-400">参考费用（估算参考）</span>
+                <span className="font-mono font-semibold text-amber-800 dark:text-amber-300">
+                  {formatEstimatedCostText(longPaperEstimateModal.estimate)}
+                </span>
+              </div>
+              {longPaperEstimateModal.estimate.currency_note && (
+                <p className="text-[10.5px] text-ink-400 dark:text-slate-500 leading-relaxed pt-0.5">
+                  {longPaperEstimateModal.estimate.currency_note}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setLongPaperEstimateModal(null)}
+                className="px-3 py-1.5 rounded-xl text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                取消（先看原文）
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLongPaperEstimateModal(null);
+                  setSettingsOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-800 dark:text-slate-200 transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>切换更经济模型</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = longPaperEstimateModal;
+                  setLongPaperEstimateModal(null);
+                  void startStreamingAnalysis(
+                    target.paperId,
+                    target.force,
+                    settings,
+                    target.resume,
+                    target.presetOverride
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>确认开始解析</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Incomplete History Paper Confirmation Modal */}
       {incompletePromptOpen &&
@@ -1363,8 +1984,16 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         const targetId = activePaperDetail.paper.id;
+                        const targetTitle =
+                          activePaperDetail.paper.title || activePaperDetail.paper.filename;
                         setIncompletePromptOpen(false);
-                        startStreamingAnalysis(targetId, true, settings, false);
+                        void requestAnalysisWithEstimateCheck(
+                          targetId,
+                          targetTitle,
+                          true,
+                          settings,
+                          false
+                        );
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-800 dark:text-slate-200 transition-colors"
                     >
@@ -1375,8 +2004,16 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         const targetId = activePaperDetail.paper.id;
+                        const targetTitle =
+                          activePaperDetail.paper.title || activePaperDetail.paper.filename;
                         setIncompletePromptOpen(false);
-                        startStreamingAnalysis(targetId, false, settings, true);
+                        void requestAnalysisWithEstimateCheck(
+                          targetId,
+                          targetTitle,
+                          false,
+                          settings,
+                          true
+                        );
                       }}
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
                     >
@@ -1389,8 +2026,16 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       const targetId = activePaperDetail.paper.id;
+                      const targetTitle =
+                        activePaperDetail.paper.title || activePaperDetail.paper.filename;
                       setIncompletePromptOpen(false);
-                      startStreamingAnalysis(targetId, true, settings, false);
+                      void requestAnalysisWithEstimateCheck(
+                        targetId,
+                        targetTitle,
+                        true,
+                        settings,
+                        false
+                      );
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
                   >
@@ -1464,9 +2109,45 @@ export default function App() {
                   </span>
                 </div>
               )}
+
+              {/* Pre-analysis Token & Reference Cost Estimate */}
+              <div className="pt-1.5 border-t border-paper-200/70 dark:border-slate-700 space-y-1">
+                {loadingReanalyzeEstimate ? (
+                  <div className="flex items-center gap-1.5 text-[11px] text-ink-400 dark:text-slate-400">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>正在估算本次解析 Token 与参考费用...</span>
+                  </div>
+                ) : reanalyzeEstimate ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-ink-500 dark:text-slate-400 flex items-center gap-1">
+                        <span>估算输入 / 输出</span>
+                        {reanalyzeEstimate.warn_long_paper && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            长文
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                        {reanalyzeEstimate.estimated_input_tokens.toLocaleString()} /{' '}
+                        {reanalyzeEstimate.estimated_output_tokens.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-ink-500 dark:text-slate-400">
+                        参考费用（{reanalyzeEstimate.vision_image_count} 图 · 估算参考）
+                      </span>
+                      <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                        {formatEstimatedCostText(reanalyzeEstimate)}
+                      </span>
+                    </div>
+                  </>
+                ) : null}
+              </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="flex items-center justify-end flex-wrap gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setReanalyzeConfirmOpen(false)}
@@ -1474,6 +2155,19 @@ export default function App() {
               >
                 取消
               </button>
+              {reanalyzeEstimate?.warn_long_paper && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReanalyzeConfirmOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-800 dark:text-slate-200 transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>切换更经济模型</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

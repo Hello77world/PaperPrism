@@ -1,12 +1,80 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from backend.config import ensure_data_dirs, get_data_dir, get_db_path, get_pdfs_dir
+
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]")
+
+
+def sanitize_tags(tags: list[str] | None, *, max_tags: int = 20, max_len: int = 32) -> list[str]:
+    """Normalize user tags: strip whitespace, drop empties, truncate length, deduplicate case-insensitively."""
+    if not tags:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in tags:
+        s = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not s:
+            continue
+        if len(s) > max_len:
+            s = s[:max_len].strip()
+        if not s:
+            continue
+        key = s.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(s)
+        if len(cleaned) >= max_tags:
+            break
+    return cleaned
+
+
+def _parse_tags_json(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return sanitize_tags(raw)
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return sanitize_tags(parsed)
+    except Exception:
+        pass
+    return []
+
+
+def estimate_doc_tokens_from_blocks(
+    blocks: dict[str, Any] | None,
+    *,
+    page_count: int = 1,
+    is_scanned: bool = False,
+) -> int:
+    """Fast deterministic token estimate for stored document content (CJK + Latin + scanned page images)."""
+    cjk_chars = 0
+    other_chars = 0
+    if isinstance(blocks, dict):
+        for b in blocks.values():
+            if not isinstance(b, dict):
+                continue
+            txt = str(b.get("text") or "")
+            if not txt:
+                continue
+            cjk = len(_CJK_RE.findall(txt))
+            cjk_chars += cjk
+            other_chars += max(0, len(txt) - cjk)
+    text_tokens = int(math.ceil(cjk_chars * 0.72 + other_chars / 3.8))
+    if is_scanned:
+        scan_pages = min(max(int(page_count or 1), 1), 10)
+        return max(text_tokens, scan_pages * 1200)
+    return text_tokens
 
 
 def utc_now_iso() -> str:
@@ -72,7 +140,10 @@ def init_db(db_path: Path | None = None) -> None:
                 source_url TEXT,
                 page_count INTEGER NOT NULL,
                 status TEXT NOT NULL DEFAULT 'parsed',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                is_favorite INTEGER NOT NULL DEFAULT 0,
                 is_scanned INTEGER NOT NULL DEFAULT 0,
+                estimated_tokens INTEGER NOT NULL DEFAULT 0,
                 pdf_path TEXT NOT NULL,
                 blocks_json TEXT NOT NULL,
                 figures_json TEXT NOT NULL,
@@ -88,8 +159,14 @@ def init_db(db_path: Path | None = None) -> None:
         )
         # Lightweight schema migrations for existing SQLite databases
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
+        if "tags_json" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN tags_json TEXT DEFAULT '[]'")
+        if "is_favorite" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN is_favorite INTEGER DEFAULT 0")
         if "is_scanned" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN is_scanned INTEGER NOT NULL DEFAULT 0")
+        if "estimated_tokens" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN estimated_tokens INTEGER DEFAULT 0")
         if "partial_json" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN partial_json TEXT")
         if "analysis_provider" not in cols:
@@ -109,15 +186,19 @@ def init_db(db_path: Path | None = None) -> None:
         if "source_url" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN source_url TEXT")
 
-        # Backfill migrated legacy rows where analysis_json or arxiv_id already existed
+        # Backfill migrated legacy rows where analysis_json, arxiv_id, or estimated_tokens need normalization
         legacy_rows = conn.execute(
             """
             SELECT id, arxiv_id, domain, domain_preset, paper_type, source_type, source_id, source_url,
-                   analysis_json, partial_json
+                   analysis_json, partial_json, blocks_json, page_count, is_scanned, estimated_tokens, tags_json, is_favorite
             FROM papers
             WHERE (analysis_json IS NOT NULL AND (domain IS NULL OR paper_type IS NULL))
                OR (partial_json IS NOT NULL AND domain IS NULL)
                OR (arxiv_id IS NOT NULL AND arxiv_id != '' AND source_type IS NULL)
+               OR estimated_tokens IS NULL
+               OR estimated_tokens = 0
+               OR tags_json IS NULL
+               OR is_favorite IS NULL
             """
         ).fetchall()
         for r in legacy_rows:
@@ -127,6 +208,9 @@ def init_db(db_path: Path | None = None) -> None:
             src_type = r["source_type"]
             src_id = r["source_id"]
             src_url = r["source_url"]
+            est_tokens = int(r["estimated_tokens"] or 0)
+            tags_val = r["tags_json"] if r["tags_json"] is not None else "[]"
+            fav_val = int(r["is_favorite"] or 0)
 
             if r["analysis_json"]:
                 try:
@@ -150,14 +234,26 @@ def init_db(db_path: Path | None = None) -> None:
                 src_id = r["arxiv_id"]
                 src_url = f"https://arxiv.org/abs/{r['arxiv_id']}"
 
+            if est_tokens <= 0:
+                try:
+                    blk_dict = json.loads(r["blocks_json"]) if r["blocks_json"] else {}
+                    est_tokens = estimate_doc_tokens_from_blocks(
+                        blk_dict,
+                        page_count=int(r["page_count"] or 1),
+                        is_scanned=bool(r["is_scanned"]),
+                    )
+                except Exception:
+                    est_tokens = 0
+
             conn.execute(
                 """
                 UPDATE papers
                 SET domain = ?, domain_preset = ?, paper_type = ?,
-                    source_type = ?, source_id = ?, source_url = ?
+                    source_type = ?, source_id = ?, source_url = ?,
+                    estimated_tokens = ?, tags_json = ?, is_favorite = ?
                 WHERE id = ?
                 """,
-                (dom, dom_preset, ptype, src_type, src_id, src_url, r["id"]),
+                (dom, dom_preset, ptype, src_type, src_id, src_url, est_tokens, tags_val, fav_val, r["id"]),
             )
         conn.commit()
 
@@ -207,7 +303,10 @@ def _row_to_record(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "source_url": source_url,
         "page_count": row["page_count"],
         "status": row["status"],
+        "tags": _parse_tags_json(row["tags_json"]) if "tags_json" in keys else [],
+        "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "is_scanned": bool(row["is_scanned"]) if "is_scanned" in keys else False,
+        "estimated_tokens": int(row["estimated_tokens"] or 0) if "estimated_tokens" in keys else 0,
         "has_partial": partial_data is not None,
         "last_provider": row["analysis_provider"] if "analysis_provider" in keys else None,
         "last_model": row["analysis_model"] if "analysis_model" in keys else None,
@@ -222,7 +321,12 @@ def _row_to_record(row: sqlite3.Row | None) -> dict[str, Any] | None:
     }
 
 
-def list_papers(db_path: Path | None = None) -> list[dict[str, Any]]:
+def list_papers(
+    *,
+    favorite: bool | None = None,
+    tag: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
     with _connect(db_path) as conn:
         rows = conn.execute(
             """
@@ -230,7 +334,7 @@ def list_papers(db_path: Path | None = None) -> list[dict[str, Any]]:
                 id, title, filename, arxiv_id,
                 domain, domain_preset, paper_type,
                 source_type, source_id, source_url,
-                page_count, status, is_scanned,
+                page_count, status, tags_json, is_favorite, is_scanned, estimated_tokens,
                 CASE WHEN partial_json IS NOT NULL AND partial_json != '' THEN 1 ELSE 0 END AS has_partial,
                 analysis_provider AS last_provider,
                 analysis_model AS last_model,
@@ -240,14 +344,24 @@ def list_papers(db_path: Path | None = None) -> list[dict[str, Any]]:
             """
         ).fetchall()
     out: list[dict[str, Any]] = []
+    tag_filter = (tag or "").strip().lower()
     for r in rows:
         item = dict(r)
+        tags = _parse_tags_json(item.pop("tags_json", "[]"))
+        is_fav = bool(item.get("is_favorite", 0))
+        item["tags"] = tags
+        item["is_favorite"] = is_fav
         item["is_scanned"] = bool(item.get("is_scanned", 0))
+        item["estimated_tokens"] = int(item.get("estimated_tokens") or 0)
         item["has_partial"] = bool(item.get("has_partial", 0))
         if item.get("arxiv_id") and not item.get("source_type"):
             item["source_type"] = "arxiv"
             item["source_id"] = item.get("source_id") or item["arxiv_id"]
             item["source_url"] = item.get("source_url") or f"https://arxiv.org/abs/{item['arxiv_id']}"
+        if favorite is not None and is_fav != favorite:
+            continue
+        if tag_filter and not any(t.lower() == tag_filter for t in tags):
+            continue
         out.append(item)
     return out
 
@@ -278,6 +392,9 @@ def upsert_paper(
     figures: list[dict[str, Any]],
     method_pages: list[int],
     is_scanned: bool = False,
+    estimated_tokens: int | None = None,
+    tags: list[str] | None = None,
+    is_favorite: bool | None = None,
     analysis: dict[str, Any] | None = None,
     analysis_provider: str | None = None,
     analysis_model: str | None = None,
@@ -295,6 +412,14 @@ def upsert_paper(
     method_pages_json = json.dumps(method_pages, ensure_ascii=False)
     analysis_json = json.dumps(analysis, ensure_ascii=False) if analysis is not None else None
     is_scanned_int = 1 if is_scanned else 0
+    if estimated_tokens is None:
+        estimated_tokens = estimate_doc_tokens_from_blocks(
+            blocks,
+            page_count=page_count,
+            is_scanned=is_scanned,
+        )
+    tags_json_val = json.dumps(sanitize_tags(tags), ensure_ascii=False) if tags is not None else None
+    is_fav_val = (1 if is_favorite else 0) if is_favorite is not None else None
 
     if analysis is not None:
         if isinstance(analysis.get("usage_stats"), dict):
@@ -311,19 +436,29 @@ def upsert_paper(
         source_url = source_url or f"https://arxiv.org/abs/{arxiv_id}"
 
     with _connect(db_path) as conn:
-        existing = conn.execute("SELECT created_at FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        existing = conn.execute("SELECT created_at, tags_json, is_favorite FROM papers WHERE id = ?", (paper_id,)).fetchone()
         created_at = existing["created_at"] if existing else now
+        effective_tags_json = (
+            tags_json_val
+            if tags_json_val is not None
+            else (existing["tags_json"] if existing and existing["tags_json"] is not None else "[]")
+        )
+        effective_is_fav = (
+            is_fav_val
+            if is_fav_val is not None
+            else (int(existing["is_favorite"] or 0) if existing else 0)
+        )
         conn.execute(
             """
             INSERT INTO papers (
                 id, sha256, title, filename, arxiv_id,
                 domain, domain_preset, paper_type,
                 source_type, source_id, source_url,
-                page_count, status, is_scanned,
+                page_count, status, tags_json, is_favorite, is_scanned, estimated_tokens,
                 pdf_path, blocks_json, figures_json, method_pages_json, analysis_json,
                 analysis_provider, analysis_model,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 sha256 = excluded.sha256,
                 title = excluded.title,
@@ -337,7 +472,10 @@ def upsert_paper(
                 source_url = COALESCE(excluded.source_url, papers.source_url),
                 page_count = excluded.page_count,
                 status = excluded.status,
+                tags_json = excluded.tags_json,
+                is_favorite = excluded.is_favorite,
                 is_scanned = excluded.is_scanned,
+                estimated_tokens = excluded.estimated_tokens,
                 pdf_path = excluded.pdf_path,
                 blocks_json = excluded.blocks_json,
                 figures_json = excluded.figures_json,
@@ -361,7 +499,10 @@ def upsert_paper(
                 source_url,
                 page_count,
                 status,
+                effective_tags_json,
+                effective_is_fav,
                 is_scanned_int,
+                int(estimated_tokens),
                 pdf_path,
                 blocks_json,
                 figures_json,
@@ -377,6 +518,33 @@ def upsert_paper(
     rec = get_paper(paper_id, db_path=db_path)
     assert rec is not None
     return rec
+
+
+def update_paper_user_meta(
+    paper_id: str,
+    *,
+    tags: list[str] | None = None,
+    is_favorite: bool | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Update user-managed library metadata (custom tags and favorite flag) for a paper."""
+    existing = get_paper(paper_id, db_path=db_path)
+    if existing is None:
+        return None
+    new_tags = sanitize_tags(tags) if tags is not None else existing.get("tags", [])
+    new_fav = bool(is_favorite) if is_favorite is not None else bool(existing.get("is_favorite", False))
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE papers
+            SET tags_json = ?, is_favorite = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (json.dumps(new_tags, ensure_ascii=False), 1 if new_fav else 0, now, paper_id),
+        )
+        conn.commit()
+    return get_paper(paper_id, db_path=db_path)
 
 
 def save_partial_analysis(

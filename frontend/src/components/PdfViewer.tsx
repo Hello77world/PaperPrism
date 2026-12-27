@@ -3,35 +3,62 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   Crosshair,
   Hand,
+  KeyRound,
+  Languages,
   Loader2,
   Maximize2,
+  RefreshCw,
   Search,
+  Sparkles,
+  Square,
   TextCursorInput,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { ActiveHighlight, PdfBlock } from '../types';
+import type {
+  ActiveHighlight,
+  ErrorDiagnostic,
+  ExplainSelectionMode,
+  LlmSettings,
+  PdfBlock,
+} from '../types';
+import { explainPaperSelection, normalizeErrorDiagnostic } from '../lib/api';
 import {
   findAllSearchMatchesInTextLayer,
   findQuoteRectsInTextLayer,
   normalizeSearchText,
   type NormalizedRect,
 } from '../utils/pdfTextMatch';
+import { copyTextReliable } from './ContextMenu';
+import { RichMathMarkdown } from './PaperChatPanel';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+export interface ExternalPdfExplainRequest {
+  text: string;
+  page: number | null;
+  mode: ExplainSelectionMode;
+  triggerId: number;
+}
+
 interface PdfViewerProps {
+  paperId?: string;
   pdfUrl: string;
   blocks: Record<string, PdfBlock>;
   activeHighlight: ActiveHighlight | null;
   onClearHighlight: () => void;
+  llmSettings?: LlmSettings;
+  externalExplainRequest?: ExternalPdfExplainRequest | null;
+  onOpenSettings?: () => void;
 }
 
 interface SearchHit {
@@ -643,11 +670,16 @@ function findFallbackBlocksByQuote(
 }
 
 export function PdfViewer({
+  paperId,
   pdfUrl,
   blocks,
   activeHighlight,
   onClearHighlight,
+  llmSettings,
+  externalExplainRequest,
+  onOpenSettings,
 }: PdfViewerProps) {
+  const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pagesContentRef = useRef<HTMLDivElement | null>(null);
   const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
@@ -655,6 +687,27 @@ export function PdfViewer({
   const highlightElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const pageElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
+  const explainAbortRef = useRef<AbortController | null>(null);
+  const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
+
+  const [selectionMenu, setSelectionMenu] = useState<{
+    text: string;
+    page: number | null;
+    left: number;
+    top: number;
+    copied: boolean;
+  } | null>(null);
+
+  const [explainCard, setExplainCard] = useState<{
+    open: boolean;
+    mode: ExplainSelectionMode;
+    selectedText: string;
+    page: number | null;
+    loading: boolean;
+    answer: string;
+    error: ErrorDiagnostic | null;
+    copied: boolean;
+  } | null>(null);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
@@ -848,9 +901,200 @@ export function PdfViewer({
       if (commitTimerRef.current !== null) {
         window.clearTimeout(commitTimerRef.current);
       }
+      explainAbortRef.current?.abort();
       renderQueue.clearAll();
     };
   }, [renderQueue]);
+
+  // Reset explain card and selection toolbar when switching PDF
+  useEffect(() => {
+    explainAbortRef.current?.abort();
+    explainAbortRef.current = null;
+    setSelectionMenu(null);
+    setExplainCard(null);
+  }, [pdfUrl]);
+
+  const runSelectionExplain = useCallback(
+    async (selectedText: string, page: number | null, mode: ExplainSelectionMode) => {
+      const trimmed = selectedText.trim();
+      if (trimmed.length < 2 || !paperId || !llmSettings) return;
+
+      explainAbortRef.current?.abort();
+      const controller = new AbortController();
+      explainAbortRef.current = controller;
+
+      setSelectionMenu(null);
+      setExplainCard({
+        open: true,
+        mode,
+        selectedText: trimmed,
+        page,
+        loading: true,
+        answer: '',
+        error: null,
+        copied: false,
+      });
+
+      try {
+        const res = await explainPaperSelection(
+          paperId,
+          { selected_text: trimmed, page, mode },
+          llmSettings,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        setExplainCard((prev) =>
+          prev
+            ? {
+                ...prev,
+                loading: false,
+                answer: res.answer || '（模型未返回结果）',
+                error: null,
+              }
+            : null
+        );
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
+        const diag = normalizeErrorDiagnostic(err, {
+          defaultTitle: mode === 'translate' ? '划词精准翻译失败' : '划词结合本文解释失败',
+        });
+        setExplainCard((prev) =>
+          prev
+            ? {
+                ...prev,
+                loading: false,
+                error: diag,
+              }
+            : null
+        );
+      } finally {
+        if (explainAbortRef.current === controller) {
+          explainAbortRef.current = null;
+        }
+      }
+    },
+    [paperId, llmSettings]
+  );
+
+  // Triggered externally from global right-click ContextMenu
+  useEffect(() => {
+    if (!externalExplainRequest) return;
+    void runSelectionExplain(
+      externalExplainRequest.text,
+      externalExplainRequest.page,
+      externalExplainRequest.mode
+    );
+  }, [externalExplainRequest, runSelectionExplain]);
+
+  const handleCloseExplainCard = useCallback(() => {
+    explainAbortRef.current?.abort();
+    explainAbortRef.current = null;
+    setExplainCard(null);
+  }, []);
+
+  const handleCancelExplain = useCallback(() => {
+    explainAbortRef.current?.abort();
+    explainAbortRef.current = null;
+    setExplainCard((prev) =>
+      prev
+        ? {
+            ...prev,
+            loading: false,
+            error: prev.answer
+              ? null
+              : {
+                  code: 'cancelled',
+                  title: '已取消请求',
+                  message: '你可以点击重试，或关闭此浮卡继续阅读。',
+                  causes: [],
+                  solutions: [],
+                  retryable: true,
+                  action: 'retry',
+                },
+          }
+        : null
+    );
+  }, []);
+
+  const handleViewportMouseUp = useCallback(() => {
+    if (interactionMode !== 'select') {
+      setSelectionMenu(null);
+      return;
+    }
+    window.setTimeout(() => {
+      const container = scrollContainerRef.current;
+      const root = viewerRootRef.current;
+      if (!container || !root) return;
+
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setSelectionMenu(null);
+        return;
+      }
+
+      const text = sel.toString().trim();
+      if (text.length < 2) {
+        setSelectionMenu(null);
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      const startNode = range.startContainer;
+      const startEl =
+        startNode instanceof HTMLElement ? startNode : startNode.parentElement;
+      if (!startEl || !container.contains(startEl)) {
+        setSelectionMenu(null);
+        return;
+      }
+
+      const pageEl = startEl.closest('[data-page-number]') as HTMLElement | null;
+      const pageNum = pageEl?.dataset.pageNumber
+        ? Number.parseInt(pageEl.dataset.pageNumber, 10)
+        : currentPageRef.current;
+
+      const rangeRect = range.getBoundingClientRect();
+      const rootRect = root.getBoundingClientRect();
+      if (rangeRect.width === 0 && rangeRect.height === 0) {
+        setSelectionMenu(null);
+        return;
+      }
+
+      const rawLeft = rangeRect.left - rootRect.left + rangeRect.width / 2;
+      const clampedLeft = Math.min(Math.max(rawLeft, 128), Math.max(128, rootRect.width - 128));
+      const preferTop = rangeRect.top - rootRect.top - 42;
+      const top = preferTop >= 48 ? preferTop : rangeRect.bottom - rootRect.top + 8;
+
+      setSelectionMenu({
+        text,
+        page: Number.isFinite(pageNum) ? pageNum : null,
+        left: clampedLeft,
+        top: Math.min(Math.max(top, 46), Math.max(46, rootRect.height - 48)),
+        copied: false,
+      });
+    }, 15);
+  }, [interactionMode]);
+
+  useEffect(() => {
+    if (!selectionMenu) return;
+    const onMouseDownOutside = (e: MouseEvent) => {
+      if (selectionToolbarRef.current?.contains(e.target as Node)) return;
+      setSelectionMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectionMenu(null);
+    };
+    window.addEventListener('mousedown', onMouseDownOutside, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDownOutside, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [selectionMenu]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1248,6 +1492,9 @@ export function PdfViewer({
   };
 
   const handleScroll = () => {
+    if (selectionMenu) {
+      setSelectionMenu(null);
+    }
     if (isGpuZoomingRef.current) return;
     const container = scrollContainerRef.current;
     if (!container || numPages === 0) return;
@@ -1293,7 +1540,10 @@ export function PdfViewer({
   }, [resolvedHighlights]);
 
   return (
-    <div className="h-full min-w-0 flex flex-col bg-paper-100/80 dark:bg-slate-950 overflow-hidden">
+    <div
+      ref={viewerRootRef}
+      className="relative h-full min-w-0 flex flex-col bg-paper-100/80 dark:bg-slate-950 overflow-hidden"
+    >
       {/* PDF Toolbar */}
       <div className="h-10 shrink-0 px-3 bg-white/95 dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1">
@@ -1560,8 +1810,10 @@ export function PdfViewer({
       {/* Scrollable PDF Pages */}
       <div
         ref={scrollContainerRef}
+        data-paperlens-pdf-area="true"
         onScroll={handleScroll}
         onMouseDown={handleViewportMouseDown}
+        onMouseUp={handleViewportMouseUp}
         className={`flex-1 overflow-auto py-5 ${
           interactionMode === 'pan'
             ? isPanning
@@ -1624,6 +1876,219 @@ export function PdfViewer({
           </div>
         )}
       </div>
+
+      {/* Floating Selection Mini-Toolbar */}
+      {selectionMenu && (
+        <div
+          ref={selectionToolbarRef}
+          style={{
+            left: `${selectionMenu.left}px`,
+            top: `${selectionMenu.top}px`,
+            transform: 'translateX(-50%)',
+          }}
+          className="absolute z-40 inline-flex items-center gap-0.5 rounded-xl border border-paper-300/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl shadow-ink-900/15 dark:shadow-black/50 p-1 text-[11.5px] select-none"
+        >
+          {paperId && llmSettings && (
+            <>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'explain')
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>结合本文解释</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'translate')
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition-colors whitespace-nowrap"
+              >
+                <Languages className="w-3.5 h-3.5 shrink-0" />
+                <span>精准翻译</span>
+              </button>
+              <div className="w-px h-4 bg-paper-200 dark:bg-slate-700 mx-0.5" />
+            </>
+          )}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={async () => {
+              const ok = await copyTextReliable(selectionMenu.text);
+              if (ok) {
+                setSelectionMenu((prev) => (prev ? { ...prev, copied: true } : null));
+                window.setTimeout(() => setSelectionMenu(null), 700);
+              }
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          >
+            {selectionMenu.copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>复制</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Floating Explain / Translate Result Card (corner-anchored, non-blocking) */}
+      {explainCard?.open && (
+        <div className="absolute right-3 top-12 z-40 w-[min(420px,calc(100%-24px))] max-h-[60%] rounded-2xl border border-paper-300/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-2xl shadow-ink-900/20 dark:shadow-black/60 flex flex-col overflow-hidden">
+          {/* Card Header */}
+          <div className="shrink-0 px-3.5 py-2.5 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-paper-50/80 dark:bg-slate-900">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {explainCard.mode === 'translate' ? (
+                <Languages className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              )}
+              <span className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate">
+                {explainCard.mode === 'translate' ? '划词精准翻译' : '结合本文即时解释'}
+              </span>
+              {explainCard.page && (
+                <span className="px-1.5 py-0.5 rounded bg-paper-200/70 dark:bg-slate-800 font-mono text-[10px] text-ink-600 dark:text-slate-400 shrink-0">
+                  P.{explainCard.page}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={explainCard.loading}
+                onClick={() =>
+                  void runSelectionExplain(
+                    explainCard.selectedText,
+                    explainCard.page,
+                    explainCard.mode === 'explain' ? 'translate' : 'explain'
+                  )
+                }
+                className="px-2 py-0.5 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[10.5px] font-medium text-ink-700 dark:text-slate-300 disabled:opacity-45 transition-colors"
+                title="切换解释/翻译模式"
+              >
+                {explainCard.mode === 'explain' ? '切至翻译' : '切至解释'}
+              </button>
+
+              {explainCard.answer && !explainCard.loading && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyTextReliable(explainCard.answer);
+                    if (ok) {
+                      setExplainCard((prev) => (prev ? { ...prev, copied: true } : null));
+                      window.setTimeout(() => {
+                        setExplainCard((prev) => (prev ? { ...prev, copied: false } : null));
+                      }, 1600);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[10.5px] text-ink-700 dark:text-slate-300 transition-colors"
+                  title="复制结果"
+                >
+                  {explainCard.copied ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                      <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>复制</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCloseExplainCard}
+                className="p-1 rounded-md text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+                title="关闭浮卡"
+                aria-label="关闭解释浮卡"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Selected Excerpt Strip */}
+          <div className="shrink-0 px-3.5 py-2 bg-paper-50/60 dark:bg-slate-800/60 border-b border-paper-100 dark:border-slate-800 text-[11px] text-ink-500 dark:text-slate-400 italic line-clamp-2">
+            “{explainCard.selectedText}”
+          </div>
+
+          {/* Result Body */}
+          <div className="flex-1 overflow-y-auto px-3.5 py-3">
+            {explainCard.loading ? (
+              <div className="flex items-center justify-between gap-2 py-3 text-xs text-indigo-700 dark:text-indigo-300">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>
+                    {explainCard.mode === 'translate'
+                      ? '正在结合学术语境精准翻译...'
+                      : '正在结合本文上下文解析选中内容...'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelExplain}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/20 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-[11px] font-medium hover:bg-rose-100 dark:hover:bg-rose-500/30 transition-colors shrink-0"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>取消</span>
+                </button>
+              </div>
+            ) : explainCard.error ? (
+              <div className="space-y-2.5 text-xs">
+                <div className="flex items-start gap-2 text-rose-700 dark:text-rose-300">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold">{explainCard.error.title}</div>
+                    <p className="text-[11.5px] opacity-90">{explainCard.error.message}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {explainCard.error.action === 'open_settings' && onOpenSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>配置 API Key</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runSelectionExplain(
+                        explainCard.selectedText,
+                        explainCard.page,
+                        explainCard.mode
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-700 dark:text-slate-200 text-[11px] font-medium"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>重试</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <RichMathMarkdown content={explainCard.answer} />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
