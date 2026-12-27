@@ -47,6 +47,7 @@ VALID_DIAGRAM_MODES: tuple[str, ...] = (
     "mechanism_pathway",
     "research_framework",
     "system_workflow",
+    "survey_taxonomy",
 )
 
 # Relaxed string types paired with normalization whitelists for multi-domain + legacy compatibility
@@ -56,9 +57,10 @@ DiffTag = Literal["backbone", "proposed", "modified", "loss", "io"]
 ParamState = Literal["trainable", "frozen", "none"]
 EdgeKind = Literal["flow", "skip", "cross", "loss"]
 InnovationStatus = Literal["verified", "unverified"]
+InnovationCategory = Literal["innovation", "taxonomy", "comparison", "benchmark", "challenge", "trend"]
 GlossaryKind = Literal["paper_term", "symbol"]
 DiagnosticAction = Literal["open_settings", "retry", "upload_local", "none"]
-RevisionTarget = Literal["flow_graph", "terms", "innovations", "summary", "auto"]
+RevisionTarget = Literal["flow_graph", "terms", "innovations", "summary", "survey_overview", "auto"]
 RevisionMode = Literal["revise", "supplement"]
 
 
@@ -249,6 +251,13 @@ class ArchitectureGraph(BaseModel):
         return normalize_diagram_mode_value(raw, fallback=raw)
 
 
+class Anchor(BaseModel):
+    block_id: str
+    page: int = Field(..., ge=1)
+    bbox: list[float] = Field(..., min_length=4, max_length=4)
+    quote: str = ""
+
+
 class InnovationItem(BaseModel):
     id: str
     title: str
@@ -258,10 +267,28 @@ class InnovationItem(BaseModel):
     ablation_evidence: str
     limitations_or_cost: str | None = None
     status: InnovationStatus = "unverified"
+    category: InnovationCategory | None = None
     verification_reason: str = ""
     claim_anchors: list[str] = Field(default_factory=list)
     ablation_anchors: list[str] = Field(default_factory=list)
     quote: str | None = None
+
+
+class SurveyMethodFamily(BaseModel):
+    id: str
+    family_name: str
+    core_idea: str
+    representative_works: list[str] = Field(default_factory=list)
+    pros: str
+    cons: str
+    best_for: str
+    evidence_anchor: Anchor | None = None
+
+
+class SurveyOverview(BaseModel):
+    taxonomy_summary: str
+    method_families: list[SurveyMethodFamily] = Field(default_factory=list)
+    open_challenges: list[str] = Field(default_factory=list)
 
 
 class GlossaryItem(BaseModel):
@@ -296,6 +323,7 @@ class PaperAnalysisResult(BaseModel):
     architecture_graph: ArchitectureGraph
     innovations: list[InnovationItem] = Field(default_factory=list)
     glossary_and_symbols: list[GlossaryItem] = Field(default_factory=list)
+    survey_overview: SurveyOverview | None = None
     usage_stats: UsageStats | None = None
 
 
@@ -438,13 +466,6 @@ class PaperChatRequest(BaseModel):
     base_url: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
-
-
-class Anchor(BaseModel):
-    block_id: str
-    page: int = Field(..., ge=1)
-    bbox: list[float] = Field(..., min_length=4, max_length=4)
-    quote: str = ""
 
 
 class ChatSessionMessage(BaseModel):

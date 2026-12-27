@@ -62,13 +62,14 @@ import {
 } from '../lib/exportGraphImage';
 import {
   DIAGRAM_MODE_LABELS,
-  getDomainProfile,
+  getEffectiveUiProfile,
   type DomainUiProfile,
 } from '../lib/domainProfiles';
 
 interface ArchGraphProps {
   graph: ArchitectureGraph | null;
   domain?: string | null;
+  paperType?: string | null;
   innovations: InnovationItem[];
   highlightedNodeIds: string[];
   selectedNodeId: string | null;
@@ -394,20 +395,23 @@ function buildMacroGroups(graph: ArchitectureGraph): MacroGroup[] {
 
 /**
  * Expanded Macro Group Container:
- * Clicking the title bar OR any empty background area immediately collapses the block back!
+ * Clicking the header bar or "收起为大块" button collapses the block back,
+ * while clicking empty space near child cards won't accidentally collapse it.
  */
 function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
   return (
     <div
       style={{ width: `${data.width}px`, height: `${data.height}px` }}
-      onClick={(e) => {
-        e.stopPropagation();
-        data.onCollapseGroup(data.groupId);
-      }}
-      title="点击大块标题或空白区域收起为总结大块"
-      className={`rounded-2xl border-[1.5px] border-dashed cursor-pointer select-none relative transition-colors ${data.tintClass}`}
+      className={`rounded-2xl border-[1.5px] border-dashed select-none relative transition-colors ${data.tintClass}`}
     >
-      <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2">
+      <div
+        onClick={(e) => {
+          e.stopPropagation();
+          data.onCollapseGroup(data.groupId);
+        }}
+        title="点击标题栏收起为总结大块"
+        className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 cursor-pointer"
+      >
         <div
           className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold tracking-wide shadow-sm ${data.badgeClass}`}
         >
@@ -506,7 +510,9 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
           {group.novelCount > 0 && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/35 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
               <Sparkles className="w-2.5 h-2.5" />
-              含 {group.novelCount} 项创新
+              {domainProfile.isSurvey
+                ? `含 ${group.novelCount} 项前沿方向`
+                : `含 ${group.novelCount} 项创新`}
             </span>
           )}
         </div>
@@ -1013,8 +1019,6 @@ function layoutProgressiveGraph(params: {
   macroGroups: MacroGroup[];
   expandedGroupIds: Set<string>;
   direction: LayoutDirection;
-  highlightedSet: Set<string>;
-  selectedNodeId: string | null;
   domainProfile: DomainUiProfile;
   onExpandGroup: (groupId: string) => void;
   onCollapseGroup: (groupId: string) => void;
@@ -1024,8 +1028,6 @@ function layoutProgressiveGraph(params: {
     macroGroups,
     expandedGroupIds,
     direction,
-    highlightedSet,
-    selectedNodeId,
     domainProfile,
     onExpandGroup,
     onCollapseGroup,
@@ -1270,8 +1272,8 @@ function layoutProgressiveGraph(params: {
           data: {
             archNode,
             direction,
-            isHighlighted: highlightedSet.has(archNode.id),
-            isSelected: selectedNodeId === archNode.id,
+            isHighlighted: false,
+            isSelected: false,
             domainProfile,
           },
         });
@@ -1532,11 +1534,13 @@ interface ArchCanvasBodyProps extends ArchGraphProps {
   onCollapseAll: () => void;
   lastFocusedGroupId: string | null;
   focusTrigger: number;
+  graphIdentity: string;
 }
 
 function ArchGraphInner({
   graph,
   domain,
+  paperType,
   innovations,
   highlightedNodeIds,
   selectedNodeId,
@@ -1566,9 +1570,17 @@ function ArchGraphInner({
   onCollapseAll,
   lastFocusedGroupId,
   focusTrigger,
+  graphIdentity,
 }: ArchCanvasBodyProps) {
   const { fitView } = useReactFlow();
-  const domainProfile = useMemo(() => getDomainProfile(domain), [domain]);
+  const domainProfile = useMemo(
+    () =>
+      getEffectiveUiProfile(
+        domain,
+        graph?.diagram_mode === 'survey_taxonomy' ? 'review_survey' : paperType
+      ),
+    [domain, graph?.diagram_mode, paperType]
+  );
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'svg' | 'png' | null>(null);
@@ -1620,7 +1632,7 @@ function ArchGraphInner({
 
   const highlightedSet = useMemo(() => new Set(highlightedNodeIds), [highlightedNodeIds]);
 
-  const { flowNodes, flowEdges, exportZones, exportNodes, exportEdges } = useMemo(() => {
+  const baseLayout = useMemo(() => {
     if (!graph || graph.nodes.length === 0) {
       return {
         flowNodes: [] as CombinedFlowNode[],
@@ -1635,8 +1647,6 @@ function ArchGraphInner({
       macroGroups,
       expandedGroupIds,
       direction,
-      highlightedSet,
-      selectedNodeId,
       domainProfile,
       onExpandGroup,
       onCollapseGroup,
@@ -1646,22 +1656,57 @@ function ArchGraphInner({
     macroGroups,
     expandedGroupIds,
     direction,
-    highlightedSet,
-    selectedNodeId,
     domainProfile,
     onExpandGroup,
     onCollapseGroup,
   ]);
 
+  const flowNodes = useMemo(() => {
+    return baseLayout.flowNodes.map((node) => {
+      if (node.type !== 'archNode') return node;
+      const isHighlighted = highlightedSet.has(node.id);
+      const isSelected = selectedNodeId === node.id;
+      if (
+        node.data.isHighlighted === isHighlighted &&
+        node.data.isSelected === isSelected
+      ) {
+        return node;
+      }
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          isHighlighted,
+          isSelected,
+        },
+      };
+    });
+  }, [baseLayout.flowNodes, highlightedSet, selectedNodeId]);
+
+  const { flowEdges, exportZones, exportNodes, exportEdges } = baseLayout;
+
+  const flowNodesRef = useRef<CombinedFlowNode[]>([]);
+  flowNodesRef.current = flowNodes;
+  const macroGroupsRef = useRef<MacroGroup[]>([]);
+  macroGroupsRef.current = macroGroups;
+  const expandedGroupIdsRef = useRef<Set<string>>(expandedGroupIds);
+  expandedGroupIdsRef.current = expandedGroupIds;
+  const lastFocusedGroupIdRef = useRef<string | null>(lastFocusedGroupId);
+  lastFocusedGroupIdRef.current = lastFocusedGroupId;
+
   useEffect(() => {
-    if (flowNodes.length === 0) return;
+    if (flowNodesRef.current.length === 0) return;
 
     const timer = window.setTimeout(() => {
-      if (lastFocusedGroupId && expandedGroupIds.has(lastFocusedGroupId)) {
-        const grp = macroGroups.find((g) => g.groupId === lastFocusedGroupId);
+      const currentNodes = flowNodesRef.current;
+      if (currentNodes.length === 0) return;
+      const focusedId = lastFocusedGroupIdRef.current;
+      const currentExpanded = expandedGroupIdsRef.current;
+      if (focusedId && currentExpanded.has(focusedId)) {
+        const grp = macroGroupsRef.current.find((g) => g.groupId === focusedId);
         if (grp) {
           const targetIds = new Set<string>([`zone_${grp.groupId}`, ...grp.nodeIds]);
-          const targets = flowNodes.filter((n) => targetIds.has(n.id));
+          const targets = currentNodes.filter((n) => targetIds.has(n.id));
           if (targets.length > 0) {
             fitView({ nodes: targets, padding: 0.24, minZoom: 0.52, maxZoom: 1.15, duration: 420 });
             return;
@@ -1672,29 +1717,19 @@ function ArchGraphInner({
     }, 65);
 
     return () => window.clearTimeout(timer);
-  }, [
-    focusTrigger,
-    lastFocusedGroupId,
-    direction,
-    isFullscreen,
-    graph?.diagram_title,
-    macroGroups,
-    expandedGroupIds,
-    flowNodes,
-    fitView,
-  ]);
+  }, [focusTrigger, direction, isFullscreen, graphIdentity, fitView]);
 
   useEffect(() => {
-    if (highlightedNodeIds.length === 0 || flowNodes.length === 0) return;
-    const targets = flowNodes.filter(
-      (n) => n.type === 'archNode' && highlightedNodeIds.includes(n.id)
-    );
-    if (targets.length === 0) return;
+    if (highlightedNodeIds.length === 0) return;
     const t = window.setTimeout(() => {
+      const targets = flowNodesRef.current.filter(
+        (n) => n.type === 'archNode' && highlightedNodeIds.includes(n.id)
+      );
+      if (targets.length === 0) return;
       fitView({ nodes: targets, padding: 0.36, duration: 400, maxZoom: 1.18 });
     }, 90);
     return () => window.clearTimeout(t);
-  }, [highlightedNodeIds, flowNodes, fitView]);
+  }, [highlightedNodeIds, fitView]);
 
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -2356,7 +2391,7 @@ function ArchGraphInner({
 
               <div>
                 <div className="text-[11px] font-semibold text-ink-700 dark:text-slate-300 mb-1">
-                  模块作用
+                  {domainProfile.isSurvey ? '分支要点' : '模块作用'}
                 </div>
                 <p className="text-ink-700 dark:text-slate-300 leading-relaxed break-words">
                   <MathText text={selectedNode.summary} />
@@ -2366,7 +2401,7 @@ function ArchGraphInner({
               {selectedNode.details && (
                 <div>
                   <div className="text-[11px] font-semibold text-ink-700 dark:text-slate-300 mb-1">
-                    实现细节与公式推导
+                    {domainProfile.isSurvey ? '代表工作与细节说明' : '实现细节与公式推导'}
                   </div>
                   <p className="text-ink-600 dark:text-slate-300 leading-relaxed whitespace-pre-line break-words">
                     <MathText text={selectedNode.details} />
@@ -2378,7 +2413,7 @@ function ArchGraphInner({
                 <div>
                   <div className="text-[11px] font-semibold text-ink-700 dark:text-slate-300 mb-1.5 flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-                    <span>关联创新点</span>
+                    <span>{domainProfile.isSurvey ? '关联综述洞察' : '关联创新点'}</span>
                   </div>
                   <div className="space-y-1.5">
                     {relatedInnovations.map((inn) => (
@@ -2538,6 +2573,7 @@ export function ArchGraph(props: ArchGraphProps) {
     onCollapseAll: handleCollapseAll,
     lastFocusedGroupId,
     focusTrigger,
+    graphIdentity,
   };
 
   if (fullscreen) {

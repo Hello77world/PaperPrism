@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, ExternalLink, Wand2 } from 'lucide-react';
+import { BookOpenCheck, ChevronDown, ChevronUp, ExternalLink, Wand2 } from 'lucide-react';
 import type { PaperListItem, PaperMeta } from '../types';
-import { resolvePaperSourceDisplay } from '../lib/domainProfiles';
+import { isSurveyPaperType, resolvePaperSourceDisplay } from '../lib/domainProfiles';
 import { MathText } from './MathText';
 
 interface SummaryBannerProps {
@@ -12,6 +12,7 @@ interface SummaryBannerProps {
 
 export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerProps) {
   const [expanded, setExpanded] = useState(false);
+  const isSurvey = isSurveyPaperType(meta.paper_type ?? paper?.paper_type);
 
   const source = resolvePaperSourceDisplay({
     arxiv_id: meta.arxiv_id ?? paper?.arxiv_id,
@@ -29,6 +30,12 @@ export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerPro
             <span className="text-[11px] font-semibold tracking-wide text-indigo-700 dark:text-indigo-400 shrink-0">
               速览摘要
             </span>
+            {isSurvey && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-teal-50 dark:bg-teal-500/15 border border-teal-200/80 dark:border-teal-500/35 text-[10px] font-semibold text-teal-700 dark:text-teal-300 shrink-0">
+                <BookOpenCheck className="w-2.5 h-2.5" />
+                <span>综述精读</span>
+              </span>
+            )}
             {source &&
               (source.href ? (
                 <a
@@ -74,7 +81,7 @@ export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerPro
               onClick={() => setExpanded((v) => !v)}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
             >
-              <span>{expanded ? '收起详情' : '问题与方法'}</span>
+              <span>{expanded ? '收起详情' : isSurvey ? '综述范围与框架' : '问题与方法'}</span>
               {expanded ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
@@ -94,7 +101,7 @@ export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerPro
           <div className="mt-2.5 pt-2.5 border-t border-paper-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-0 md:divide-x md:divide-paper-200/80 dark:md:divide-slate-700/80 bg-paper-50/70 dark:bg-slate-800/60 rounded-lg px-3 py-2.5">
             <div className="md:pr-4 min-w-0">
               <div className="text-[11px] font-semibold tracking-wide text-amber-800/90 dark:text-amber-300 mb-1">
-                核心问题
+                {isSurvey ? '综述范围与核心问题' : '核心问题'}
               </div>
               <p className="text-xs text-ink-700 dark:text-slate-300 leading-relaxed break-words">
                 <MathText text={meta.core_problem} />
@@ -102,7 +109,7 @@ export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerPro
             </div>
             <div className="md:pl-4 min-w-0">
               <div className="text-[11px] font-semibold tracking-wide text-indigo-800/90 dark:text-indigo-300 mb-1">
-                核心方法
+                {isSurvey ? '分类框架与组织脉络' : '核心方法'}
               </div>
               <p className="text-xs text-ink-700 dark:text-slate-300 leading-relaxed break-words">
                 <MathText text={meta.core_method} />

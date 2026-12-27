@@ -10,6 +10,7 @@ import {
   Send,
   Sparkles,
   Square,
+  Table2,
   Undo2,
   Wand2,
   X,
@@ -23,7 +24,7 @@ import type {
   RevisionTarget,
 } from '../types';
 import { normalizeErrorDiagnostic } from '../lib/api';
-import { getDomainProfile } from '../lib/domainProfiles';
+import { getEffectiveUiProfile, isSurveyPaperType } from '../lib/domainProfiles';
 import { formatProviderModelLabel } from '../lib/settings';
 import { ErrorDiagnosticBanner } from './ErrorDiagnosticBanner';
 
@@ -33,6 +34,8 @@ interface RevisionModalProps {
   initialMode?: RevisionMode;
   paperTitle: string;
   domain?: string | null;
+  paperType?: string | null;
+  hasSurveyOverview?: boolean;
   settings: LlmSettings;
   canUndo: boolean;
   revisionHistoryCount: number;
@@ -52,6 +55,7 @@ const TARGET_LABEL_MAP: Record<RevisionTarget, string> = {
   terms: '关键术语',
   innovations: '创新与核验',
   summary: '速览摘要',
+  survey_overview: '主流方法族对比表',
   auto: '智能定位',
 };
 
@@ -77,8 +81,36 @@ const QUICK_PROMPTS: Record<RevisionTarget, string[]> = {
     '修正核心问题与核心方法描述偏差',
     '修正论文类型、学科归属或作者信息',
   ],
+  survey_overview: [
+    '补充遗漏的主流方法流派及代表性工作',
+    '细化各方法族的核心优势、局限与适用场景',
+    '补充综述总结的开放挑战与未来研究方向',
+  ],
   auto: [
     '检查并同步修正流程图与创新点中的不一致之处',
+    '根据上述反馈自动定位并修正所有受影响模块',
+  ],
+};
+
+const SURVEY_QUICK_PROMPTS: Partial<Record<RevisionTarget, string[]>> = {
+  flow_graph: [
+    '补充遗漏的技术路线或分类分支',
+    '优化研究范式的层级划分与演进脉络',
+    '补充不同流派之间的融合或对比关联边',
+    '修正节点的路线分类标签（经典/前沿/瓶颈）',
+  ],
+  innovations: [
+    '补充遗漏的开放挑战与未来研究方向',
+    '补齐主流流派横向对比洞察与代表文献依据',
+    '补充文中核心评测基准与数据集全景总结',
+  ],
+  summary: [
+    '修正综述一句话总结，更准确概括领域全景',
+    '修正综述范围与分类框架描述',
+    '修正论文类型或学科归属',
+  ],
+  auto: [
+    '检查并同步更新分类图谱、洞察要点与方法族对比表',
     '根据上述反馈自动定位并修正所有受影响模块',
   ],
 };
@@ -92,8 +124,19 @@ const PLACEHOLDER_BY_TARGET: Record<RevisionTarget, string> = {
     '请描述创新点或核验状态中的错误，例如：第 2 条创新点在 Table 3 有独立消融实验（提升 +1.8%），应标记为有消融实证…',
   summary:
     '请描述摘要或元数据中的偏差，例如：核心方法部分漏掉了两阶段蒸馏训练，请补充并精简一句话总结…',
+  survey_overview:
+    '请描述主流方法族横向对比表或开放挑战的修改需求，例如：补充基于状态空间模型（Mamba/SSM）的方法流派，并完善代表工作与适用场景…',
   auto:
     '直接描述你在任意位置发现的解析错误，AI 将自动判断并局部修正受影响的模块（其余未涉及模块保持不变）…',
+};
+
+const SURVEY_PLACEHOLDER_BY_TARGET: Partial<Record<RevisionTarget, string>> = {
+  flow_graph:
+    '请描述分类图谱中的遗漏或偏差，例如：缺少第 4 节提到的混合推理路线分支，请补充到分类图谱并与经典范式建立演进连线…',
+  innovations:
+    '请描述综述洞察或开放挑战中的遗漏，例如：补充第 6 节关于长上下文幻觉与评测基准偏差的开放挑战…',
+  summary:
+    '请描述综述摘要或分类框架的偏差，例如：本文是按「数据-模型-推理」三维度组织的综述，请修正分类框架描述…',
 };
 
 function parseTermInputList(raw: string): string[] {
@@ -109,6 +152,8 @@ export function RevisionModal({
   initialMode,
   paperTitle,
   domain,
+  paperType,
+  hasSurveyOverview = false,
   settings,
   canUndo,
   revisionHistoryCount,
@@ -119,7 +164,11 @@ export function RevisionModal({
   onUndoRevision,
   onOpenSettings,
 }: RevisionModalProps) {
-  const domainProfile = useMemo(() => getDomainProfile(domain), [domain]);
+  const isSurvey = isSurveyPaperType(paperType) || hasSurveyOverview;
+  const domainProfile = useMemo(
+    () => getEffectiveUiProfile(domain, paperType),
+    [domain, paperType]
+  );
   const [target, setTarget] = useState<RevisionTarget>(initialTarget);
   const [mode, setMode] = useState<RevisionMode>(
     initialMode ?? (initialTarget === 'terms' ? 'supplement' : 'revise')
@@ -189,12 +238,25 @@ export function RevisionModal({
     label: string;
     icon: typeof GitBranch;
   }[] = [
-    { id: 'flow_graph', label: domainProfile.graph.sectionTitle.slice(0, 6) || '方法图谱', icon: GitBranch },
+    {
+      id: 'flow_graph',
+      label: isSurvey ? '分类图谱' : domainProfile.graph.sectionTitle.slice(0, 6) || '方法图谱',
+      icon: GitBranch,
+    },
     { id: 'terms', label: '关键术语', icon: BookOpen },
-    { id: 'innovations', label: '创新与核验', icon: FlaskConical },
+    { id: 'innovations', label: isSurvey ? '综述洞察' : '创新与核验', icon: FlaskConical },
+    ...(isSurvey
+      ? [{ id: 'survey_overview' as RevisionTarget, label: '方法族对比表', icon: Table2 }]
+      : []),
     { id: 'summary', label: '速览摘要', icon: FileText },
     { id: 'auto', label: '智能定位', icon: Sparkles },
   ];
+
+  const activeQuickPrompts =
+    (isSurvey ? SURVEY_QUICK_PROMPTS[target] : undefined) ?? QUICK_PROMPTS[target];
+  const activePlaceholder =
+    (isSurvey ? SURVEY_PLACEHOLDER_BY_TARGET[target] : undefined) ??
+    PLACEHOLDER_BY_TARGET[target];
 
   const handleAddTermDraft = () => {
     const items = parseTermInputList(termDraft);
@@ -366,7 +428,11 @@ export function RevisionModal({
             <label className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
               选择需要修正的模块
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            <div
+              className={`grid grid-cols-2 gap-1.5 ${
+                targetTabs.length >= 6 ? 'sm:grid-cols-3' : 'sm:grid-cols-5'
+              }`}
+            >
               {targetTabs.map((tab) => {
                 const Icon = tab.icon;
                 const active = target === tab.id;
@@ -502,7 +568,7 @@ export function RevisionModal({
               常用纠错指令快捷填入
             </span>
             <div className="flex items-center flex-wrap gap-1.5">
-              {QUICK_PROMPTS[target].map((chip) => (
+              {activeQuickPrompts.map((chip) => (
                 <button
                   key={chip}
                   type="button"
@@ -548,7 +614,7 @@ export function RevisionModal({
                 }
               }}
               disabled={submitting}
-              placeholder={PLACEHOLDER_BY_TARGET[target]}
+              placeholder={activePlaceholder}
               className="w-full rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800/90 px-3.5 py-2.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 leading-relaxed focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 resize-y min-h-[96px]"
             />
             <p className="text-[10.5px] text-ink-400 dark:text-slate-500">

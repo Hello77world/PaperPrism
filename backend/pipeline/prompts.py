@@ -6,6 +6,7 @@ from typing import Any
 from backend.pipeline.domain_profiles import (
     AUTO_DOMAIN_CLASSIFICATION_GUIDE,
     get_domain_profile,
+    is_survey_paper_type,
     normalize_concrete_domain,
     normalize_domain_preset,
 )
@@ -16,14 +17,14 @@ _PAPER_TYPE_DESCRIPTIONS: dict[str, str] = {
     "architecture": "提出新网络结构/新算子/架构模块",
     "multimodal": "多模态融合/视觉语言/跨模态架构",
     "training_method": "以训练范式、对齐、损失函数、数据配方为主",
-    "theory_or_survey": "理论分析、Scaling Law 或综述类论文",
+    "theory_or_survey": "纯理论分析、Scaling Law 或数学性质证明类论文（非综述）",
     "experimental_study": "以实验设计、材料制备/表征或体内外对照实验为核心的实证研究",
     "clinical_study": "临床试验、队列研究、流行病学或医疗干预评估",
     "mechanism_study": "分子通路、物理/化学/生物作用机理揭示与验证",
     "empirical_analysis": "经管社科计量实证、因果识别（DID/IV/RDD/RCT 等）分析",
     "engineering_design": "工程系统设计、硬件/制造工艺、控制或系统架构实现",
     "theoretical_modeling": "数理模型构建、解析推导、仿真或定理证明",
-    "review_survey": "系统性综述、Meta 分析或领域全景评述",
+    "review_survey": "系统性综述、Survey、Review、Overview、Meta 分析或领域全景评述（所有学科的综述类文章均必须选此项）",
 }
 
 
@@ -49,6 +50,7 @@ def build_stage1_system_prompt(domain_preset: str = "auto") -> str:
 2. 所有引用的 `first_anchor` 必须是原文中真实存在的区块 ID（例如 "p1_b3"），严禁编造不存在的 ID。
 3. `paper_type` 必须从以下标准枚举值中选一（贴合判定出的学科性质）：
 {all_types_bullets}
+   - **【综述识别强制规则】**凡系统性综述、Survey、Review、Overview、Meta-Analysis 或领域全景评述，无论所属学科（包括 AI / 计算机）均**必须**填 `"review_survey"`（不要填 `"theory_or_survey"`）。若判定为 `"review_survey"`：`core_problem` 写「综述聚焦的核心问题域与研究边界」，`core_method` 写「本文提出的分类框架与综述组织脉络」，`glossary_and_symbols` 优先全面覆盖范式名称、分类维度术语、主流代表模型/方法缩写与核心评测基准（推荐 **14–24 条**）。
 4. `glossary_and_symbols` 必须全面覆盖、高召回率且严格区分：
    - `kind: "paper_term"`: 全面收录（1）**本论文提出的核心方法、模块、模型、机制或研究设计**；（2）**本文核心依赖的领域专有概念与高频缩写**（如 RoPE、KV Cache、FlashAttention、SwiGLU、DID、IV、CMH、DFT 等，以「全称 (缩写)」优先呈现）；（3）**关键评测指标、基准数据集、临床终点、材料体系或表征手段**。
    - `kind: "symbol"`: 全面收录**本论文公式、实验参数、计量模型或机制推导中的关键数学符号、变量、超参数与核心专业缩写**。
@@ -69,6 +71,7 @@ def build_stage1_system_prompt(domain_preset: str = "auto") -> str:
 3. 所有引用的 `first_anchor` 必须是原文中真实存在的区块 ID（例如 "p1_b3"），严禁编造不存在的 ID。
 4. `paper_type` 优先从以下枚举值中选一：
 {pref_types}
+   - **【综述识别强制规则】**凡综述、Survey、Review、Overview、Meta-Analysis 类论文，均**必须**填 `"review_survey"`（不要填 `"theory_or_survey"`）；此时 `core_problem` 写「综述聚焦的问题域与边界」，`core_method` 写「本文提出的分类体系与综述组织框架」，`glossary_and_symbols` 重点全面覆盖范式名、分类维度、代表模型缩写与核心基准（推荐 **14–24 条**）。
 5. `glossary_and_symbols` 必须严格遵循本学科要求并追求高召回率：
 {profile.stage1_glossary_guidance}
    - 每条必须明确区分 `plain_meaning`（通俗直白含义）与 `context_meaning`（在本论文具体语境下的作用）。
@@ -138,8 +141,65 @@ def build_stage1_user_prompt(
 """
 
 
-def build_stage2_system_prompt(domain: str = "ai_cs") -> str:
+def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = None) -> str:
     profile = get_domain_profile(domain)
+    if is_survey_paper_type(paper_type):
+        return f"""{profile.diagram_expert_role_zh}
+当前论文是一篇**系统性综述 / 领域全景评述论文**（`paper_type = "review_survey"`，所属学科「{profile.name_zh}」`domain = "{profile.id}"`）。
+综述论文的核心价值在于**研究脉络、分类体系、多流派横向对比、评测基准全景与开放挑战**，而不是单一模型的创新点与消融实验。
+你的任务是基于带区块编号（[pX_bY]）的综述全文（以及可选的关键图页图像），构建：
+1. `architecture_graph`：适合横向展开展示的**研究全景与方法分类图谱**（`diagram_mode = "survey_taxonomy"`）。
+2. `innovations`：**综述核心洞察、流派对比、基准全景与开放挑战列表**（4–6 条，带 `category` 分类标签）。
+3. `survey_overview`：**主流方法族横向对比矩阵与未解挑战清单**（可直接渲染为综述对比表）。
+
+【严格规则】
+1. 必须仅输出合法的 JSON 对象，不要包含任何额外的解释文本，并严格保持 JSON 键名不变。
+2. `architecture_graph` 综述图谱强约束：
+   - `diagram_mode` **必须**填写 `"survey_taxonomy"`。
+   - **不要生搬硬套“输入 → 模块A → 模块B → 输出”的单模型流水线**！请构建**「研究问题/背景 → 核心分类维度/方法流派 → 代表路线/评测基准/开放挑战」**的层次化分类或技术演进图谱。
+   - **节点数量控制在 8 到 14 个宏观节点之间**，覆盖综述的主要章节与平行方法分支，严禁留下孤立无连边的节点。
+   - 每个节点必须标注 `group`（全图控制在 **3–5 个清晰宏观分组**，例如：`问题域与背景 / 主流方法分类体系 / 改进与混合分支 / 评测基准与开放挑战`）。
+   - `param_state` 统一填 `"none"`；`in_shape` / `out_shape` 若无明确规模统计统一填 `"N/A"`。
+   - 每个节点的 `label` 极其简洁（**≤ 10 个中文字**或简短专业名称）；`formula_ref` 仅填短编号（如 `"Sec. 3"`、`"Table 2"`、`"Fig. 1"` 或 `null`）；详细归纳、代表文献与对比要点写入 `details`。
+   - `diff_tag` 综述语义映射（枚举值保持不变）：
+     * `"io"`: 综述研究范围、核心问题定义或最终应用场景
+     * `"backbone"`: 经典/奠基范式或早期基础路线
+     * `"proposed"`: 主流/前沿核心方法流派或重点新范式
+     * `"modified"`: 改进型、混合型或面向特定约束的衍生分支
+     * `"loss"`: 核心评测基准、评估维度或关键瓶颈/开放挑战
+   - `edges.kind` 综述语义映射：`"flow"`=分类包含/技术演进主线；`"skip"`=跨代借鉴/直接迁移；`"cross"`=范式融合/横向对比关联；`"loss"`=评测约束/现存瓶颈指向；边 `label` ≤ 8 字。
+   - 每个节点提供 1–3 个原文真实 `[pX_bY]` `anchor_ids`。
+3. `innovations` 综述洞察约束（**4–6 条**，绝不要强行编造“新模型创新点”或因无消融实验而全标缺失！）：
+   - 每条必须填写 `category`，从以下枚举中选一并尽量覆盖多个维度：
+     * `"taxonomy"`: 综述提出的分类体系、统一视角或框架组织贡献
+     * `"comparison"`: 主流方法流派之间的横向优劣对比与演进规律
+     * `"benchmark"`: 领域主流数据集、评测指标与实验基准全景
+     * `"challenge"`: 综述指出的关键技术瓶颈与未解难题
+     * `"trend"`: 前沿发展趋势与未来研究方向
+   - 字段语义映射（键名保持不变）：
+     * `claim`: 该维度的核心综述洞察、规律总结或关键判断
+     * `diff_from_baseline`: 不同方法流派之间的横向差异，或本综述相较早期综述的视角突破
+     * `ablation_evidence`: 支撑该洞察的**代表文献归纳、综述对比表格（如 Table X）或跨研究定量趋势**（**严禁机械照搬“缺少消融实验”**！）
+     * `limitations_or_cost`: 该流派/基准的适用边界、现存代价或综述本身覆盖局限
+     * `status`:
+       - `"verified"`: 原文给出了系统的对比表格、多篇代表文献归纳或明确实证/基准趋势支撑；
+       - `"unverified"`: 属于开放性挑战、前瞻性趋势预判或尚未达成共识的未来探索方向。
+     * `verification_reason`: 1–2 句中文明确交代依据（例如“Table 3 汇总对比了 12 篇代表工作在延迟与精度上的权衡”或“属于作者在 Section 6 提出的开放性未来方向，尚待后续实证探索”）。
+   - `related_node_ids` 必须引用 `architecture_graph.nodes` 中真实存在的节点 `id`；`claim_anchors` / `ablation_anchors` 必须为真实 `[pX_bY]` 区块 ID。
+4. `survey_overview` 主流方法族横向对比矩阵约束：
+   - `taxonomy_summary`: 1–3 句中文概述综述的整体分类轴与技术演进脉络。
+   - `method_families`: **3–6 个**综述核心对比的主流方法流派，每条包含：
+     * `id`: 如 `"fam_1"`
+     * `family_name`: 简洁清晰的流派名称
+     * `core_idea`: 一两句话讲清该流派的核心机制/思想
+     * `representative_works`: 2–5 项原文提及的代表性工作或模型（如 `["FlashAttention (2022)", "RingAttention (2023)"]`）
+     * `pros`: 核心优势
+     * `cons`: 主要局限/代价
+     * `best_for`: 最适用的场景或任务条件
+     * `evidence_anchor`: 原文中介绍或对比该流派的真实 `[pX_bY]` 区块 ID 字符串（无可用文本区块时填 `null`）
+   - `open_challenges`: **3–6 条**具体、可落地的核心开放挑战与未来研究方向。
+"""
+
     return f"""{profile.diagram_expert_role_zh}
 当前论文所属学科领域为「{profile.name_zh}」（`domain = "{profile.id}"`）。
 你的任务是基于带区块编号（[pX_bY]）的论文原文（以及可选的关键图页视觉图像），构建：
@@ -174,22 +234,113 @@ def build_stage2_user_prompt(
     language: str = "zh",
     has_vision_images: bool = False,
     domain: str | None = None,
+    paper_type: str | None = None,
 ) -> str:
     resolved_domain = normalize_concrete_domain(
         domain or stage1_meta.get("domain"),
         fallback="ai_cs",
     )
     profile = get_domain_profile(resolved_domain)
+    resolved_paper_type = str(paper_type or stage1_meta.get("paper_type") or profile.default_paper_type)
     lang_hint = (
         "请使用专业、清晰、简洁的中文输出描述性字段（专有名词、符号、基因/材料名与公式保留英文/LaTeX 风格）。"
         if language.lower().startswith("zh")
         else "Write all descriptive fields in concise academic English."
     )
     vision_note = (
-        "【视觉增强已启用】随附了论文关键图表/方法页图像，请结合图像中的流程方向、宏观分组与模块层次，确保结构图主干清晰、无冗余交叉连线。"
+        "【视觉增强已启用】随附了论文关键图表/分类图图像，请结合图像中的分类层次、演进方向与对照结构，确保图谱主干清晰、无冗余交叉连线。"
         if has_vision_images
         else ""
     )
+
+    if is_survey_paper_type(resolved_paper_type):
+        return f"""{lang_hint}
+{vision_note}
+
+已知 Stage 1 综述论文元信息：
+- 标题：{stage1_meta.get('title', '')}
+- 学科：{profile.name_zh} ({profile.id})
+- 类型：review_survey（系统性综述 / 领域全景评述）
+- 一句话总结：{stage1_meta.get('one_line_summary', '')}
+- 综述范围与问题域：{stage1_meta.get('core_problem', '')}
+- 分类框架与组织脉络：{stage1_meta.get('core_method', '')}
+
+请输出如下综述专项 JSON Schema（严格保持字段名一致）：
+{{
+  "architecture_graph": {{
+    "diagram_title": "领域研究全景与方法分类图谱",
+    "diagram_mode": "survey_taxonomy",
+    "nodes": [
+      {{
+        "id": "n_scope",
+        "label": "简短节点名（<=10中文字）",
+        "diff_tag": "io | backbone | proposed | modified | loss",
+        "group": "所属宏观分类组（全图3-5组，如 问题域与背景 / 核心方法流派 / 混合改进分支 / 基准与挑战）",
+        "param_state": "none",
+        "in_shape": "N/A",
+        "out_shape": "N/A",
+        "formula_ref": "仅写短编号如 Sec. 3 / Table 2 / Fig. 1 或 null",
+        "summary": "一句话概述该分类分支或环节的核心特征",
+        "details": "详细梳理该流派的核心思路、代表工作及横向优缺点",
+        "anchor_ids": ["p1_b5"],
+        "quote": "原文关键短句"
+      }}
+    ],
+    "edges": [
+      {{
+        "id": "e1",
+        "source": "n_scope",
+        "target": "n_branch_1",
+        "kind": "flow | skip | cross | loss",
+        "label": "简短关系标签（<=8字）"
+      }}
+    ]
+  }},
+  "innovations": [
+    {{
+      "id": "inn_1",
+      "category": "taxonomy | comparison | benchmark | challenge | trend",
+      "title": "综述核心洞察 / 对比结论 / 开放挑战标题",
+      "claim": "该维度的核心综述结论或关键洞察",
+      "diff_from_baseline": "不同方法流派之间的横向差异，或与既有综述的视角对比",
+      "related_node_ids": ["n_branch_1"],
+      "ablation_evidence": "支撑该洞察的代表文献、综述对比表格（如 Table 2）或跨研究定量趋势",
+      "limitations_or_cost": "适用边界、现存瓶颈或局限",
+      "status": "verified | unverified",
+      "verification_reason": "明确说明是有多篇文献/对比表支撑（verified），还是开放性前沿展望/待探索问题（unverified）",
+      "claim_anchors": ["p1_b4"],
+      "ablation_anchors": ["p3_b2"],
+      "quote": "支撑该洞察的原文关键句"
+    }}
+  ],
+  "survey_overview": {{
+    "taxonomy_summary": "1-3 句概述本综述的总体分类体系与技术演进脉络",
+    "method_families": [
+      {{
+        "id": "fam_1",
+        "family_name": "方法流派名称",
+        "core_idea": "核心思想与技术机制",
+        "representative_works": ["代表工作1 (年份)", "代表工作2 (年份)"],
+        "pros": "核心优势",
+        "cons": "主要局限与代价",
+        "best_for": "最适用场景与条件",
+        "evidence_anchor": "p2_b6"
+      }}
+    ],
+    "open_challenges": [
+      "具体开放挑战或未来研究方向 1",
+      "具体开放挑战或未来研究方向 2",
+      "具体开放挑战或未来研究方向 3"
+    ]
+  }}
+}}
+
+以下是带区块编号的综述论文文本（顶部附完整章节大纲）：
+---
+{paper_context}
+---
+"""
+
     diagram_mode_choices = " | ".join(profile.preferred_diagram_modes)
     shape_hint = "(B, L, d) 或 N/A" if resolved_domain == "ai_cs" else "原文明确规模/参数 或 N/A"
 
@@ -199,7 +350,7 @@ def build_stage2_user_prompt(
 已知 Stage 1 论文元信息：
 - 标题：{stage1_meta.get('title', '')}
 - 学科：{profile.name_zh} ({profile.id})
-- 类型：{stage1_meta.get('paper_type', profile.default_paper_type)}
+- 类型：{resolved_paper_type}
 - 一句话总结：{stage1_meta.get('one_line_summary', '')}
 - 核心方法：{stage1_meta.get('core_method', '')}
 
@@ -259,8 +410,19 @@ def build_stage2_user_prompt(
 """
 
 
-def build_critic_graph_system_prompt(domain: str = "ai_cs") -> str:
+def build_critic_graph_system_prompt(domain: str = "ai_cs", paper_type: str | None = None) -> str:
     profile = get_domain_profile(domain)
+    if is_survey_paper_type(paper_type):
+        return f"""{profile.critic_role_zh}
+你会收到一份综述论文初版 `architecture_graph`（研究全景与分类图谱 `survey_taxonomy`）以及自动检测出的拓扑/美观度问题列表。
+请在**严格忠实于原文区块与综述分类语义**的前提下，做最小必要的拓扑修复并仅输出合法的 JSON 对象 `{{"architecture_graph": {{...}}}}`。
+
+【修复准则】
+1. 节点总数控制在 8–14 个宏观分类节点；保留平行的核心方法流派，合并过于琐碎的子项。
+2. 严禁存在孤立节点（无任何入边或出边），确保从核心主题/问题域到各方法流派、评测基准与开放挑战的连接清晰连贯。
+3. 保持 `diagram_mode = "survey_taxonomy"`，为每个节点补齐清晰的 `group`（全图 3–5 个宏观分类组）与 `param_state = "none"`。
+4. 保留真实存在的 `anchor_ids`，严禁编造新 ID；`formula_ref` 仅保留短编号（如 "Sec. 3" 或 "Table 2"）。
+"""
     return f"""{profile.critic_role_zh}
 你会收到一份初版 `architecture_graph` JSON 以及自动检测出的拓扑/美观度问题列表。
 请在**严格忠实于原文区块与初版节点语义**的前提下，做最小必要的拓扑修复并仅输出合法的 JSON 对象 `{{"architecture_graph": {{...}}}}`。
@@ -438,11 +600,25 @@ def build_paper_chat_user_prompt(
 """
 
 
-# ---- Targeted AI Revision Prompts (flow_graph / terms / innovations / summary / auto) ----
+# ---- Targeted AI Revision Prompts (flow_graph / terms / innovations / summary / survey_overview / auto) ----
 
 
-def build_revise_flow_graph_system_prompt(domain: str = "ai_cs") -> str:
+def build_revise_flow_graph_system_prompt(domain: str = "ai_cs", paper_type: str | None = None) -> str:
     profile = get_domain_profile(domain)
+    if is_survey_paper_type(paper_type):
+        return f"""{profile.editor_role_zh}
+当前论文是一篇**系统性综述论文**（`paper_type = "review_survey"`），用户指出当前 `architecture_graph`（研究全景与分类图谱 `survey_taxonomy`）存在遗漏流派、归类错误或连线问题，请你严格依据原文进行**局部纠错修正**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明本次具体修正了哪些分类节点、流派分支或连线",
+  "architecture_graph": {{ ...修订后的完整 architecture_graph 对象... }}
+}}
+2. **局部精准修正**：只修改用户反馈涉及的分类分支、节点或关系；未提及的正确节点务必保留原有 `id`、`group`、`anchor_ids` 与语义，保持 `diagram_mode = "survey_taxonomy"` 与 `param_state = "none"`。
+3. 节点简洁清晰（`label` ≤ 10 中文字、3–5 个宏观 `group`、`diff_tag` 沿用综述语义：`io`=研究范围、`backbone`=经典范式、`proposed`=主流/前沿路线、`modified`=改进/混合分支、`loss`=基准/挑战）。
+4. 所有 `anchor_ids` 必须是原文真实 `[pX_bY]` 区块 ID（无文本区块时保留原有或留空），所有边的 `source`/`target` 指向存在的节点 `id`。
+"""
     return f"""{profile.editor_role_zh}
 用户指出当前 `architecture_graph`（核心流程图/架构图）存在错误、遗漏或结构问题，请你严格依据论文原文进行**局部纠错修正**。
 
@@ -602,8 +778,37 @@ def build_revise_terms_user_prompt(
 """
 
 
-def build_revise_innovations_system_prompt(domain: str = "ai_cs") -> str:
+def build_revise_innovations_system_prompt(domain: str = "ai_cs", paper_type: str | None = None) -> str:
     profile = get_domain_profile(domain)
+    if is_survey_paper_type(paper_type):
+        return f"""{profile.reviewer_role_zh}
+当前论文是一篇**系统性综述论文**（`paper_type = "review_survey"`），用户指出当前 `innovations`（综述核心洞察、流派对比、基准全景与开放挑战列表）存在遗漏、归类偏差或事实错误，请你严格依据论文原文进行**局部纠错修正**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明修正或补充了哪些综述洞察/挑战",
+  "innovations": [
+    {{
+      "id": "inn_1",
+      "category": "taxonomy | comparison | benchmark | challenge | trend",
+      "title": "综述核心洞察 / 对比结论 / 开放挑战标题",
+      "claim": "该维度的核心综述结论或洞察",
+      "diff_from_baseline": "不同方法流派之间的横向差异或与早期综述对比",
+      "related_node_ids": ["n_branch_1"],
+      "ablation_evidence": "代表文献归纳、综述对比表格或跨研究定量趋势（切勿机械套用消融实验标准）",
+      "limitations_or_cost": "适用边界或现存局限（可选）",
+      "status": "verified | unverified",
+      "verification_reason": "明确说明是有多篇文献/对比表支撑（verified），还是开放性挑战/待探索方向（unverified）",
+      "claim_anchors": ["p1_b4"],
+      "ablation_anchors": ["p2_b7"],
+      "quote": "支撑原文关键句"
+    }}
+  ]
+}}
+2. **局部精准修正**：保留所有未被用户指出有误的已有条目（保持其原有 `id` 与内容），仅按用户反馈修正、增补或删除对应条目。
+3. 每条必须填写准确的 `category`；`related_node_ids` 只能引用下方图谱节点 ID；`claim_anchors` / `ablation_anchors` 必须为真实 `[pX_bY]` 区块 ID。
+"""
     return f"""{profile.reviewer_role_zh}
 用户指出当前 `innovations`（核心创新点与证据核验列表）存在判断偏差、遗漏或事实错误，请你严格依据论文原文进行**局部纠错修正**。
 
@@ -666,9 +871,14 @@ def build_revise_innovations_user_prompt(
 """
 
 
-def build_revise_summary_system_prompt(domain: str = "ai_cs") -> str:
+def build_revise_summary_system_prompt(domain: str = "ai_cs", paper_type: str | None = None) -> str:
     profile = get_domain_profile(domain)
     all_types = " | ".join(VALID_PAPER_TYPES)
+    survey_note = (
+        "\n4. 当前为综述论文（`review_survey`）：`core_problem` 应概括综述聚焦的核心问题域与研究边界，`core_method` 应概括本文提出的分类框架与综述组织脉络。"
+        if is_survey_paper_type(paper_type)
+        else ""
+    )
     return f"""{profile.reviewer_role_zh}
 用户指出当前论文速览元信息 `paper_meta`（标题、作者、学科/类型、一句话总结、核心问题、核心方法）或论文标签 `tags` 存在错误或不够准确，请你严格依据论文原文进行**局部纠错修正**。
 
@@ -688,7 +898,7 @@ def build_revise_summary_system_prompt(domain: str = "ai_cs") -> str:
   "tags": null
 }}
 2. **局部精准修正**：只修改用户反馈指出的字段，未提及的字段严格保留原值！
-3. `tags` 字段：仅当用户明确要求修改、新增或删除论文标签时，才返回更新后的完整字符串数组（如 `["LLM", "稀疏注意力"]`）；若用户未提及标签，请填 `null` 以保持原标签不变。
+3. `tags` 字段：仅当用户明确要求修改、新增或删除论文标签时，才返回更新后的完整字符串数组（如 `["LLM", "稀疏注意力"]`）；若用户未提及标签，请填 `null` 以保持原标签不变。{survey_note}
 """
 
 
@@ -724,10 +934,90 @@ def build_revise_summary_user_prompt(
 """
 
 
-def build_revise_auto_system_prompt(domain: str = "ai_cs") -> str:
+def build_revise_survey_overview_system_prompt(domain: str = "ai_cs") -> str:
     profile = get_domain_profile(domain)
     return f"""{profile.reviewer_role_zh}
-用户对已生成的论文结构化解析提出了纠错或补充意见，但未手动限定具体模块。请你先判断用户反馈涉及哪一个或多个模块（可多选，取值限定为 `"flow_graph"`、`"terms"`、`"innovations"`、`"summary"`），然后**仅修订受影响的模块**，未涉及的模块严禁输出或改动。
+用户请求修正、补充或生成当前综述论文的 `survey_overview`（主流方法族横向对比矩阵与开放挑战清单）。请你严格依据论文原文进行**精准修订**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明新增、修正或补充了哪些方法流派对比与开放挑战",
+  "survey_overview": {{
+    "taxonomy_summary": "1–3 句中文概述综述整体分类逻辑与技术演进脉络",
+    "method_families": [
+      {{
+        "id": "fam_1",
+        "family_name": "方法流派名称",
+        "core_idea": "核心思想与技术机制",
+        "representative_works": ["代表工作1 (年份)", "代表工作2 (年份)"],
+        "pros": "核心优势",
+        "cons": "主要局限与代价",
+        "best_for": "适用场景与条件",
+        "evidence_anchor": "p2_b6"
+      }}
+    ],
+    "open_challenges": [
+      "核心开放挑战与未来研究方向 1",
+      "核心开放挑战与未来研究方向 2"
+    ]
+  }}
+}}
+2. **局部精准修正**：若已有 `survey_overview`，保留未被用户指出的正确流派与条目，仅针对反馈进行补充、修改或重排；若此前为 `null`，则直接基于原文构建 3–6 个主流方法流派的横向对比表与 3–6 条开放挑战。
+3. `evidence_anchor` 必须是原文真实存在的 `[pX_bY]` 区块 ID 字符串（无可用文本区块时填 `null`），严禁编造不存在的 ID。
+"""
+
+
+def build_revise_survey_overview_user_prompt(
+    *,
+    current_survey_overview: dict[str, Any] | None,
+    instruction: str,
+    paper_context: str,
+    domain: str = "ai_cs",
+    language: str = "zh",
+) -> str:
+    profile = get_domain_profile(domain)
+    lang_hint = "请使用简洁专业的中文输出描述性字段与 change_summary（代表性工作/模型名保留英文）。" if language.lower().startswith("zh") else "Use concise academic English."
+    current_str = (
+        json.dumps(current_survey_overview, ensure_ascii=False)
+        if isinstance(current_survey_overview, dict)
+        else "null（此前尚未生成主流方法族对比表，请结合原文与用户指令全新生成）"
+    )
+    return f"""{lang_hint}
+【学科领域】{profile.name_zh} ({profile.id})
+
+【用户纠错/补充反馈】
+{instruction}
+
+【当前 survey_overview JSON】
+{current_str}
+
+【论文原文上下文】
+---
+{paper_context}
+---
+
+请仅输出合法 JSON：`{{"change_summary": "...", "survey_overview": {{...}}}}`。
+"""
+
+
+def build_revise_auto_system_prompt(domain: str = "ai_cs", paper_type: str | None = None) -> str:
+    profile = get_domain_profile(domain)
+    is_survey = is_survey_paper_type(paper_type)
+    target_choices = (
+        '`"flow_graph"`、`"terms"`、`"innovations"`、`"summary"`、`"survey_overview"`'
+        if is_survey
+        else '`"flow_graph"`、`"terms"`、`"innovations"`、`"summary"`（综述论文也可选 `"survey_overview"`）'
+    )
+    survey_field_line = '  "survey_overview": null,\n' if is_survey else '  "survey_overview": null,\n'
+    survey_rule = (
+        '   - 仅当 `"survey_overview"` 在 `revised_targets` 中时，返回完整的修订后 `survey_overview`（含 `taxonomy_summary`、`method_families`、`open_challenges`，`evidence_anchor` 填真实 `[pX_bY]` 区块 ID 字符串；否则填 `null`）；\n'
+        '   - 当前为综述论文，修订 `flow_graph` / `innovations` 时请严格保持综述分类图谱（`survey_taxonomy`）与综述洞察（带 `category`，文献对比支撑）语义。\n'
+        if is_survey
+        else '   - 仅当 `"survey_overview"` 在 `revised_targets` 中时，返回完整的修订后 `survey_overview`（否则填 `null`）。\n'
+    )
+    return f"""{profile.reviewer_role_zh}
+用户对已生成的论文结构化解析提出了纠错或补充意见，但未手动限定具体模块。请你先判断用户反馈涉及哪一个或多个模块（可多选，取值限定为 {target_choices}），然后**仅修订受影响的模块**，未涉及的模块严禁输出或改动。
 
 【严格规则】
 1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
@@ -738,14 +1028,14 @@ def build_revise_auto_system_prompt(domain: str = "ai_cs") -> str:
   "glossary_and_symbols": null,
   "innovations": null,
   "paper_meta": null,
-  "tags": null
+{survey_field_line}  "tags": null
 }}
 2. **最小必要修改原则**：
    - 仅当 `"flow_graph"` 在 `revised_targets` 中时，返回完整的修订后 `architecture_graph`（否则填 `null`）；
    - 仅当 `"terms"` 在 `revised_targets` 中时，返回完整的修订后 `glossary_and_symbols`（保留未提及的已有术语，否则填 `null`）；
-   - 仅当 `"innovations"` 在 `revised_targets` 中时，返回完整的修订后 `innovations`（保留未提及的已有创新点，否则填 `null`）；
-   - 仅当 `"summary"` 在 `revised_targets` 中时，返回完整的修订后 `paper_meta`（若涉及标签则同时返回 `tags` 数组，否则填 `null`）。
-3. 严格保持各模块字段 Schema 与原有解析一致，所有 `anchor_ids` / `first_anchor` / `claim_anchors` / `ablation_anchors` 必须来自原文真实 `[pX_bY]` 区块 ID。
+   - 仅当 `"innovations"` 在 `revised_targets` 中时，返回完整的修订后 `innovations`（保留未提及的已有条目，否则填 `null`）；
+   - 仅当 `"summary"` 在 `revised_targets` 中时，返回完整的修订后 `paper_meta`（若涉及标签则同时返回 `tags` 数组，否则填 `null`）；
+{survey_rule}3. 严格保持各模块字段 Schema 与原有解析一致，所有 `anchor_ids` / `first_anchor` / `claim_anchors` / `ablation_anchors` / `evidence_anchor` 必须来自原文真实 `[pX_bY]` 区块 ID。
 """
 
 
@@ -762,12 +1052,14 @@ def build_revise_auto_user_prompt(
 ) -> str:
     profile = get_domain_profile(domain)
     lang_hint = "请使用简洁专业的中文输出描述性字段与 change_summary。" if language.lower().startswith("zh") else "Use concise academic English."
-    compact_analysis = {
+    compact_analysis: dict[str, Any] = {
         "paper_meta": current_analysis.get("paper_meta"),
         "architecture_graph": current_analysis.get("architecture_graph"),
         "innovations": current_analysis.get("innovations"),
         "glossary_and_symbols": current_analysis.get("glossary_and_symbols"),
     }
+    if current_analysis.get("survey_overview") is not None:
+        compact_analysis["survey_overview"] = current_analysis.get("survey_overview")
     terms_req = f"\n【用户点名补充的术语】{', '.join(terms_to_add)}\n" if terms_to_add else ""
     hint_block = f"\n【全文候选术语参考】{candidate_terms_hint}\n" if candidate_terms_hint.strip() else ""
     return f"""{lang_hint}
@@ -821,6 +1113,8 @@ __all__ = [
     "build_revise_innovations_user_prompt",
     "build_revise_summary_system_prompt",
     "build_revise_summary_user_prompt",
+    "build_revise_survey_overview_system_prompt",
+    "build_revise_survey_overview_user_prompt",
     "build_revise_terms_system_prompt",
     "build_revise_terms_user_prompt",
     "build_stage1_system_prompt",

@@ -19,6 +19,7 @@ from backend.pipeline.domain_profiles import (
     default_diagram_mode_for_paper_type,
     get_domain_profile,
     infer_domain_from_paper_type,
+    is_survey_paper_type,
     normalize_concrete_domain,
     normalize_domain_preset,
 )
@@ -39,6 +40,8 @@ from backend.pipeline.prompts import (
     build_revise_innovations_user_prompt,
     build_revise_summary_system_prompt,
     build_revise_summary_user_prompt,
+    build_revise_survey_overview_system_prompt,
+    build_revise_survey_overview_user_prompt,
     build_revise_terms_system_prompt,
     build_revise_terms_user_prompt,
     build_stage1_system_prompt,
@@ -58,6 +61,8 @@ from backend.schemas import (
     PaperAnalysisResult,
     PaperEstimateResponse,
     PaperMeta,
+    SurveyMethodFamily,
+    SurveyOverview,
     UsageStats,
     normalize_diagram_mode_value,
     normalize_paper_type_value,
@@ -108,6 +113,7 @@ _VALID_DIFF_TAGS = {"backbone", "proposed", "modified", "loss", "io"}
 _VALID_PARAM_STATES = {"trainable", "frozen", "none"}
 _VALID_EDGE_KINDS = {"flow", "skip", "cross", "loss"}
 _VALID_INNOVATION_STATUS = {"verified", "unverified"}
+_VALID_INNOVATION_CATEGORIES = {"innovation", "taxonomy", "comparison", "benchmark", "challenge", "trend"}
 _VALID_GLOSSARY_KINDS = {"paper_term", "symbol"}
 
 _HEADING_PREFIX_RE = (
@@ -500,6 +506,158 @@ def build_stage2_context(blocks: dict[str, dict[str, Any]], max_chars: int = 440
     )
 
 
+_TOP_LEVEL_HEADING_RE = re.compile(
+    r"^(?:"
+    r"(?:\d+|[IVX]+)\.?\s+[A-Za-z\u4e00-\u9fff]"
+    r"|[一二三四五六七八九十]+[、.．]\s*"
+    r"|第[一二三四五六七八九十\d]+[章节部分]\s*"
+    r"|(?:abstract|introduction|background|literature\s+review|related\s+work|taxonomy|overview|"
+    r"benchmarks?|datasets?|evaluation|discussion|open\s+(?:challenges?|problems?)|challenges?|"
+    r"future\s+(?:work|directions?)|conclusions?|appendix|supplementary)\b"
+    r"|摘\s*要|引\s*言|绪\s*论|文献综述|相关研究|分类体系|评测基准|讨论|挑战|展望|结\s*论|附\s*录"
+    r")",
+    re.IGNORECASE,
+)
+_SUBSECTION_HEADING_RE = re.compile(r"^\d+\.\d+")
+
+
+def build_survey_context(blocks: dict[str, dict[str, Any]], max_chars: int = 48000) -> str:
+    """Survey-aware stratified context: never folds Literature Review, prepends full outline, budgets evenly across chapters."""
+    if not blocks:
+        return ""
+
+    ordered = sorted(blocks.values(), key=_block_sort_key)
+
+    # Filter out References/Bibliography section only (keep Literature Review, Related Work, Background, Appendix)
+    non_ref: list[dict[str, Any]] = []
+    in_references = False
+    for b in ordered:
+        text = str(b.get("text", "")).strip()
+        if not text:
+            continue
+        btype = str(b.get("type", "text"))
+        if btype == "heading":
+            role = _classify_heading_role(text)
+            if role == "references":
+                in_references = True
+                continue
+            elif in_references and role == "appendix":
+                in_references = False
+        if not in_references:
+            non_ref.append(b)
+
+    if not non_ref:
+        non_ref = ordered
+
+    # Build compact Full Section Outline from all non-reference headings
+    heading_blocks = [b for b in non_ref if str(b.get("type", "")) == "heading"]
+    outline_lines: list[str] = []
+    outline_used = 0
+    outline_budget = min(2400, max_chars // 10)
+    for hb in heading_blocks:
+        line = f"- [{hb['block_id']}] {str(hb.get('text', '')).strip()[:120]}"
+        if outline_used + len(line) + 1 > outline_budget:
+            break
+        outline_lines.append(line)
+        outline_used += len(line) + 1
+    outline_str = (
+        "=== 综述完整章节大纲 ===\n" + "\n".join(outline_lines) + "\n"
+        if outline_lines
+        else ""
+    )
+
+    body_budget = max(4000, max_chars - len(outline_str) - 64)
+
+    # Fast path: entire survey fits inside budget
+    full_lines = [_format_block_line(b) for b in non_ref]
+    if sum(len(x) + 1 for x in full_lines) <= body_budget:
+        return f"{outline_str}=== 综述全文区块 ===\n" + "\n".join(full_lines)
+
+    # Segment into top-level chapters so every taxonomy branch, benchmark table, and open challenge gets fair quota
+    use_all_headings = len(heading_blocks) <= 14
+    chapters: list[tuple[str, list[dict[str, Any]]]] = []
+    cur_title = "Front Matter & Abstract"
+    cur_blocks: list[dict[str, Any]] = []
+
+    for b in non_ref:
+        text = str(b.get("text", "")).strip()
+        btype = str(b.get("type", "text"))
+        is_top_heading = False
+        if btype == "heading":
+            if use_all_headings:
+                is_top_heading = True
+            elif not _SUBSECTION_HEADING_RE.match(text) and _TOP_LEVEL_HEADING_RE.match(text):
+                is_top_heading = True
+        if is_top_heading and cur_blocks:
+            chapters.append((cur_title, cur_blocks))
+            cur_title = text[:90]
+            cur_blocks = [b]
+        else:
+            if is_top_heading and not cur_blocks:
+                cur_title = text[:90]
+            cur_blocks.append(b)
+    if cur_blocks:
+        chapters.append((cur_title, cur_blocks))
+
+    # Equal base share per chapter + surplus reallocation from short chapters
+    n_chap = max(len(chapters), 1)
+    raw_lens = [sum(len(_format_block_line(b)) + 1 for b in blks) for _, blks in chapters]
+    base_share = body_budget // n_chap
+    allocated = [base_share] * n_chap
+    surplus = 0
+    needs_more: list[int] = []
+    for i, rlen in enumerate(raw_lens):
+        if rlen < allocated[i]:
+            surplus += allocated[i] - rlen
+            allocated[i] = rlen
+        elif rlen > allocated[i]:
+            needs_more.append(i)
+    if surplus > 0 and needs_more:
+        extra_each = surplus // len(needs_more)
+        for i in needs_more:
+            allocated[i] += extra_each
+
+    sections_out: list[str] = []
+    if outline_str:
+        sections_out.append(outline_str.rstrip())
+
+    for (chap_title, blks), budget in zip(chapters, allocated):
+        if not blks or budget <= 0:
+            continue
+        # Within each chapter, prioritize headings + comparison tables/captions, then body paragraphs in reading order
+        priority_ids: set[str] = set()
+        used = 0
+        # Pass 1: headings & tables/captions (critical for survey taxonomy & comparison tables)
+        for b in blks:
+            if b.get("type") in ("heading", "table", "caption"):
+                line = _format_block_line(b)
+                cost = len(line) + 1
+                if used + cost <= budget or not priority_ids:
+                    priority_ids.add(str(b.get("block_id") or ""))
+                    used += cost
+        # Pass 2: fill remaining chapter budget with body/equation blocks in natural order
+        selected_ids = set(priority_ids)
+        for b in blks:
+            bid = str(b.get("block_id") or "")
+            if bid in selected_ids:
+                continue
+            line = _format_block_line(b)
+            cost = len(line) + 1
+            if used + cost > budget:
+                continue
+            selected_ids.add(bid)
+            used += cost
+
+        chosen_lines = [_format_block_line(b) for b in blks if str(b.get("block_id") or "") in selected_ids]
+        if chosen_lines:
+            sections_out.append(f"=== {chap_title} ===")
+            sections_out.extend(chosen_lines)
+            if len(chosen_lines) < len(blks):
+                sections_out.append(f"...[{chap_title} 已按综述分层配额保留 {len(chosen_lines)}/{len(blks)} 个核心区块（优先保留小节标题与对比表格）]...")
+
+    return "\n".join(sections_out)
+
+
 def build_paper_context(blocks: dict[str, dict[str, Any]], max_chars: int = 44000) -> str:
     """Backward-compatible alias for Stage 2 section-budgeted paper context."""
     return build_stage2_context(blocks, max_chars=max_chars)
@@ -796,8 +954,9 @@ def sanitize_graph_only(
     raw_nodes = raw_graph.get("nodes") if isinstance(raw_graph.get("nodes"), list) else []
     nodes: list[ArchNode] = []
     seen_node_ids: set[str] = set()
+    max_nodes_slice = 18 if diagram_mode == "survey_taxonomy" else 15
 
-    for idx, n in enumerate(raw_nodes[:15]):
+    for idx, n in enumerate(raw_nodes[:max_nodes_slice]):
         if not isinstance(n, dict):
             continue
         nid = str(n.get("id") or f"node_{idx + 1}").strip()
@@ -875,18 +1034,144 @@ def sanitize_graph_only(
     )
 
 
+def _resolve_block_anchor(
+    raw_anchor: Any,
+    *,
+    blocks: dict[str, dict[str, Any]],
+    fallback_queries: list[str],
+) -> Anchor | None:
+    """Resolve a block_id string or Anchor-shaped dict into a validated Anchor against real PDF blocks."""
+    if not blocks:
+        if isinstance(raw_anchor, dict) and raw_anchor.get("block_id") and isinstance(raw_anchor.get("bbox"), list) and len(raw_anchor["bbox"]) == 4:
+            try:
+                return Anchor(
+                    block_id=str(raw_anchor["block_id"]).strip(),
+                    page=max(1, int(raw_anchor.get("page") or 1)),
+                    bbox=[float(v) for v in raw_anchor["bbox"]],
+                    quote=str(raw_anchor.get("quote") or "").strip()[:180],
+                )
+            except Exception:
+                return None
+        return None
+
+    bid = ""
+    if isinstance(raw_anchor, dict):
+        bid = str(raw_anchor.get("block_id") or "").strip("[]() ")
+    elif isinstance(raw_anchor, str):
+        bid = raw_anchor.strip("[]() ")
+        if "|" in bid:
+            bid = bid.split("|", 1)[0].strip()
+
+    if bid not in blocks:
+        default_anchor = next(iter(blocks.keys()), "")
+        bid = _find_fallback_anchor(fallback_queries, blocks, default_anchor)
+
+    blk = blocks.get(bid)
+    if not isinstance(blk, dict):
+        return None
+    bbox = blk.get("bbox")
+    if not isinstance(bbox, list) or len(bbox) != 4:
+        return None
+    return Anchor(
+        block_id=bid,
+        page=max(1, int(blk.get("page") or 1)),
+        bbox=[float(v) for v in bbox],
+        quote=str(blk.get("text") or "").strip()[:180],
+    )
+
+
+def _sanitize_survey_overview(
+    raw_container: Any,
+    *,
+    blocks: dict[str, dict[str, Any]],
+) -> SurveyOverview | None:
+    if not isinstance(raw_container, dict):
+        return None
+    raw_ov = (
+        raw_container.get("survey_overview")
+        if isinstance(raw_container.get("survey_overview"), dict)
+        else raw_container
+    )
+    if not isinstance(raw_ov, dict):
+        return None
+
+    raw_families = raw_ov.get("method_families") if isinstance(raw_ov.get("method_families"), list) else []
+    families: list[SurveyMethodFamily] = []
+    seen_ids: set[str] = set()
+
+    for idx, fam in enumerate(raw_families[:10]):
+        if not isinstance(fam, dict):
+            continue
+        name = str(fam.get("family_name") or fam.get("name") or "").strip()
+        if not name:
+            continue
+        fid = str(fam.get("id") or f"fam_{idx + 1}").strip()
+        if not fid or fid in seen_ids:
+            fid = f"fam_{idx + 1}"
+        seen_ids.add(fid)
+
+        raw_works = fam.get("representative_works")
+        if isinstance(raw_works, list):
+            works = [str(w).strip() for w in raw_works if str(w).strip()][:8]
+        elif isinstance(raw_works, str) and raw_works.strip():
+            works = [w.strip() for w in re.split(r"[,，;；]+", raw_works) if w.strip()][:8]
+        else:
+            works = []
+
+        anchor = _resolve_block_anchor(
+            fam.get("evidence_anchor"),
+            blocks=blocks,
+            fallback_queries=[name, *works[:2]],
+        )
+
+        families.append(
+            SurveyMethodFamily(
+                id=fid,
+                family_name=name,
+                core_idea=str(fam.get("core_idea") or name).strip(),
+                representative_works=works,
+                pros=str(fam.get("pros") or "见原文详述").strip(),
+                cons=str(fam.get("cons") or "见原文详述").strip(),
+                best_for=str(fam.get("best_for") or "通用场景").strip(),
+                evidence_anchor=anchor,
+            )
+        )
+
+    raw_challenges = raw_ov.get("open_challenges") if isinstance(raw_ov.get("open_challenges"), list) else []
+    open_challenges: list[str] = []
+    for ch in raw_challenges[:10]:
+        s = str(ch or "").strip()
+        if s and s not in open_challenges:
+            open_challenges.append(s)
+
+    taxonomy_summary = str(raw_ov.get("taxonomy_summary") or "").strip()
+    if not taxonomy_summary and families:
+        taxonomy_summary = "本综述系统梳理了 " + "、".join(f.family_name for f in families[:5]) + " 等主要技术路线。"
+
+    if not taxonomy_summary and not families and not open_challenges:
+        return None
+
+    return SurveyOverview(
+        taxonomy_summary=taxonomy_summary,
+        method_families=families,
+        open_challenges=open_challenges,
+    )
+
+
 def _sanitize_innovations(
     raw_innovs: Any,
     *,
     valid_node_ids: set[str],
     blocks: dict[str, dict[str, Any]],
     domain: str = "ai_cs",
+    paper_type: str | None = None,
 ) -> list[InnovationItem]:
     if not isinstance(raw_innovs, list):
         return []
     valid_ids = set(blocks.keys())
     default_anchor = next(iter(blocks.keys()), "")
     profile = get_domain_profile(domain)
+    is_survey = is_survey_paper_type(paper_type)
 
     innovations: list[InnovationItem] = []
     seen_inn_ids: set[str] = set()
@@ -903,7 +1188,12 @@ def _sanitize_innovations(
         if status not in _VALID_INNOVATION_STATUS:
             status = "unverified"
 
-        title = str(item.get("title") or f"核心发现 {idx + 1}").strip()
+        raw_cat = str(item.get("category") or "").strip().lower()
+        category: str | None = raw_cat if raw_cat in _VALID_INNOVATION_CATEGORIES else None
+        if is_survey and category is None:
+            category = "challenge" if status == "unverified" else "comparison"
+
+        title = str(item.get("title") or (f"综述核心洞察 {idx + 1}" if is_survey else f"核心发现 {idx + 1}")).strip()
         claim_anchors = _filter_anchors(item.get("claim_anchors"), valid_ids)
         if not claim_anchors and valid_ids:
             claim_anchors = [_find_fallback_anchor([title, str(item.get("quote") or "")], blocks, default_anchor)]
@@ -915,24 +1205,42 @@ def _sanitize_innovations(
         else:
             rel_nodes = []
 
-        ablation_evidence = str(item.get("ablation_evidence") or profile.unverified_evidence_fallback).strip()
+        evidence_fallback = (
+            "综述基于多篇代表文献归纳或开放性趋势讨论得出，详见原文对应章节。"
+            if is_survey
+            else profile.unverified_evidence_fallback
+        )
+        ablation_evidence = str(item.get("ablation_evidence") or evidence_fallback).strip()
         verification_reason = str(item.get("verification_reason") or "").strip()
         if not verification_reason:
-            if status == "verified":
+            if is_survey:
+                verification_reason = (
+                    "原文通过多篇代表文献归纳或汇总对比表支撑该洞察。"
+                    if status == "verified"
+                    else "属于综述提出的开放性挑战或前沿探索方向，尚待后续工作进一步实证。"
+                )
+            elif status == "verified":
                 verification_reason = profile.verified_reason_fallback
             else:
                 verification_reason = profile.unverified_reason_fallback
+
+        diff_fallback = (
+            "体现了不同方法流派或既有综述之间的关键横向差异。"
+            if is_survey
+            else profile.diff_from_baseline_fallback
+        )
 
         innovations.append(
             InnovationItem(
                 id=iid,
                 title=title,
                 claim=str(item.get("claim") or title).strip(),
-                diff_from_baseline=str(item.get("diff_from_baseline") or profile.diff_from_baseline_fallback).strip(),
+                diff_from_baseline=str(item.get("diff_from_baseline") or diff_fallback).strip(),
                 related_node_ids=rel_nodes,
                 ablation_evidence=ablation_evidence,
                 limitations_or_cost=(str(item["limitations_or_cost"]).strip() if item.get("limitations_or_cost") else None),
                 status=status,  # type: ignore[arg-type]
+                category=category,  # type: ignore[arg-type]
                 verification_reason=verification_reason,
                 claim_anchors=claim_anchors,
                 ablation_anchors=ablation_anchors,
@@ -958,6 +1266,7 @@ def sanitize_stage2(
         valid_node_ids=valid_node_ids,
         blocks=blocks,
         domain=profile.id,
+        paper_type=paper_type,
     )
     return graph, innovations
 
@@ -969,8 +1278,10 @@ def inspect_graph_topology_issues(graph: ArchitectureGraph, dropped_edge_count: 
     if node_count == 0:
         return ["架构图缺少任何节点"]
 
-    if node_count > 12:
-        issues.append(f"节点过多（{node_count} 个，超过 12 个上限），请合并碎微层到 6-10 个宏观模块。")
+    max_node_limit = 15 if graph.diagram_mode == "survey_taxonomy" else 12
+    if node_count > max_node_limit:
+        target_range = "8-14" if graph.diagram_mode == "survey_taxonomy" else "6-10"
+        issues.append(f"节点过多（{node_count} 个，超过 {max_node_limit} 个上限），请合并碎微节点到 {target_range} 个宏观节点。")
 
     connected_ids: set[str] = set()
     for e in graph.edges:
@@ -1219,14 +1530,14 @@ async def analyze_paper_stream(
             )
 
         stage1_context = build_stage1_context(blocks)
-        stage2_context = build_stage2_context(blocks)
-        if is_scanned_doc and scanned_images_b64:
-            scan_hint = (
-                f"[扫描版 PDF 视觉直读模式] 本 PDF 共 {page_count} 页，文本层极少，已附带 {len(scanned_images_b64)} 张清晰扫描页图像。"
-                "请直接阅读全部随附扫描页图像完成结构化提取与核验；若下方无对应文本区块 ID，相关 anchor_ids 可留空。"
-            )
+        scan_hint = (
+            f"[扫描版 PDF 视觉直读模式] 本 PDF 共 {page_count} 页，文本层极少，已附带 {len(scanned_images_b64)} 张清晰扫描页图像。"
+            "请直接阅读全部随附扫描页图像完成结构化提取与核验；若下方无对应文本区块 ID，相关 anchor_ids 可留空。"
+            if (is_scanned_doc and scanned_images_b64)
+            else ""
+        )
+        if scan_hint:
             stage1_context = f"{scan_hint}\n\n{stage1_context}".strip() if stage1_context.strip() else scan_hint
-            stage2_context = f"{scan_hint}\n\n{stage2_context}".strip() if stage2_context.strip() else scan_hint
 
         # --- Stage 1: Paper Meta + Domain + Glossary & Symbols + Key Visual Refs (or Resume from Checkpoint) ---
         if can_resume_stage1:
@@ -1363,7 +1674,12 @@ async def analyze_paper_stream(
         if await _check_disconnected(cancel_check):
             raise AnalysisCancelledError("用户已手动停止解析")
 
-        # --- Stage 2: Domain-routed Graph + Innovations (with targeted Vision images via to_thread) ---
+        # --- Stage 2: Domain-routed & PaperType-routed Graph + Innovations (+ Survey Overview) ---
+        is_survey = is_survey_paper_type(paper_meta.paper_type)
+        stage2_context = build_survey_context(blocks) if is_survey else build_stage2_context(blocks)
+        if scan_hint:
+            stage2_context = f"{scan_hint}\n\n{stage2_context}".strip() if stage2_context.strip() else scan_hint
+
         images_b64: list[tuple[str, str]] = []
         if is_scanned_doc and scanned_images_b64:
             images_b64 = list(scanned_images_b64)
@@ -1387,11 +1703,16 @@ async def analyze_paper_stream(
             vision_msg = f"（扫描版视觉直读模式：已附加 {len(images_b64)} 页扫描图像）"
         else:
             vision_msg = f"（已附加 {len(images_b64)} 张高清视觉图像）" if images_b64 else "（纯文本精解析模式）"
+        stage2_prefix = (
+            "Stage 2/2：正在构建综述研究全景图谱、主流方法族横向对比与开放挑战"
+            if is_survey
+            else domain_profile.sse_stage2_msg
+        )
         yield format_sse(
             "stage",
             {
                 "stage": "stage2",
-                "message": f"{domain_profile.sse_stage2_msg}（{domain_profile.name_zh}）{vision_msg}...",
+                "message": f"{stage2_prefix}（{domain_profile.name_zh}）{vision_msg}...",
                 "progress": 60,
             },
         )
@@ -1401,13 +1722,14 @@ async def analyze_paper_stream(
         async for kind, payload in _run_stage_streaming(
             client,
             config=llm_config,
-            system_prompt=build_stage2_system_prompt(resolved_domain),
+            system_prompt=build_stage2_system_prompt(resolved_domain, paper_type=paper_meta.paper_type),
             user_prompt=build_stage2_user_prompt(
                 stage2_context,
                 stage1_meta=paper_meta.model_dump(),
                 language=language,
                 has_vision_images=bool(images_b64),
                 domain=resolved_domain,
+                paper_type=paper_meta.paper_type,
             ),
             images_b64=images_b64 if images_b64 else None,
             stage_name="stage2",
@@ -1447,6 +1769,11 @@ async def analyze_paper_stream(
             blocks=blocks,
             domain=resolved_domain,
         )
+        survey_overview = (
+            _sanitize_survey_overview(stage2_raw, blocks=blocks)
+            if (is_survey or isinstance(stage2_raw.get("survey_overview"), dict))
+            else None
+        )
         dropped_edges = max(0, raw_edges_count - len(arch_graph.edges))
 
         # --- Optional 1-round lightweight Critic self-check with safe rollback ---
@@ -1468,7 +1795,7 @@ async def analyze_paper_stream(
                 async for kind, payload in _run_stage_streaming(
                     client,
                     config=llm_config,
-                    system_prompt=build_critic_graph_system_prompt(resolved_domain),
+                    system_prompt=build_critic_graph_system_prompt(resolved_domain, paper_type=paper_meta.paper_type),
                     user_prompt=build_critic_graph_user_prompt(
                         arch_graph.model_dump(),
                         issues=issues,
@@ -1513,6 +1840,7 @@ async def analyze_paper_stream(
                 "stage": "stage2",
                 "architecture_graph": arch_graph.model_dump(),
                 "innovations": [inn.model_dump() for inn in innovations],
+                "survey_overview": survey_overview.model_dump() if survey_overview else None,
             },
         )
 
@@ -1530,6 +1858,7 @@ async def analyze_paper_stream(
             architecture_graph=arch_graph,
             innovations=innovations,
             glossary_and_symbols=glossary,
+            survey_overview=survey_overview,
             usage_stats=usage_stats,
         )
 
@@ -1632,10 +1961,10 @@ async def edit_architecture_graph(
     return revised_graph, usage_stats
 
 
-# ---- Targeted AI Revision (flow_graph / terms / innovations / summary / auto) ----
+# ---- Targeted AI Revision (flow_graph / terms / innovations / summary / survey_overview / auto) ----
 
-_VALID_REVISION_TARGETS = {"flow_graph", "terms", "innovations", "summary", "auto"}
-_CONCRETE_REVISION_TARGETS = ("flow_graph", "terms", "innovations", "summary")
+_VALID_REVISION_TARGETS = {"flow_graph", "terms", "innovations", "summary", "survey_overview", "auto"}
+_CONCRETE_REVISION_TARGETS = ("flow_graph", "terms", "innovations", "summary", "survey_overview")
 
 
 def _clean_terms_to_add(raw_terms: list[str] | None) -> list[str]:
@@ -1663,6 +1992,7 @@ def _build_revision_context(
     *,
     query_hint: str = "",
     prefer_stage1: bool = False,
+    is_survey: bool = False,
     max_chars: int = 30000,
 ) -> str:
     """Build targeted paper text context for revisions; degrades gracefully when PDF blocks are absent."""
@@ -1679,11 +2009,12 @@ def _build_revision_context(
                 parts.extend(rel_lines)
                 remaining_budget = max(8000, max_chars - used - 100)
 
-        base_ctx = (
-            build_stage1_context(blocks, max_chars=remaining_budget)
-            if prefer_stage1
-            else build_stage2_context(blocks, max_chars=remaining_budget)
-        )
+        if is_survey:
+            base_ctx = build_survey_context(blocks, max_chars=remaining_budget)
+        elif prefer_stage1:
+            base_ctx = build_stage1_context(blocks, max_chars=remaining_budget)
+        else:
+            base_ctx = build_stage2_context(blocks, max_chars=remaining_budget)
         if base_ctx:
             parts.append(base_ctx)
         return "\n".join(parts)
@@ -1813,7 +2144,13 @@ async def revise_paper_analysis(
 
     domain = normalize_concrete_domain(current_meta.get("domain") or paper_record.get("domain"), fallback="ai_cs")
     paper_type = str(current_meta.get("paper_type") or get_domain_profile(domain).default_paper_type)
+    is_survey = is_survey_paper_type(paper_type)
     profile = get_domain_profile(domain)
+    current_survey_overview = (
+        analysis.get("survey_overview")
+        if isinstance(analysis.get("survey_overview"), dict)
+        else None
+    )
 
     existing_term_strings = [str(g.get("term") or "") for g in current_glossary if isinstance(g, dict) and g.get("term")]
     existing_term_keys: set[str] = set()
@@ -1826,7 +2163,8 @@ async def revise_paper_analysis(
         paper_record,
         query_hint=query_hint,
         prefer_stage1=(resolved_target in ("terms", "summary")),
-        max_chars=30000,
+        is_survey=(is_survey or resolved_target == "survey_overview"),
+        max_chars=34000 if (is_survey or resolved_target == "survey_overview") else 30000,
     )
 
     candidate_terms_hint = ""
@@ -1842,7 +2180,7 @@ async def revise_paper_analysis(
     start_ts = time.perf_counter()
 
     if resolved_target == "flow_graph":
-        sys_prompt = build_revise_flow_graph_system_prompt(domain)
+        sys_prompt = build_revise_flow_graph_system_prompt(domain, paper_type=paper_type)
         usr_prompt = build_revise_flow_graph_user_prompt(
             current_graph=current_graph,
             instruction=cleaned_instruction,
@@ -1868,7 +2206,7 @@ async def revise_paper_analysis(
             for n in (current_graph.get("nodes") or [])
             if isinstance(n, dict) and n.get("id")
         ]
-        sys_prompt = build_revise_innovations_system_prompt(domain)
+        sys_prompt = build_revise_innovations_system_prompt(domain, paper_type=paper_type)
         usr_prompt = build_revise_innovations_user_prompt(
             current_innovations=current_innovs,
             graph_nodes_summary=graph_nodes_summary,
@@ -1878,7 +2216,7 @@ async def revise_paper_analysis(
             language=language,
         )
     elif resolved_target == "summary":
-        sys_prompt = build_revise_summary_system_prompt(domain)
+        sys_prompt = build_revise_summary_system_prompt(domain, paper_type=paper_type)
         usr_prompt = build_revise_summary_user_prompt(
             current_meta=current_meta,
             current_tags=current_tags,
@@ -1887,8 +2225,17 @@ async def revise_paper_analysis(
             domain=domain,
             language=language,
         )
+    elif resolved_target == "survey_overview":
+        sys_prompt = build_revise_survey_overview_system_prompt(domain)
+        usr_prompt = build_revise_survey_overview_user_prompt(
+            current_survey_overview=current_survey_overview,
+            instruction=cleaned_instruction,
+            paper_context=paper_context,
+            domain=domain,
+            language=language,
+        )
     else:  # auto
-        sys_prompt = build_revise_auto_system_prompt(domain)
+        sys_prompt = build_revise_auto_system_prompt(domain, paper_type=paper_type)
         usr_prompt = build_revise_auto_user_prompt(
             current_analysis=analysis,
             current_tags=current_tags,
@@ -2000,13 +2347,18 @@ async def revise_paper_analysis(
             valid_node_ids=valid_node_ids,
             blocks=blocks,
             domain=domain,
+            paper_type=paper_type,
         )
         if not revised_innovs and current_innovs:
             raise ValueError("模型返回的创新点列表为空，已保留原创新点以防误删。")
         updated_analysis["innovations"] = [inn.model_dump() for inn in revised_innovs]
         revised_targets.append("innovations")
         if not change_summary:
-            change_summary = f"已根据反馈修正核心创新点与证据核验（共 {len(revised_innovs)} 条）。"
+            change_summary = (
+                f"已根据反馈修正综述核心洞察与开放挑战（共 {len(revised_innovs)} 条）。"
+                if is_survey
+                else f"已根据反馈修正核心创新点与证据核验（共 {len(revised_innovs)} 条）。"
+            )
 
     def _apply_summary(raw_payload: dict[str, Any]) -> None:
         nonlocal updated_analysis, updated_tags, change_summary
@@ -2026,10 +2378,23 @@ async def revise_paper_analysis(
         if not change_summary:
             change_summary = "已根据反馈修正论文速览信息。"
 
+    def _apply_survey_overview(raw_payload: dict[str, Any]) -> None:
+        nonlocal updated_analysis, change_summary
+        revised_overview = _sanitize_survey_overview(raw_payload, blocks=blocks)
+        if revised_overview is None or (not revised_overview.method_families and not revised_overview.open_challenges):
+            raise ValueError("模型未返回有效的主流方法族对比表或开放挑战内容，请重试。")
+        updated_analysis["survey_overview"] = revised_overview.model_dump()
+        revised_targets.append("survey_overview")
+        if not change_summary:
+            change_summary = (
+                f"已更新综述主流方法族横向对比表（共 {len(revised_overview.method_families)} 个流派、"
+                f"{len(revised_overview.open_challenges)} 项开放挑战）。"
+            )
+
     if resolved_target == "flow_graph":
         _apply_graph(raw_resp)
         if not change_summary:
-            change_summary = "已根据反馈修正架构/流程图。"
+            change_summary = "已根据反馈修正综述研究全景图谱。" if is_survey else "已根据反馈修正架构/流程图。"
     elif resolved_target == "terms":
         if resolved_mode == "supplement":
             _apply_terms_supplement(raw_resp)
@@ -2039,6 +2404,8 @@ async def revise_paper_analysis(
         _apply_innovations(raw_resp)
     elif resolved_target == "summary":
         _apply_summary(raw_resp)
+    elif resolved_target == "survey_overview":
+        _apply_survey_overview(raw_resp)
     else:  # auto
         raw_targets = raw_resp.get("revised_targets")
         declared: set[str] = set()
@@ -2056,6 +2423,8 @@ async def revise_paper_analysis(
             declared.add("innovations")
         if isinstance(raw_resp.get("paper_meta"), dict) or isinstance(raw_resp.get("tags"), list):
             declared.add("summary")
+        if isinstance(raw_resp.get("survey_overview"), dict):
+            declared.add("survey_overview")
 
         if not declared:
             raise ValueError("模型未能识别需要修改的模块，请补充更明确的纠错说明或手动指定模块。")
@@ -2072,6 +2441,8 @@ async def revise_paper_analysis(
             _apply_innovations(raw_resp)
         if "summary" in declared and (isinstance(raw_resp.get("paper_meta"), dict) or isinstance(raw_resp.get("tags"), list)):
             _apply_summary(raw_resp)
+        if "survey_overview" in declared and isinstance(raw_resp.get("survey_overview"), dict):
+            _apply_survey_overview(raw_resp)
 
         if not revised_targets:
             raise ValueError("模型未返回任何有效的模块修订内容，已保留原解析结果。")
@@ -2415,6 +2786,8 @@ async def chat_with_paper(
     )
     paper_title = str(meta.get("title") or paper_record.get("title") or paper_record.get("filename") or "Untitled Paper")
     domain = normalize_concrete_domain(meta.get("domain") or paper_record.get("domain"), fallback="general")
+    paper_type = str(meta.get("paper_type") or paper_record.get("paper_type") or "")
+    is_survey = is_survey_paper_type(paper_type)
     summary_parts = [
         str(meta.get("one_line_summary") or "").strip(),
         str(meta.get("core_problem") or "").strip(),
@@ -2427,10 +2800,21 @@ async def chat_with_paper(
         for inn in analysis["innovations"][:6]:
             if not isinstance(inn, dict):
                 continue
+            cat_tag = f"/{inn['category']}" if inn.get("category") else ""
             innov_lines.append(
-                f"- {inn.get('title', '')} [{inn.get('status', 'unverified')}]: {inn.get('claim', '')} "
-                f"(证据: {inn.get('ablation_evidence', '')})"
+                f"- {inn.get('title', '')} [{inn.get('status', 'unverified')}{cat_tag}]: {inn.get('claim', '')} "
+                f"(依据: {inn.get('ablation_evidence', '')})"
             )
+    if analysis and isinstance(analysis.get("survey_overview"), dict):
+        sov = analysis["survey_overview"]
+        if sov.get("taxonomy_summary"):
+            innov_lines.append(f"- 综述分类脉络：{sov['taxonomy_summary']}")
+        for fam in (sov.get("method_families") or [])[:6]:
+            if isinstance(fam, dict) and fam.get("family_name"):
+                innov_lines.append(
+                    f"- 方法流派「{fam['family_name']}」: {fam.get('core_idea', '')} "
+                    f"(优势: {fam.get('pros', '')}; 局限: {fam.get('cons', '')})"
+                )
     innovations_summary = "\n".join(innov_lines)
 
     trimmed_history = history[-8:] if history else []
@@ -2546,11 +2930,19 @@ async def chat_with_paper(
             if len(followups) >= 3:
                 break
 
-    default_followups = [
-        "这项研究与现有最强基线方法相比，核心优势和额外代价分别是什么？",
-        "原文的消融实验或对照验证中，哪项证据最关键？是否存在未充分验证的假设？",
-        "核心公式或实验设定中的关键超参数/控制变量是如何选择的？",
-    ]
+    default_followups = (
+        [
+            "这篇综述将现有研究划分为哪几个核心方法流派，各自的代表工作和优缺点是什么？",
+            "文中汇总了哪些主流评测基准与数据集？不同流派在关键指标上呈现什么权衡？",
+            "综述指出的当前最关键开放挑战和未来值得探索的研究方向有哪些？",
+        ]
+        if is_survey
+        else [
+            "这项研究与现有最强基线方法相比，核心优势和额外代价分别是什么？",
+            "原文的消融实验或对照验证中，哪项证据最关键？是否存在未充分验证的假设？",
+            "核心公式或实验设定中的关键超参数/控制变量是如何选择的？",
+        ]
+    )
     for fb in default_followups:
         if len(followups) >= 2:
             break

@@ -27,6 +27,7 @@ import type {
   DomainPreset,
   ErrorDiagnostic,
   EstimateResponse,
+  EvidenceAnchor,
   ExplainSelectionMode,
   GlossaryTerm,
   HealthResponse,
@@ -68,7 +69,7 @@ import {
   saveDefaultDomainPreset,
   saveLlmSettings,
 } from './lib/settings';
-import { DOMAIN_PRESET_OPTIONS, getDomainProfile } from './lib/domainProfiles';
+import { DOMAIN_PRESET_OPTIONS, getEffectiveUiProfile } from './lib/domainProfiles';
 import { useTheme } from './lib/theme';
 import { downloadPaperMarkdown, generateBibTeX } from './lib/exportMarkdown';
 import { HomePage } from './components/HomePage';
@@ -584,6 +585,7 @@ export default function App() {
                 architecture_graph: partial.architecture_graph ?? prev.architecture_graph,
                 innovations: partial.innovations ?? prev.innovations,
                 glossary_and_symbols: partial.glossary_and_symbols ?? prev.glossary_and_symbols,
+                survey_overview: partial.survey_overview ?? prev.survey_overview,
               }));
             },
             onDone: (analysis: PaperAnalysisResult, meta) => {
@@ -681,6 +683,8 @@ export default function App() {
                 innovations: detail.partial_analysis?.innovations ?? prev.innovations,
                 glossary_and_symbols:
                   detail.partial_analysis?.glossary_and_symbols ?? prev.glossary_and_symbols,
+                survey_overview:
+                  detail.partial_analysis?.survey_overview ?? prev.survey_overview,
               }));
             }
           })
@@ -1427,9 +1431,17 @@ export default function App() {
     activePaperDetail?.analysis?.paper_meta ?? partialAnalysis.paper_meta ?? null;
   const effectiveDomain =
     effectiveMeta?.domain ?? activePaperDetail?.paper.domain ?? 'ai_cs';
+  const effectivePaperType =
+    effectiveMeta?.paper_type ?? activePaperDetail?.paper.paper_type ?? null;
+  const effectiveSurveyOverview =
+    activePaperDetail?.analysis?.survey_overview ?? partialAnalysis.survey_overview ?? null;
   const effectiveDomainProfile = useMemo(
-    () => getDomainProfile(effectiveDomain),
-    [effectiveDomain]
+    () =>
+      getEffectiveUiProfile(
+        effectiveDomain,
+        effectiveSurveyOverview ? 'review_survey' : effectivePaperType
+      ),
+    [effectiveDomain, effectivePaperType, effectiveSurveyOverview]
   );
   const effectiveGraph =
     activePaperDetail?.analysis?.architecture_graph ?? partialAnalysis.architecture_graph ?? null;
@@ -1444,6 +1456,14 @@ export default function App() {
       [],
     [activePaperDetail?.analysis?.glossary_and_symbols, partialAnalysis.glossary_and_symbols]
   );
+
+  const handleSelectNode = useCallback((nodeId: string | null) => {
+    setSelectedNodeId(nodeId);
+    if (nodeId) {
+      setHighlightedNodeIds([]);
+      setHighlightedNodeGroupKey(null);
+    }
+  }, []);
 
   const handleLocateNode = (node: ArchNode) => {
     toggleHighlight(
@@ -1477,6 +1497,18 @@ export default function App() {
       `${effectiveDomainProfile.innovation.evidenceLabel} · ${item.title}`
     );
   };
+
+  const handleLocateSurveyAnchor = useCallback(
+    (anchor: EvidenceAnchor, familyName: string, familyId: string) => {
+      toggleHighlight(
+        `survey-fam:${familyId}:${anchor.block_id}`,
+        anchor.block_id ? [anchor.block_id] : [],
+        anchor.quote,
+        `方法流派 · ${familyName} (P.${anchor.page})`
+      );
+    },
+    [toggleHighlight]
+  );
 
   const handleHighlightNodes = (item: InnovationItem) => {
     const groupKey = `inn-nodes:${item.id}`;
@@ -1850,17 +1882,12 @@ export default function App() {
                         <ArchGraph
                           graph={effectiveGraph}
                           domain={effectiveDomain}
+                          paperType={effectivePaperType}
                           innovations={effectiveInnovations}
                           highlightedNodeIds={highlightedNodeIds}
                           selectedNodeId={selectedNodeId}
                           activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                          onSelectNode={(nodeId) => {
-                            setSelectedNodeId(nodeId);
-                            if (nodeId) {
-                              setHighlightedNodeIds([]);
-                              setHighlightedNodeGroupKey(null);
-                            }
-                          }}
+                          onSelectNode={handleSelectNode}
                           onLocateNode={handleLocateNode}
                           onSelectInnovation={(innId) => {
                             setSelectedInnovationId(innId);
@@ -1925,6 +1952,8 @@ export default function App() {
                         <InnovationPanel
                           innovations={effectiveInnovations}
                           domain={effectiveDomain}
+                          paperType={effectivePaperType}
+                          surveyOverview={effectiveSurveyOverview}
                           collapsed={innovationCollapsed}
                           onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
                           selectedInnovationId={selectedInnovationId}
@@ -1933,9 +1962,15 @@ export default function App() {
                           onLocateClaim={handleLocateClaim}
                           onLocateAblation={handleLocateAblation}
                           onHighlightNodes={handleHighlightNodes}
+                          onLocateSurveyAnchor={handleLocateSurveyAnchor}
                           onReviseInnovations={
                             activePaperDetail.analysis && !stageState.running
                               ? () => handleOpenRevision('innovations')
+                              : undefined
+                          }
+                          onReviseSurveyOverview={
+                            activePaperDetail.analysis && !stageState.running
+                              ? () => handleOpenRevision('survey_overview')
                               : undefined
                           }
                           isStreaming={stageState.running}
@@ -2066,6 +2101,8 @@ export default function App() {
               activePaperDetail.paper.filename
             }
             domain={effectiveDomain}
+            paperType={effectivePaperType}
+            hasSurveyOverview={Boolean(effectiveSurveyOverview)}
             settings={settings}
             canUndo={Boolean(activePaperDetail.can_undo)}
             revisionHistoryCount={activePaperDetail.revision_history_count ?? 0}

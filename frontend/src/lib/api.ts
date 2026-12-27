@@ -575,6 +575,10 @@ function unwrapPartial(raw: unknown): PartialPaperAnalysis {
     partial.glossary_and_symbols =
       candidate.glossary_and_symbols as PartialPaperAnalysis['glossary_and_symbols'];
   }
+  if (candidate.survey_overview && typeof candidate.survey_overview === 'object') {
+    partial.survey_overview =
+      candidate.survey_overview as PartialPaperAnalysis['survey_overview'];
+  }
   return partial;
 }
 

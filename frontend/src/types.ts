@@ -301,6 +301,7 @@ export type DiagramMode =
   | 'mechanism_pathway'
   | 'research_framework'
   | 'system_workflow'
+  | 'survey_taxonomy'
   | string;
 
 export interface ArchNode {
@@ -333,9 +334,18 @@ export interface ArchitectureGraph {
   edges: ArchEdge[];
 }
 
+export type InnovationCategory =
+  | 'innovation'
+  | 'taxonomy'
+  | 'comparison'
+  | 'benchmark'
+  | 'challenge'
+  | 'trend';
+
 export interface InnovationItem {
   id: string;
   title: string;
+  category?: InnovationCategory | null;
   claim: string;
   diff_from_baseline: string;
   related_node_ids: string[];
@@ -346,6 +356,30 @@ export interface InnovationItem {
   claim_anchors: string[];
   ablation_anchors: string[];
   quote?: string | null;
+}
+
+export interface EvidenceAnchor {
+  block_id: string;
+  page: number;
+  bbox?: [number, number, number, number];
+  quote?: string | null;
+}
+
+export interface SurveyMethodFamily {
+  id: string;
+  family_name: string;
+  core_idea: string;
+  representative_works: string[];
+  pros: string;
+  cons: string;
+  best_for: string;
+  evidence_anchor?: EvidenceAnchor | null;
+}
+
+export interface SurveyOverview {
+  taxonomy_summary: string;
+  method_families: SurveyMethodFamily[];
+  open_challenges: string[];
 }
 
 export interface GlossaryTerm {
@@ -380,6 +414,7 @@ export interface PaperAnalysisResult {
   architecture_graph: ArchitectureGraph;
   innovations: InnovationItem[];
   glossary_and_symbols: GlossaryTerm[];
+  survey_overview?: SurveyOverview | null;
   usage_stats?: UsageStats | null;
 }
 
@@ -388,6 +423,7 @@ export interface PartialPaperAnalysis {
   architecture_graph?: ArchitectureGraph;
   innovations?: InnovationItem[];
   glossary_and_symbols?: GlossaryTerm[];
+  survey_overview?: SurveyOverview | null;
   usage_stats?: UsageStats | null;
 }
 
@@ -478,7 +514,13 @@ export interface GraphEditResponse {
   interaction_usage?: InteractionUsageStats | null;
 }
 
-export type RevisionTarget = 'flow_graph' | 'terms' | 'innovations' | 'summary' | 'auto';
+export type RevisionTarget =
+  | 'flow_graph'
+  | 'terms'
+  | 'innovations'
+  | 'summary'
+  | 'survey_overview'
+  | 'auto';
 export type RevisionMode = 'revise' | 'supplement';
 
 export interface RevisePaperRequest {

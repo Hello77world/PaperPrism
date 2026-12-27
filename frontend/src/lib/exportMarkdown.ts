@@ -1,6 +1,8 @@
 import type { EdgeKind, PaperAnalysisResult, PaperDetailResponse, PaperListItem } from '../types';
 import {
-  getDomainProfile,
+  getEffectiveUiProfile,
+  INNOVATION_CATEGORY_META,
+  isSurveyPaperType,
   PAPER_TYPE_LABELS,
   resolvePaperSourceDisplay,
 } from './domainProfiles';
@@ -163,8 +165,10 @@ export function generatePaperMarkdown(
   analysis: PaperAnalysisResult,
   paper?: Partial<ExportPaperMeta> | null
 ): string {
-  const { paper_meta, architecture_graph, innovations, glossary_and_symbols } = analysis;
-  const profile = getDomainProfile(paper_meta.domain ?? paper?.domain);
+  const { paper_meta, architecture_graph, innovations, glossary_and_symbols, survey_overview } =
+    analysis;
+  const isSurvey = isSurveyPaperType(paper_meta.paper_type);
+  const profile = getEffectiveUiProfile(paper_meta.domain ?? paper?.domain, paper_meta.paper_type);
   const source = resolvePaperSourceDisplay({
     arxiv_id: paper_meta.arxiv_id ?? paper?.arxiv_id,
     source_type: paper_meta.source_type ?? paper?.source_type,
@@ -222,8 +226,8 @@ export function generatePaperMarkdown(
   lines.push('');
   lines.push(`> ${paper_meta.one_line_summary}`);
   lines.push('');
-  lines.push(`- **核心问题**：${paper_meta.core_problem}`);
-  lines.push(`- **核心方法**：${paper_meta.core_method}`);
+  lines.push(`- **${isSurvey ? '综述范围与核心问题' : '核心问题'}**：${paper_meta.core_problem}`);
+  lines.push(`- **${isSurvey ? '分类框架与组织脉络' : '核心方法'}**：${paper_meta.core_method}`);
   lines.push('');
 
   lines.push(
@@ -279,17 +283,54 @@ export function generatePaperMarkdown(
 
   lines.push(`## 三、${profile.innovation.panelTitle}`);
   lines.push('');
+  if (survey_overview) {
+    if (survey_overview.taxonomy_summary?.trim()) {
+      lines.push(`> **分类总览**：${survey_overview.taxonomy_summary.trim()}`);
+      lines.push('');
+    }
+    if (survey_overview.method_families?.length > 0) {
+      lines.push('### 3.1 主流方法族横向对比表');
+      lines.push('');
+      lines.push('| 方法流派 | 核心思路 | 代表工作 | 核心优势 | 主要局限 | 适用场景 |');
+      lines.push('| --- | --- | --- | --- | --- | --- |');
+      for (const fam of survey_overview.method_families) {
+        const works = (fam.representative_works ?? []).filter(Boolean).join('；');
+        lines.push(
+          `| **${escapeMdCell(fam.family_name)}** | ${escapeMdCell(fam.core_idea)} | ${escapeMdCell(works)} | ${escapeMdCell(fam.pros)} | ${escapeMdCell(fam.cons)} | ${escapeMdCell(fam.best_for)} |`
+        );
+      }
+      lines.push('');
+    }
+    if (survey_overview.open_challenges?.length > 0) {
+      lines.push('### 3.2 开放挑战与未来方向');
+      lines.push('');
+      for (const ch of survey_overview.open_challenges) {
+        if (ch?.trim()) {
+          lines.push(`- ${ch.trim()}`);
+        }
+      }
+      lines.push('');
+    }
+    lines.push('### 3.3 综述核心洞察明细');
+    lines.push('');
+  }
   lines.push(
-    `| 创新/核心点 | 核验状态 | ${profile.innovation.diffLabel} | ${profile.innovation.evidenceLabel} | 代价/局限 |`
+    `| ${isSurvey ? '综述洞察' : '创新/核心点'} | ${isSurvey ? '支撑状态' : '核验状态'} | ${profile.innovation.diffLabel} | ${profile.innovation.evidenceLabel} | ${isSurvey ? '适用边界/瓶颈' : '代价/局限'} |`
   );
   lines.push('| --- | --- | --- | --- | --- |');
   for (const item of innovations) {
     const statusText =
       item.status === 'verified'
         ? `✅ ${profile.innovation.verifiedBadgeShort} (verified)`
-        : `⚠️ ${profile.innovation.unverifiedBadgeShort} (unverified)`;
+        : isSurvey
+          ? `⚑ ${profile.innovation.unverifiedBadgeShort} (open)`
+          : `⚠️ ${profile.innovation.unverifiedBadgeShort} (unverified)`;
+    const catPrefix =
+      item.category && INNOVATION_CATEGORY_META[item.category]
+        ? `[${INNOVATION_CATEGORY_META[item.category].label}] `
+        : '';
     lines.push(
-      `| **${escapeMdCell(item.title)}**<br/>${escapeMdCell(item.claim)} | ${statusText} | ${escapeMdCell(item.diff_from_baseline)} | ${escapeMdCell(item.ablation_evidence)} | ${escapeMdCell(item.limitations_or_cost)} |`
+      `| **${catPrefix}${escapeMdCell(item.title)}**<br/>${escapeMdCell(item.claim)} | ${statusText} | ${escapeMdCell(item.diff_from_baseline)} | ${escapeMdCell(item.ablation_evidence)} | ${escapeMdCell(item.limitations_or_cost)} |`
     );
   }
   lines.push('');

@@ -1,4 +1,4 @@
-import type { DiffTag, DomainId, DomainPreset, EdgeKind } from '../types';
+import type { DiffTag, DomainId, DomainPreset, EdgeKind, InnovationCategory } from '../types';
 
 export interface DomainPresetOption {
   id: DomainPreset;
@@ -16,6 +16,7 @@ export interface DomainUiProfile {
   badgeCls: string;
   isAiCs: boolean;
   isMathHeavy: boolean;
+  isSurvey?: boolean;
   graph: {
     sectionTitle: string;
     defaultTitle: string;
@@ -491,6 +492,99 @@ export function getDomainProfile(domain?: string | null): DomainUiProfile {
   return DOMAIN_PROFILES[resolveDomainId(domain)];
 }
 
+export function isSurveyPaperType(paperType?: string | null): boolean {
+  return (paperType || '').trim().toLowerCase() === 'review_survey';
+}
+
+export function getEffectiveUiProfile(
+  domain?: string | null,
+  paperType?: string | null
+): DomainUiProfile {
+  const base = getDomainProfile(domain);
+  if (!isSurveyPaperType(paperType)) {
+    return base;
+  }
+  return {
+    ...base,
+    isAiCs: false,
+    isSurvey: true,
+    graph: {
+      ...base.graph,
+      sectionTitle: '研究全景与分类图谱',
+      defaultTitle: 'Research Taxonomy & Landscape',
+      loadingHeadline: '正在梳理综述分类体系与技术演进脉络...',
+      loadingSubtext: '正在识别研究范畴、主流方法流派、代表路线、评测基准与原文锚点',
+      emptyTitle: '暂无研究分类图谱',
+      editPlaceholder: '例如：补充遗漏的技术流派分支 / 调整范式演进层级 / 补充流派对比关联边',
+      nodeUnitLabel: '分支',
+      shapeStripTitle: '覆盖范围 → 核心特征',
+      diffTags: {
+        proposed: { label: '前沿/主流路线', desc: '当前主流研究范式或新兴前沿技术方向' },
+        modified: { label: '混合/改进分支', desc: '融合多类思想或在经典范式上演进改进的分支' },
+        backbone: { label: '经典/早期范式', desc: '该领域的奠基工作、传统方法或早期范式' },
+        loss: { label: '评测基准/瓶颈', desc: '核心评测基准、关键指标体系或共性瓶颈挑战' },
+        io: { label: '研究范围/目标', desc: '综述界定的核心问题域、应用场景或研究目标' },
+      },
+      edgeLegends: {
+        flow: '分类细分 / 演进脉络',
+        skip: '范式融合 / 跨代借鉴',
+        cross: '横向对比 / 交叉关联',
+        loss: '基准评测 / 瓶颈约束',
+      },
+    },
+    innovation: {
+      ...base.innovation,
+      panelTitle: '综述核心洞察与开放挑战',
+      verifiedBadgeShort: '有文献支撑',
+      unverifiedBadgeShort: '开放方向',
+      verifiedBadge: '✓ 有系统文献/对比表支撑',
+      unverifiedBadge: '⚑ 开放挑战 / 待探索方向',
+      diffLabel: '流派对比 / 演进差异',
+      evidenceLabel: '代表文献与对比依据',
+      locateEvidenceBtn: '定位文献/表格证据',
+      locateEvidenceTooltip: '定位并高亮综述中的对比表格或代表文献出处',
+      verifiedHelpDesc:
+        '综述正文通过多篇代表文献归纳或横向对比表格对该洞察给出了系统支撑，可点击下方「定位文献/表格证据」直接核对。',
+      unverifiedHelpDesc:
+        '属于综述提出的开放性挑战、未解难题或未来研究展望，尚无定论，适合作为科研选题与延伸阅读线索。',
+      fallbackVerifiedDesc: '综述通过对比表格或系统文献归纳对该洞察给出了充分支撑。',
+      fallbackUnverifiedDesc:
+        '属于开放性问题或前沿趋势展望，代表该领域值得进一步探索的研究方向。',
+      streamingMsg: '正在提炼综述核心洞察、主流方法族横向对比与开放挑战...',
+    },
+  };
+}
+
+export const INNOVATION_CATEGORY_META: Record<
+  InnovationCategory,
+  { label: string; cls: string }
+> = {
+  taxonomy: {
+    label: '分类框架',
+    cls: 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-500/35',
+  },
+  comparison: {
+    label: '流派对比',
+    cls: 'bg-sky-50 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35',
+  },
+  benchmark: {
+    label: '评测基准',
+    cls: 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/35',
+  },
+  challenge: {
+    label: '开放挑战',
+    cls: 'bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/35',
+  },
+  trend: {
+    label: '未来趋势',
+    cls: 'bg-violet-50 dark:bg-violet-500/20 text-violet-700 dark:text-violet-300 border-violet-200/80 dark:border-violet-500/35',
+  },
+  innovation: {
+    label: '核心创新',
+    cls: 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-500/35',
+  },
+};
+
 export const PAPER_TYPE_LABELS: Record<string, { label: string; cls: string }> = {
   architecture: {
     label: '网络架构',
@@ -546,6 +640,7 @@ export const DIAGRAM_MODE_LABELS: Record<string, string> = {
   mechanism_pathway: '机理与通路图',
   research_framework: '研究与实证框架图',
   system_workflow: '系统架构工作流',
+  survey_taxonomy: '研究脉络与分类图谱',
 };
 
 export interface DetectedOnlineSource {

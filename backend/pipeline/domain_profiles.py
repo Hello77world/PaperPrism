@@ -419,13 +419,19 @@ def infer_domain_from_paper_type(paper_type: str | None, *, fallback: str = "gen
     return normalize_concrete_domain(fallback, fallback="general")
 
 
+def is_survey_paper_type(paper_type: str | None) -> bool:
+    return (paper_type or "").strip().lower() == "review_survey"
+
+
 def default_diagram_mode_for_paper_type(domain: str, paper_type: str) -> str:
     d = normalize_concrete_domain(domain, fallback="ai_cs")
     pt = (paper_type or "").strip().lower()
+    if pt == "review_survey":
+        return "survey_taxonomy"
     if d == "ai_cs":
         if pt == "training_method":
             return "training_pipeline"
-        if pt in {"theory_or_survey", "review_survey", "theoretical_modeling"}:
+        if pt in {"theory_or_survey", "theoretical_modeling"}:
             return "method_flow"
         if pt == "engineering_design":
             return "system_workflow"
@@ -438,7 +444,7 @@ def default_diagram_mode_for_paper_type(domain: str, paper_type: str) -> str:
         return "research_framework"
     if pt == "engineering_design":
         return "system_workflow"
-    if pt in {"theory_or_survey", "review_survey", "theoretical_modeling"}:
+    if pt in {"theory_or_survey", "theoretical_modeling"}:
         return "method_flow"
     return DOMAIN_PROFILES[d].default_diagram_mode
 
@@ -462,6 +468,7 @@ __all__ = [
     "default_diagram_mode_for_paper_type",
     "get_domain_profile",
     "infer_domain_from_paper_type",
+    "is_survey_paper_type",
     "normalize_concrete_domain",
     "normalize_domain_preset",
 ]

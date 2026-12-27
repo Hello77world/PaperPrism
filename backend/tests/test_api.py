@@ -3351,5 +3351,606 @@ def test_targeted_revision_all_targets_edge_cases_and_clean_delete(
     assert db.list_chat_sessions(textless_id) == []
 
 
+def test_survey_context_preserves_literature_review_tables_and_outline() -> None:
+    from backend.pipeline.extractor import build_survey_context
+
+    long_filler = "Detailed survey analysis of multiple architectures and trade-offs. " * 25
+    blocks: dict[str, dict[str, Any]] = {
+        "p1_b0": {"block_id": "p1_b0", "page": 1, "type": "heading", "text": "Abstract"},
+        "p1_b1": {"block_id": "p1_b1", "page": 1, "type": "text", "text": "This survey reviews long-context Transformers."},
+        "p1_b2": {"block_id": "p1_b2", "page": 1, "type": "heading", "text": "1 Introduction"},
+        "p1_b3": {"block_id": "p1_b3", "page": 1, "type": "text", "text": long_filler},
+        "p2_b0": {"block_id": "p2_b0", "page": 2, "type": "heading", "text": "2 Literature Review and Taxonomy"},
+        "p2_b1": {"block_id": "p2_b1", "page": 2, "type": "text", "text": "CRITICAL_LIT_REVIEW_TAXONOMY_AXIS: sparse vs linear vs recurrent."},
+        "p2_b2": {"block_id": "p2_b2", "page": 2, "type": "text", "text": long_filler},
+        "p3_b0": {"block_id": "p3_b0", "page": 3, "type": "heading", "text": "3 Paradigm A: Sparse Attention"},
+        "p3_b1": {"block_id": "p3_b1", "page": 3, "type": "text", "text": long_filler},
+        "p4_b0": {"block_id": "p4_b0", "page": 4, "type": "heading", "text": "4 Paradigm B: Linear & State-Space Models"},
+        "p4_b1": {"block_id": "p4_b1", "page": 4, "type": "text", "text": long_filler},
+        "p4_t0": {"block_id": "p4_t0", "page": 4, "type": "table", "text": "Table 1 Comparison: Sparse O(Lk) vs Linear O(Ld) vs SSM O(L)."},
+        "p5_b0": {"block_id": "p5_b0", "page": 5, "type": "heading", "text": "5 Benchmarks and Evaluation"},
+        "p5_t0": {"block_id": "p5_t0", "page": 5, "type": "table", "text": "Table 2 Benchmarks: LongBench, RULER, Needle-in-a-Haystack."},
+        "p6_b0": {"block_id": "p6_b0", "page": 6, "type": "heading", "text": "6 Open Challenges and Future Directions"},
+        "p6_b1": {"block_id": "p6_b1", "page": 6, "type": "text", "text": "OPEN_CHALLENGE_EXTRAPOLATION: length generalization beyond 1M tokens."},
+        "p7_b0": {"block_id": "p7_b0", "page": 7, "type": "heading", "text": "References"},
+        "p7_b1": {"block_id": "p7_b1", "page": 7, "type": "text", "text": "[1] REF_ONLY_DO_NOT_INCLUDE_2025."},
+    }
+
+    ctx = build_survey_context(blocks, max_chars=4500)
+    assert "综述完整章节大纲" in ctx
+    assert "2 Literature Review and Taxonomy" in ctx
+    assert "6 Open Challenges and Future Directions" in ctx
+    assert "CRITICAL_LIT_REVIEW_TAXONOMY_AXIS" in ctx
+    assert "Table 1 Comparison: Sparse O(Lk) vs Linear O(Ld) vs SSM O(L)." in ctx
+    assert "Table 2 Benchmarks: LongBench, RULER, Needle-in-a-Haystack." in ctx
+    assert "OPEN_CHALLENGE_EXTRAPOLATION" in ctx
+    assert "REF_ONLY_DO_NOT_INCLUDE_2025" not in ctx
+
+
+def _make_survey_pdf_bytes() -> bytes:
+    doc = fitz.open()
+    try:
+        p1 = doc.new_page(width=612, height=792)
+        p1.insert_text(fitz.Point(55, 65), "A Comprehensive Survey on Long-Context LLMs", fontsize=14, fontname="hebo")
+        p1.insert_text(fitz.Point(55, 100), "Abstract", fontsize=11, fontname="hebo")
+        p1.insert_textbox(
+            fitz.Rect(55, 110, 555, 185),
+            "This survey systematically categorizes long-context LLM methods into Sparse Attention, "
+            "Linear/SSM Architectures, and Memory-Augmented Retrieval, comparing them on LongBench and RULER.",
+            fontsize=9.5,
+            fontname="helv",
+        )
+        p1.insert_text(fitz.Point(55, 205), "2 Taxonomy of Method Families", fontsize=11, fontname="hebo")
+        p1.insert_textbox(
+            fitz.Rect(55, 215, 555, 310),
+            "Sparse Attention (StreamingLLM, BigBird) restricts attention windows. Linear and State Space Models "
+            "(Mamba, RWKV) achieve O(L) complexity. Memory-Augmented methods (Infini-attention) compress history.",
+            fontsize=9.5,
+            fontname="helv",
+        )
+        p1.insert_text(fitz.Point(55, 330), "3 Benchmarks and Open Challenges", fontsize=11, fontname="hebo")
+        p1.insert_textbox(
+            fitz.Rect(55, 340, 555, 430),
+            "Table 1 compares trade-offs on LongBench and RULER. Key open challenges include faithful multi-hop "
+            "reasoning over 1M tokens and unified hardware-aware kernels.",
+            fontsize=9.5,
+            fontname="helv",
+        )
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def test_survey_stage1_stage2_extraction_taxonomy_and_backward_compat(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.schemas import PaperAnalysisResult
+
+    # 1. Backward compatibility: non-survey demo paper has survey_overview=None and innovation.category=None
+    demo_id = client.post("/api/papers/demo").json()["id"]
+    demo_detail = client.get(f"/api/papers/{demo_id}").json()
+    assert demo_detail["analysis"]["survey_overview"] is None
+    assert all(inn["category"] is None for inn in demo_detail["analysis"]["innovations"])
+
+    # Legacy JSON without survey_overview or category fields validates cleanly
+    legacy_payload = dict(demo_detail["analysis"])
+    legacy_payload.pop("survey_overview", None)
+    for inn in legacy_payload["innovations"]:
+        inn.pop("category", None)
+    validated_legacy = PaperAnalysisResult(**legacy_payload)
+    assert validated_legacy.survey_overview is None
+    assert all(inn.category is None for inn in validated_legacy.innovations)
+
+    # 2. Upload & analyze a survey paper end-to-end
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("long_context_survey.pdf", _make_survey_pdf_bytes(), "application/pdf")},
+    )
+    assert up.status_code == 200
+    paper_id = up.json()["id"]
+    detail0 = client.get(f"/api/papers/{paper_id}").json()
+    real_bids = list(detail0["blocks"].keys())
+
+    captured_calls: list[dict[str, str]] = []
+
+    class FakeSurveyLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            captured_calls.append({"sys": system_prompt, "usr": user_prompt})
+            if len(captured_calls) == 1:
+                return (
+                    {
+                        "paper_meta": {
+                            "title": "A Comprehensive Survey on Long-Context LLMs",
+                            "authors": ["Survey Author"],
+                            "domain": "ai_cs",
+                            "paper_type": "review_survey",
+                            "one_line_summary": "系统梳理长上下文大模型三大主流路线、评测基准与开放挑战。",
+                            "core_problem": "长上下文扩展面临计算复杂度、检索退化与评测体系分散问题。",
+                            "core_method": "按稀疏注意力、线性/状态空间模型、记忆检索三大范式构建分类框架。",
+                        },
+                        "key_visual_refs": ["Table 1"],
+                        "glossary_and_symbols": [
+                            {
+                                "id": "term_1",
+                                "term": "State Space Model (SSM)",
+                                "kind": "paper_term",
+                                "plain_meaning": "状态空间序列模型",
+                                "context_meaning": "实现线性复杂度长序列建模的代表架构流派（如 Mamba）。",
+                                "first_anchor": real_bids[0],
+                            },
+                            {
+                                "id": "term_2",
+                                "term": "RULER",
+                                "kind": "paper_term",
+                                "plain_meaning": "长上下文合成评测基准",
+                                "context_meaning": "检验长距检索与多跳推理有效上下文长度的核心基准。",
+                                "first_anchor": real_bids[-1],
+                            },
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=900, completion_tokens=300, total_tokens=1200),
+                )
+
+            # Stage 2 returns 13 nodes (valid for survey_taxonomy <= 15 without triggering Critic!)
+            nodes = [
+                {
+                    "id": f"sn_{i}",
+                    "label": f"分类节点 {i}",
+                    "diff_tag": "io" if i == 1 else ("backbone" if i <= 4 else ("proposed" if i <= 9 else "loss")),
+                    "group": "研究问题" if i <= 2 else ("主流方法流派" if i <= 9 else "评测基准与挑战"),
+                    "param_state": "none",
+                    "in_shape": "N/A",
+                    "out_shape": "N/A",
+                    "summary": f"综述分支 {i}",
+                    "anchor_ids": [real_bids[0]],
+                }
+                for i in range(1, 14)
+            ]
+            edges = [
+                {"id": f"se_{i}", "source": "sn_1" if i <= 4 else f"sn_{i - 1}", "target": f"sn_{i}", "kind": "flow"}
+                for i in range(2, 14)
+            ]
+            return (
+                {
+                    "architecture_graph": {
+                        "diagram_title": "长上下文大模型研究全景与分类图谱",
+                        "diagram_mode": "survey_taxonomy",
+                        "nodes": nodes,
+                        "edges": edges,
+                    },
+                    "innovations": [
+                        {
+                            "id": "inn_1",
+                            "category": "taxonomy",
+                            "title": "三大范式统一分类体系",
+                            "claim": "按注意力稀疏化、线性/SSM 替代、外挂记忆压缩三轴统一梳理长上下文技术。",
+                            "diff_from_baseline": "较早期按位置编码划分的综述更能反映推理显存瓶颈。",
+                            "related_node_ids": ["sn_1", "sn_5"],
+                            "ablation_evidence": "Section 2 与 Table 1 系统归纳了 30+ 代表性工作。",
+                            "status": "verified",
+                            "verification_reason": "Table 1 给出了三大流派的系统对比汇总。",
+                            "claim_anchors": [real_bids[0]],
+                            "ablation_anchors": [real_bids[-1]],
+                        },
+                        {
+                            "id": "inn_2",
+                            "category": "challenge",
+                            "title": "百万 Token 多跳忠实推理瓶颈",
+                            "claim": "现有方法在超长上下文复杂多跳推理上仍存在显著有效长度折损。",
+                            "diff_from_baseline": "超越简单大海捞针测试，指出推理一致性挑战。",
+                            "related_node_ids": ["sn_12"],
+                            "ablation_evidence": "Section 3 总结 RULER 多跳任务退化趋势并提出未来研究方向。",
+                            "status": "unverified",
+                            "verification_reason": "属于综述提出的开放性挑战与未来探索方向。",
+                            "claim_anchors": [real_bids[-1]],
+                            "ablation_anchors": [],
+                        },
+                        {
+                            "id": "inn_3",
+                            # Omit category to test survey auto-fallback -> "comparison" (since verified)
+                            "title": "稀疏注意力与线性模型权衡规律",
+                            "claim": "稀疏注意力保精度但仍有缓存压力，线性/SSM 省显存但回忆精度偏弱。",
+                            "diff_from_baseline": "横向对比两类范式的精度-显存帕累托前沿。",
+                            "related_node_ids": ["sn_5", "sn_6"],
+                            "ablation_evidence": "Table 1 跨模型汇总对比结果。",
+                            "status": "verified",
+                            "verification_reason": "多篇文献实证对比支撑该权衡结论。",
+                            "claim_anchors": [real_bids[0]],
+                            "ablation_anchors": [],
+                        },
+                    ],
+                    "survey_overview": {
+                        "taxonomy_summary": "本综述从复杂度与记忆机制出发，将长上下文方法划分为稀疏注意力、线性/SSM 与记忆增强三大流派。",
+                        "method_families": [
+                            {
+                                "id": "fam_1",
+                                "family_name": "稀疏注意力 (Sparse Attention)",
+                                "core_idea": "仅对关键 Token 或局部滑窗计算注意力，降低二次复杂度。",
+                                "representative_works": ["StreamingLLM (2023)", "BigBird (2020)"],
+                                "pros": "易于复用预训练 Transformer 权重，检索精度高。",
+                                "cons": "KV-Cache 仍随长度线性增长，动态路由有额外开销。",
+                                "best_for": "需要高精度精确检索的长文档问答场景。",
+                                "evidence_anchor": real_bids[1] if len(real_bids) > 1 else real_bids[0],
+                            },
+                            {
+                                "id": "fam_2",
+                                "family_name": "线性注意力与状态空间模型 (Linear / SSM)",
+                                "core_idea": "用递推隐藏状态替代 Softmax 注意力矩阵，实现 O(L) 推理复杂度。",
+                                "representative_works": ["Mamba (2023)", "RWKV (2023)"],
+                                "pros": "恒定推理显存与极高吞吐量。",
+                                "cons": "固定状态容量限制了精确键值回忆能力。",
+                                "best_for": "超长流式生成与显存受限端侧部署。",
+                                "evidence_anchor": "p99_invalid_anchor",
+                            },
+                            {
+                                "id": "fam_3",
+                                "family_name": "记忆增强与分段压缩 (Memory-Augmented)",
+                                "core_idea": "分段处理长文本并将历史压缩至压缩记忆矩阵或外部检索库。",
+                                "representative_works": ["Infini-attention (2024)"],
+                                "pros": "理论上支持无限长度流式输入。",
+                                "cons": "压缩失真与检索误差会累积传播。",
+                                "best_for": "多轮长对话与跨文档持续记忆任务。",
+                                "evidence_anchor": real_bids[-1],
+                            },
+                        ],
+                        "open_challenges": [
+                            "超长上下文下的多跳忠实推理与抗干扰能力不足。",
+                            "缺乏面向 1M+ 序列的统一硬件感知算子与低成本评测基准。",
+                            "混合架构中稀疏注意力与 SSM 层的最优配比尚无理论指导。",
+                        ],
+                    },
+                },
+                TokenUsage(prompt_tokens=1600, completion_tokens=800, total_tokens=2400),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeSurveyLLM())
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-survey", "X-LLM-Model": "deepseek-chat"}
+
+    sse_resp = client.post(
+        f"/api/papers/{paper_id}/analyze",
+        headers=headers,
+        json={"force": True, "language": "zh"},
+    )
+    assert sse_resp.status_code == 200
+    events = _parse_sse_events(sse_resp.text)
+    assert events[-1][0] == "done"
+
+    # Exactly 2 LLM calls (Stage 1 + Stage 2; Critic did NOT trigger for 13 nodes in survey_taxonomy!)
+    assert len(captured_calls) == 2
+    assert "review_survey" in captured_calls[0]["sys"]
+    assert "survey_taxonomy" in captured_calls[1]["sys"]
+    assert "survey_overview" in captured_calls[1]["usr"]
+    assert "综述完整章节大纲" in captured_calls[1]["usr"]
+
+    # Check Stage 2 partial SSE also carried survey_overview
+    stage2_partials = [ev[1] for ev in events if ev[0] == "partial" and ev[1].get("stage") == "stage2"]
+    assert len(stage2_partials) == 1
+    assert stage2_partials[0]["survey_overview"] is not None
+
+    analysis = events[-1][1]["analysis"]
+    assert analysis["paper_meta"]["paper_type"] == "review_survey"
+    assert analysis["architecture_graph"]["diagram_mode"] == "survey_taxonomy"
+    assert len(analysis["architecture_graph"]["nodes"]) == 13
+    assert [inn["category"] for inn in analysis["innovations"]] == ["taxonomy", "challenge", "comparison"]
+
+    sov = analysis["survey_overview"]
+    assert sov is not None
+    assert "三大流派" in sov["taxonomy_summary"]
+    assert len(sov["method_families"]) == 3
+    assert len(sov["open_challenges"]) == 3
+    # Every method family anchor was resolved to a real validated Anchor dict
+    for fam in sov["method_families"]:
+        anc = fam["evidence_anchor"]
+        assert anc is not None
+        assert anc["block_id"] in detail0["blocks"]
+        assert len(anc["bbox"]) == 4
+
+    # Reload from SQLite preserves survey_overview & category
+    reloaded = client.get(f"/api/papers/{paper_id}").json()
+    assert reloaded["analysis"]["survey_overview"]["method_families"][0]["family_name"].startswith("稀疏注意力")
+    assert reloaded["analysis"]["innovations"][0]["category"] == "taxonomy"
+
+
+def test_survey_targeted_revision_undo_and_chat_followups(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Seed a parsed + analyzed survey paper (starting with survey_overview=None to also test generating on legacy cached survey)
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("survey_revise.pdf", _make_survey_pdf_bytes(), "application/pdf")},
+    )
+    assert up.status_code == 200
+    paper_id = up.json()["id"]
+    detail0 = client.get(f"/api/papers/{paper_id}").json()
+    real_bids = list(detail0["blocks"].keys())
+
+    initial_survey_analysis = {
+        "paper_meta": {
+            "id": paper_id,
+            "title": "A Comprehensive Survey on Long-Context LLMs",
+            "authors": ["Survey Author"],
+            "arxiv_id": None,
+            "paper_type": "review_survey",
+            "domain": "ai_cs",
+            "domain_preset": "auto",
+            "one_line_summary": "长上下文综述初版。",
+            "core_problem": "长上下文扩展瓶颈。",
+            "core_method": "三大技术路线分类。",
+        },
+        "architecture_graph": {
+            "diagram_title": "长上下文综述分类图谱",
+            "diagram_mode": "survey_taxonomy",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "label": "长上下文综述",
+                    "diff_tag": "io",
+                    "group": "研究问题",
+                    "param_state": "none",
+                    "in_shape": "N/A",
+                    "out_shape": "N/A",
+                    "summary": "综述主干",
+                    "anchor_ids": [real_bids[0]],
+                },
+                {
+                    "id": "n2",
+                    "label": "稀疏注意力流派",
+                    "diff_tag": "proposed",
+                    "group": "主流方法",
+                    "param_state": "none",
+                    "in_shape": "N/A",
+                    "out_shape": "N/A",
+                    "summary": "代表方法流派",
+                    "anchor_ids": [real_bids[0]],
+                },
+            ],
+            "edges": [{"id": "e1", "source": "n1", "target": "n2", "kind": "flow", "label": "分类"}],
+        },
+        "innovations": [
+            {
+                "id": "inn_1",
+                "category": "taxonomy",
+                "title": "综述分类体系",
+                "claim": "按注意力与记忆机制划分。",
+                "diff_from_baseline": "视角更系统。",
+                "related_node_ids": ["n1", "n2"],
+                "ablation_evidence": "Table 1 汇总。",
+                "status": "verified",
+                "verification_reason": "多篇文献归纳支撑。",
+                "claim_anchors": [real_bids[0]],
+                "ablation_anchors": [],
+            }
+        ],
+        "glossary_and_symbols": [
+            {
+                "id": "term_1",
+                "term": "RULER",
+                "kind": "paper_term",
+                "plain_meaning": "长上下文基准",
+                "context_meaning": "评测多跳推理长度。",
+                "first_anchor": real_bids[0],
+            }
+        ],
+        "survey_overview": None,
+        "usage_stats": None,
+    }
+    db.save_analysis(paper_id, initial_survey_analysis, status="analyzed", paper_type="review_survey", domain="ai_cs")
+
+    step = {"mode": ""}
+    seen_prompts: list[dict[str, str]] = []
+
+    class FakeSurveyReviseChatLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            seen_prompts.append({"sys": system_prompt, "usr": user_prompt})
+            usage = TokenUsage(prompt_tokens=220, completion_tokens=130, total_tokens=350)
+            m = step["mode"]
+            if m == "survey_overview":
+                return (
+                    {
+                        "change_summary": "已补充生成主流方法族横向对比表（含 2 个流派与 2 项开放挑战）。",
+                        "survey_overview": {
+                            "taxonomy_summary": "围绕复杂度与记忆压缩划分主流长上下文流派。",
+                            "method_families": [
+                                {
+                                    "id": "fam_1",
+                                    "family_name": "稀疏注意力",
+                                    "core_idea": "局部滑窗 + 稀疏全局路由",
+                                    "representative_works": ["StreamingLLM", "BigBird"],
+                                    "pros": "易微调、检索强",
+                                    "cons": "KV 缓存压力仍大",
+                                    "best_for": "长文档检索",
+                                    "evidence_anchor": real_bids[0],
+                                },
+                                {
+                                    "id": "fam_2",
+                                    "family_name": "线性/SSM",
+                                    "core_idea": "递推状态空间",
+                                    "representative_works": ["Mamba", "RWKV"],
+                                    "pros": "O(L) 推理速度",
+                                    "cons": "精确回忆偏弱",
+                                    "best_for": "超长流式任务",
+                                    "evidence_anchor": real_bids[-1],
+                                },
+                            ],
+                            "open_challenges": ["多跳忠实推理瓶颈", "超长硬件算子融合"],
+                        },
+                    },
+                    usage,
+                )
+            if m == "innovations":
+                return (
+                    {
+                        "change_summary": "补充了开放挑战洞察条目。",
+                        "innovations": initial_survey_analysis["innovations"]
+                        + [
+                            {
+                                "id": "inn_2",
+                                "category": "challenge",
+                                "title": "百万上下文多跳忠实性挑战",
+                                "claim": "超长输入中多跳推理准确率明显下滑。",
+                                "diff_from_baseline": "暴露了单针检索基准的盲区。",
+                                "related_node_ids": ["n2"],
+                                "ablation_evidence": "Section 3 引用 RULER 结果总结。",
+                                "status": "unverified",
+                                "verification_reason": "属于综述提出的开放性探索方向。",
+                                "claim_anchors": [real_bids[-1]],
+                                "ablation_anchors": [],
+                            }
+                        ],
+                    },
+                    usage,
+                )
+            if m == "auto":
+                return (
+                    {
+                        "revised_targets": ["survey_overview", "flow_graph"],
+                        "change_summary": "在分类图谱和对比表中同步补充了记忆增强流派。",
+                        "architecture_graph": {
+                            "diagram_title": "长上下文综述分类图谱（更新版）",
+                            "diagram_mode": "survey_taxonomy",
+                            "nodes": initial_survey_analysis["architecture_graph"]["nodes"]
+                            + [
+                                {
+                                    "id": "n3",
+                                    "label": "记忆增强流派",
+                                    "diff_tag": "modified",
+                                    "group": "主流方法",
+                                    "param_state": "none",
+                                    "in_shape": "N/A",
+                                    "out_shape": "N/A",
+                                    "summary": "历史分段压缩",
+                                    "anchor_ids": [real_bids[0]],
+                                }
+                            ],
+                            "edges": initial_survey_analysis["architecture_graph"]["edges"]
+                            + [{"id": "e2", "source": "n1", "target": "n3", "kind": "flow", "label": "分类"}],
+                        },
+                        "survey_overview": {
+                            "taxonomy_summary": "新增记忆增强流派后的三大主流路线对比。",
+                            "method_families": [
+                                {
+                                    "id": "fam_1",
+                                    "family_name": "稀疏注意力",
+                                    "core_idea": "局部滑窗 + 稀疏全局路由",
+                                    "representative_works": ["StreamingLLM"],
+                                    "pros": "易微调",
+                                    "cons": "KV 缓存占用高",
+                                    "best_for": "精确检索",
+                                    "evidence_anchor": real_bids[0],
+                                },
+                                {
+                                    "id": "fam_3",
+                                    "family_name": "记忆增强",
+                                    "core_idea": "分段压缩历史记忆",
+                                    "representative_works": ["Infini-attention"],
+                                    "pros": "支持无限长度流式输入",
+                                    "cons": "压缩失真累积",
+                                    "best_for": "持续记忆长对话",
+                                    "evidence_anchor": real_bids[0],
+                                },
+                            ],
+                            "open_challenges": ["多跳忠实推理瓶颈", "记忆压缩无损性"],
+                        },
+                        "glossary_and_symbols": None,
+                        "innovations": None,
+                        "paper_meta": None,
+                        "tags": None,
+                    },
+                    usage,
+                )
+            # chat with empty followups -> backend supplies survey-specific follow-ups
+            return (
+                {
+                    "answer": "本综述将长上下文方法划分为稀疏注意力、线性/SSM 与记忆增强三大流派。",
+                    "cited_block_ids": [real_bids[0]],
+                    "suggested_followups": [],
+                },
+                usage,
+            )
+
+    monkeypatch.setattr("backend.pipeline.extractor.default_llm_client", FakeSurveyReviseChatLLM())
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-srev", "X-LLM-Model": "deepseek-chat"}
+
+    # 1. Generate/revise survey_overview on a legacy survey where survey_overview was None
+    step["mode"] = "survey_overview"
+    r1 = client.post(
+        f"/api/papers/{paper_id}/revise",
+        headers=headers,
+        json={"target": "survey_overview", "instruction": "请根据原文补充主流方法族对比表与开放挑战"},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["revised_targets"] == ["survey_overview"]
+    assert len(d1["analysis"]["survey_overview"]["method_families"]) == 2
+    assert d1["analysis"]["survey_overview"]["method_families"][0]["evidence_anchor"]["block_id"] in detail0["blocks"]
+    assert d1["can_undo"] is True
+    assert d1["revision_history_count"] == 1
+    assert d1["interaction_usage"]["revision_calls"] == 1
+
+    # 2. Revise survey innovations (prompt must use survey insights framing, not ablation)
+    step["mode"] = "innovations"
+    r2 = client.post(
+        f"/api/papers/{paper_id}/revise",
+        headers=headers,
+        json={"target": "innovations", "instruction": "补充百万 Token 多跳推理挑战"},
+    )
+    assert r2.status_code == 200
+    assert "综述" in seen_prompts[-1]["sys"]
+    assert r2.json()["analysis"]["innovations"][-1]["category"] == "challenge"
+    assert r2.json()["revision_history_count"] == 2
+
+    # 3. Auto revision updating BOTH survey_overview and flow_graph
+    step["mode"] = "auto"
+    r3 = client.post(
+        f"/api/papers/{paper_id}/revise",
+        headers=headers,
+        json={"target": "auto", "instruction": "在分类图谱和方法对比表中补充记忆增强流派"},
+    )
+    assert r3.status_code == 200
+    d3 = r3.json()
+    assert set(d3["revised_targets"]) == {"survey_overview", "flow_graph"}
+    assert len(d3["analysis"]["architecture_graph"]["nodes"]) == 3
+    assert any(f["family_name"] == "记忆增强" for f in d3["analysis"]["survey_overview"]["method_families"])
+    assert d3["revision_history_count"] == 3
+
+    # 4. Undo unwinds cleanly (restoring previous survey_overview + 2-node graph)
+    u1 = client.post(f"/api/papers/{paper_id}/revise/undo")
+    assert u1.status_code == 200
+    assert u1.json()["restored_target"] == "auto"
+    assert len(u1.json()["analysis"]["architecture_graph"]["nodes"]) == 2
+    assert len(u1.json()["analysis"]["survey_overview"]["method_families"]) == 2
+    assert u1.json()["revision_history_count"] == 2
+
+    # 5. Survey paper chat supplies survey-tailored default followups (NOT ablation study followups)
+    step["mode"] = "chat"
+    rc = client.post(
+        f"/api/papers/{paper_id}/chat",
+        headers=headers,
+        json={"question": "这篇综述主要分成哪几个流派？", "history": []},
+    )
+    assert rc.status_code == 200
+    followups = rc.json()["suggested_followups"]
+    assert len(followups) >= 2
+    assert any("流派" in f or "基准" in f or "开放挑战" in f for f in followups)
+    assert not any("消融实验" in f for f in followups)
+
+
+
 
 
