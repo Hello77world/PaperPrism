@@ -57,6 +57,7 @@ import {
   normalizeErrorDiagnostic,
   openDemoPaper,
   revisePaper,
+  setPaperSurveyMode,
   undoPaperRevision,
   updatePaperMeta,
   uploadPaper,
@@ -69,7 +70,11 @@ import {
   saveDefaultDomainPreset,
   saveLlmSettings,
 } from './lib/settings';
-import { DOMAIN_PRESET_OPTIONS, getEffectiveUiProfile } from './lib/domainProfiles';
+import {
+  DOMAIN_PRESET_OPTIONS,
+  getEffectiveUiProfile,
+  isSurveyPaperType,
+} from './lib/domainProfiles';
 import { useTheme } from './lib/theme';
 import { downloadPaperMarkdown, generateBibTeX } from './lib/exportMarkdown';
 import { HomePage } from './components/HomePage';
@@ -185,6 +190,9 @@ export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [settings, setSettings] = useState<LlmSettings>(() => loadLlmSettings());
   const [domainPreset, setDomainPreset] = useState<DomainPreset>(() => loadDefaultDomainPreset());
+  const [importSurveyMode, setImportSurveyMode] = useState(false);
+  const [togglingSurveyMode, setTogglingSurveyMode] = useState(false);
+  const [reanalyzeSurveyMode, setReanalyzeSurveyMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reanalyzeConfirmOpen, setReanalyzeConfirmOpen] = useState(false);
   const [incompletePromptOpen, setIncompletePromptOpen] = useState(false);
@@ -215,6 +223,7 @@ export default function App() {
     force: boolean;
     resume: boolean;
     presetOverride?: DomainPreset;
+    surveyMode?: boolean;
     estimate: EstimateResponse;
   } | null>(null);
   const [reanalyzeEstimate, setReanalyzeEstimate] = useState<EstimateResponse | null>(null);
@@ -498,7 +507,8 @@ export default function App() {
       force: boolean,
       currentSettings: LlmSettings,
       resume = true,
-      presetOverride?: DomainPreset
+      presetOverride?: DomainPreset,
+      surveyMode = false
     ) => {
       const effectivePreset = presetOverride ?? domainPreset;
       if (stopRefreshTimerRef.current) {
@@ -559,6 +569,7 @@ export default function App() {
             resume: force ? false : resume,
             language: 'zh',
             domainPreset: effectivePreset,
+            surveyMode,
             settings: currentSettings,
             signal: controller.signal,
           },
@@ -703,7 +714,8 @@ export default function App() {
       force: boolean,
       currentSettings: LlmSettings,
       resume = true,
-      presetOverride?: DomainPreset
+      presetOverride?: DomainPreset,
+      surveyMode = false
     ) => {
       try {
         const est = await estimatePaperCost(paperId, {
@@ -718,6 +730,7 @@ export default function App() {
             force,
             resume,
             presetOverride,
+            surveyMode,
             estimate: est,
           });
           return;
@@ -725,13 +738,24 @@ export default function App() {
       } catch {
         // Non-blocking: if estimate fails, proceed directly with analysis
       }
-      void startStreamingAnalysis(paperId, force, currentSettings, resume, presetOverride);
+      void startStreamingAnalysis(
+        paperId,
+        force,
+        currentSettings,
+        resume,
+        presetOverride,
+        surveyMode
+      );
     },
     [startStreamingAnalysis]
   );
 
   const openPaperById = useCallback(
-    async (paperId: string, incompleteMode: 'auto' | 'prompt' = 'auto') => {
+    async (
+      paperId: string,
+      incompleteMode: 'auto' | 'prompt' = 'auto',
+      surveyModeOverride?: boolean
+    ) => {
       streamAbortRef.current?.abort();
       quickTermAbortRef.current?.abort();
       setRevisionModalState({ open: false, target: 'flow_graph' });
@@ -753,6 +777,11 @@ export default function App() {
         setActivePaperDetail(detail);
         refreshPapers();
 
+        const effectiveSurveyFlag =
+          surveyModeOverride !== undefined
+            ? surveyModeOverride
+            : isSurveyPaperType(detail.paper.paper_type);
+
         if (!detail.analysis) {
           if (detail.partial_analysis) {
             setPartialAnalysis(detail.partial_analysis);
@@ -763,16 +792,32 @@ export default function App() {
               detail.paper.title || detail.paper.filename,
               false,
               settings,
-              true
+              true,
+              undefined,
+              effectiveSurveyFlag
             );
           } else {
             setIncompletePromptOpen(true);
           }
+        } else if (
+          surveyModeOverride === true &&
+          !isSurveyPaperType(detail.analysis.paper_meta.paper_type)
+        ) {
+          void requestAnalysisWithEstimateCheck(
+            paperId,
+            detail.paper.title || detail.paper.filename,
+            false,
+            settings,
+            false,
+            undefined,
+            true
+          );
         }
       } catch (err) {
         const diag = normalizeErrorDiagnostic(err, { defaultTitle: '加载论文详情失败' });
         setHomeDiagnostic(diag);
-        lastHomeRetryRef.current = () => openPaperById(paperId, incompleteMode);
+        lastHomeRetryRef.current = () =>
+          openPaperById(paperId, incompleteMode, surveyModeOverride);
       }
     },
     [refreshPapers, settings, requestAnalysisWithEstimateCheck]
@@ -812,7 +857,11 @@ export default function App() {
       try {
         const uploaded = await uploadPaper(file, controller.signal);
         if (controller.signal.aborted) return;
-        await openPaperById(uploaded.id, uploaded.cached_analysis ? 'prompt' : 'auto');
+        await openPaperById(
+          uploaded.id,
+          uploaded.cached_analysis && !importSurveyMode ? 'prompt' : 'auto',
+          importSurveyMode
+        );
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -828,7 +877,7 @@ export default function App() {
         }
       }
     },
-    [openPaperById]
+    [openPaperById, importSurveyMode]
   );
 
   const handleUploadFiles = useCallback(
@@ -871,7 +920,12 @@ export default function App() {
         const controller = new AbortController();
         importAbortRef.current = controller;
         try {
-          await uploadPaper(file, controller.signal);
+          const uploaded = await uploadPaper(file, controller.signal);
+          if (importSurveyMode) {
+            await setPaperSurveyMode(uploaded.id, true).catch(() => {
+              // Non-blocking for batch queue
+            });
+          }
           succeeded += 1;
         } catch (err) {
           if (
@@ -910,7 +964,7 @@ export default function App() {
         setHomeNotice(`批量导入完成：已成功入库 ${succeeded} 篇 PDF 论文，点击任意卡片即可开始精读。`);
       }
     },
-    [handleUploadFile, refreshPapers]
+    [handleUploadFile, refreshPapers, importSurveyMode]
   );
 
   const handleImportUrl = useCallback(
@@ -926,7 +980,11 @@ export default function App() {
       try {
         const uploaded = await importPaperByUrl(urlOrId, controller.signal);
         if (controller.signal.aborted) return;
-        await openPaperById(uploaded.id, uploaded.cached_analysis ? 'prompt' : 'auto');
+        await openPaperById(
+          uploaded.id,
+          uploaded.cached_analysis && !importSurveyMode ? 'prompt' : 'auto',
+          importSurveyMode
+        );
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -942,7 +1000,7 @@ export default function App() {
         }
       }
     },
-    [openPaperById]
+    [openPaperById, importSurveyMode]
   );
 
   // Global window drag-and-drop guard: prevents WebView2 from ever navigating to file:///
@@ -1433,16 +1491,78 @@ export default function App() {
     effectiveMeta?.domain ?? activePaperDetail?.paper.domain ?? 'ai_cs';
   const effectivePaperType =
     effectiveMeta?.paper_type ?? activePaperDetail?.paper.paper_type ?? null;
+  const effectiveIsSurveyMode = isSurveyPaperType(effectivePaperType);
   const effectiveSurveyOverview =
     activePaperDetail?.analysis?.survey_overview ?? partialAnalysis.survey_overview ?? null;
   const effectiveDomainProfile = useMemo(
-    () =>
-      getEffectiveUiProfile(
-        effectiveDomain,
-        effectiveSurveyOverview ? 'review_survey' : effectivePaperType
-      ),
-    [effectiveDomain, effectivePaperType, effectiveSurveyOverview]
+    () => getEffectiveUiProfile(effectiveDomain, effectivePaperType),
+    [effectiveDomain, effectivePaperType]
   );
+
+  const handleTogglePaperSurveyMode = useCallback(async () => {
+    if (!activePaperDetail || togglingSurveyMode || stageState.running) return;
+    const paperId = activePaperDetail.paper.id;
+    const nextMode = !effectiveIsSurveyMode;
+    setTogglingSurveyMode(true);
+    try {
+      const res = await setPaperSurveyMode(paperId, nextMode);
+      setActivePaperDetail((prev) => {
+        if (!prev || prev.paper.id !== paperId) return prev;
+        return {
+          ...prev,
+          paper: {
+            ...prev.paper,
+            paper_type: res.paper_type,
+          },
+          analysis: res.analysis ?? prev.analysis,
+          partial_analysis: prev.partial_analysis?.paper_meta
+            ? {
+                ...prev.partial_analysis,
+                paper_meta: {
+                  ...prev.partial_analysis.paper_meta,
+                  paper_type: res.paper_type,
+                },
+              }
+            : prev.partial_analysis,
+        };
+      });
+      setPartialAnalysis((prev) =>
+        prev.paper_meta
+          ? {
+              ...prev,
+              paper_meta: {
+                ...prev.paper_meta,
+                paper_type: res.paper_type,
+              },
+            }
+          : prev
+      );
+      setPapers((prev) =>
+        prev.map((p) => (p.id === paperId ? { ...p, paper_type: res.paper_type } : p))
+      );
+      if (res.survey_mode) {
+        showWorkbenchToast(
+          'ok',
+          res.analysis && !res.analysis.survey_overview
+            ? '已开启综述模式（可点击下方「AI 补生成方法族对比表」，或重新解析按综述全章重跑）'
+            : '已开启综述模式'
+        );
+      } else {
+        showWorkbenchToast('ok', '已切回常规论文模式');
+      }
+    } catch (err) {
+      const diag = normalizeErrorDiagnostic(err, { defaultTitle: '切换综述模式失败' });
+      showWorkbenchToast('err', diag.message || diag.title);
+    } finally {
+      setTogglingSurveyMode(false);
+    }
+  }, [
+    activePaperDetail,
+    togglingSurveyMode,
+    stageState.running,
+    effectiveIsSurveyMode,
+    showWorkbenchToast,
+  ]);
   const effectiveGraph =
     activePaperDetail?.analysis?.architecture_graph ?? partialAnalysis.architecture_graph ?? null;
   const effectiveInnovations = useMemo(
@@ -1598,6 +1718,7 @@ export default function App() {
             <p className="text-xs text-ink-500 dark:text-slate-400">
               单篇将自动打开并按「
               {DOMAIN_PRESET_OPTIONS.find((d) => d.id === domainPreset)?.shortLabel || '自动识别'}
+              {importSurveyMode ? ' · 综述模式' : ''}
               」启动流式解析；多篇将自动顺序批量入库
             </p>
           </div>
@@ -1615,6 +1736,8 @@ export default function App() {
           health={health}
           domainPreset={domainPreset}
           onChangeDomainPreset={handleChangeDomainPreset}
+          surveyMode={importSurveyMode}
+          onChangeSurveyMode={setImportSurveyMode}
           errorDiagnostic={homeDiagnostic}
           noticeMessage={homeNotice}
           onDismissError={() => setHomeDiagnostic(null)}
@@ -1651,7 +1774,13 @@ export default function App() {
             onToggleTermDrawer={() => setTermDrawerOpen((v) => !v)}
             onGoHome={handleGoHome}
             onOpenHistory={() => setHistoryOpen(true)}
-            onReanalyze={() => setReanalyzeConfirmOpen(true)}
+            onReanalyze={() => {
+              setReanalyzeSurveyMode(effectiveIsSurveyMode);
+              setReanalyzeConfirmOpen(true);
+            }}
+            isSurveyMode={effectiveIsSurveyMode}
+            togglingSurveyMode={togglingSurveyMode}
+            onToggleSurveyMode={() => void handleTogglePaperSurveyMode()}
             onOpenRevision={
               activePaperDetail.analysis && !stageState.running
                 ? () => handleOpenRevision('auto')
@@ -1750,7 +1879,9 @@ export default function App() {
                     activePaperDetail.paper.id,
                     !canResumeCurrentPaper,
                     settings,
-                    canResumeCurrentPaper
+                    canResumeCurrentPaper,
+                    undefined,
+                    effectiveIsSurveyMode
                   )
                 }
                 onUploadLocal={handleGoHome}
@@ -1912,7 +2043,9 @@ export default function App() {
                               activePaperDetail.paper.id,
                               false,
                               settings,
-                              true
+                              true,
+                              undefined,
+                              effectiveIsSurveyMode
                             )
                           }
                           onRestartAnalysis={() =>
@@ -1920,7 +2053,9 @@ export default function App() {
                               activePaperDetail.paper.id,
                               true,
                               settings,
-                              false
+                              false,
+                              undefined,
+                              effectiveIsSurveyMode
                             )
                           }
                           onOpenSettings={() => setSettingsOpen(true)}
@@ -2102,7 +2237,6 @@ export default function App() {
             }
             domain={effectiveDomain}
             paperType={effectivePaperType}
-            hasSurveyOverview={Boolean(effectiveSurveyOverview)}
             settings={settings}
             canUndo={Boolean(activePaperDetail.can_undo)}
             revisionHistoryCount={activePaperDetail.revision_history_count ?? 0}
@@ -2234,7 +2368,8 @@ export default function App() {
                     target.force,
                     settings,
                     target.resume,
-                    target.presetOverride
+                    target.presetOverride,
+                    Boolean(target.surveyMode)
                   );
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
@@ -2325,7 +2460,9 @@ export default function App() {
                           targetTitle,
                           true,
                           settings,
-                          false
+                          false,
+                          undefined,
+                          effectiveIsSurveyMode
                         );
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-800 dark:text-slate-200 transition-colors"
@@ -2345,7 +2482,9 @@ export default function App() {
                           targetTitle,
                           false,
                           settings,
-                          true
+                          true,
+                          undefined,
+                          effectiveIsSurveyMode
                         );
                       }}
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
@@ -2367,7 +2506,9 @@ export default function App() {
                         targetTitle,
                         true,
                         settings,
-                        false
+                        false,
+                        undefined,
+                        effectiveIsSurveyMode
                       );
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
@@ -2425,6 +2566,37 @@ export default function App() {
                     </option>
                   ))}
                 </select>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-500 dark:text-slate-400 shrink-0">
+                  综述模式（全章分层 + 对比表）
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reanalyzeSurveyMode}
+                  onClick={() => setReanalyzeSurveyMode((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                    reanalyzeSurveyMode
+                      ? 'bg-teal-50 dark:bg-teal-500/20 border-teal-300 dark:border-teal-500/50 text-teal-800 dark:text-teal-200'
+                      : 'bg-white dark:bg-slate-800 border-paper-300 dark:border-slate-600 text-ink-600 dark:text-slate-300'
+                  }`}
+                >
+                  <span>{reanalyzeSurveyMode ? '已开启' : '自动识别'}</span>
+                  <span
+                    className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${
+                      reanalyzeSurveyMode
+                        ? 'bg-teal-600 dark:bg-teal-400'
+                        : 'bg-paper-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-sm transition-transform ${
+                        reanalyzeSurveyMode ? 'translate-x-3' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                </button>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-ink-500 dark:text-slate-400">思考强度 / 视觉模式</span>
@@ -2506,7 +2678,14 @@ export default function App() {
                 onClick={() => {
                   const targetId = activePaperDetail.paper.id;
                   setReanalyzeConfirmOpen(false);
-                  startStreamingAnalysis(targetId, true, settings, false, domainPreset);
+                  startStreamingAnalysis(
+                    targetId,
+                    true,
+                    settings,
+                    false,
+                    domainPreset,
+                    reanalyzeSurveyMode
+                  );
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
               >

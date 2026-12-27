@@ -22,6 +22,7 @@ from backend.config import (
     has_env_gemini,
 )
 from backend.parsers.pymupdf_parser import PDFCorruptedError, PDFEncryptedError, PyMuPDFParser
+from backend.pipeline.domain_profiles import get_domain_profile, is_survey_paper_type
 from backend.pipeline.extractor import (
     analyze_paper_stream,
     chat_with_paper,
@@ -55,6 +56,8 @@ from backend.schemas import (
     PaperEstimateResponse,
     PaperListItem,
     PaperMetaUpdateRequest,
+    PaperModeUpdateRequest,
+    PaperModeUpdateResponse,
     PaperReviseRequest,
     PaperReviseResponse,
     PaperReviseUndoResponse,
@@ -468,6 +471,44 @@ async def update_paper_meta(
     return _record_to_list_item(updated)
 
 
+@app.patch("/api/papers/{paper_id}/mode", response_model=PaperModeUpdateResponse)
+async def update_paper_mode(
+    paper_id: str,
+    payload: PaperModeUpdateRequest,
+) -> PaperModeUpdateResponse:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    domain = (
+        (record.get("analysis") or {}).get("paper_meta", {}).get("domain")
+        if isinstance(record.get("analysis"), dict)
+        else record.get("domain")
+    )
+    fallback_paper_type = get_domain_profile(domain, fallback="ai_cs").default_paper_type
+    updated = db.update_paper_survey_mode(
+        paper_id,
+        survey_mode=payload.survey_mode,
+        fallback_paper_type=fallback_paper_type,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    effective_paper_type = str(
+        (
+            updated["analysis"]["paper_meta"]["paper_type"]
+            if isinstance(updated.get("analysis"), dict)
+            and isinstance(updated["analysis"].get("paper_meta"), dict)
+            else updated.get("paper_type")
+        )
+        or fallback_paper_type
+    )
+    return PaperModeUpdateResponse(
+        paper_id=paper_id,
+        paper_type=effective_paper_type,
+        survey_mode=is_survey_paper_type(effective_paper_type),
+        analysis=updated.get("analysis"),
+    )
+
+
 @app.post("/api/papers/{paper_id}/estimate", response_model=PaperEstimateResponse)
 async def estimate_paper_cost(
     paper_id: str,
@@ -698,7 +739,14 @@ async def analyze_paper(
         raise HTTPException(status_code=404, detail="论文不存在。")
 
     # Fast path: cached analysis returned directly via SSE `done` event
-    if not body.force and record.get("analysis") is not None:
+    # Bypass cache if user explicitly enabled survey_mode=True on an old non-survey cached analysis
+    cached_paper_type = (
+        record["analysis"].get("paper_meta", {}).get("paper_type")
+        if isinstance(record.get("analysis"), dict) and isinstance(record["analysis"].get("paper_meta"), dict)
+        else record.get("paper_type")
+    )
+    survey_cache_mismatch = bool(body.survey_mode and not is_survey_paper_type(cached_paper_type))
+    if not body.force and record.get("analysis") is not None and not survey_cache_mismatch:
         cached_analysis = record["analysis"]
 
         async def cached_stream() -> AsyncIterator[str]:
@@ -739,6 +787,7 @@ async def analyze_paper(
                 resume=body.resume,
                 force=body.force,
                 domain_preset=body.domain_preset,
+                survey_mode=body.survey_mode,
                 cancel_check=request.is_disconnected,
             ):
                 yield chunk

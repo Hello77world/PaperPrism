@@ -564,7 +564,14 @@ def _is_demo_record_fresh(record: dict[str, Any] | None, *, required_snippets: t
     valid_ids = set(blocks.keys())
     analysis = record["analysis"]
     usage_stats = analysis.get("usage_stats")
-    if not usage_stats or usage_stats.get("actual_reasoning_effort") != "medium":
+    if (
+        not usage_stats
+        or not usage_stats.get("actual_reasoning_effort")
+        or (
+            usage_stats.get("provider") == "demo"
+            and usage_stats.get("actual_reasoning_effort") != "medium"
+        )
+    ):
         return False
 
     nodes = analysis.get("architecture_graph", {}).get("nodes", [])

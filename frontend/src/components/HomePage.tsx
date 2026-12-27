@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookMarked,
+  BookOpenCheck,
   Clock,
   Compass,
   FileText,
@@ -58,6 +59,8 @@ interface HomePageProps {
   health: HealthResponse | null;
   domainPreset: DomainPreset;
   onChangeDomainPreset: (preset: DomainPreset) => void;
+  surveyMode: boolean;
+  onChangeSurveyMode: (next: boolean) => void;
   errorDiagnostic: ErrorDiagnostic | null;
   noticeMessage?: string | null;
   onDismissError: () => void;
@@ -160,6 +163,8 @@ export function HomePage({
   health,
   domainPreset,
   onChangeDomainPreset,
+  surveyMode,
+  onChangeSurveyMode,
   errorDiagnostic,
   noticeMessage,
   onDismissError,
@@ -720,6 +725,61 @@ export function HomePage({
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Survey Mode Toggle */}
+          <div
+            className={`rounded-xl border px-2.5 py-2 transition-colors ${
+              surveyMode
+                ? 'border-teal-300 dark:border-teal-500/50 bg-teal-50/75 dark:bg-teal-950/35'
+                : 'border-paper-200 dark:border-slate-800 bg-paper-50/75 dark:bg-slate-800/50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <BookOpenCheck
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    surveyMode
+                      ? 'text-teal-600 dark:text-teal-400'
+                      : 'text-ink-500 dark:text-slate-400'
+                  }`}
+                />
+                <span className="text-[11.5px] font-semibold text-ink-800 dark:text-slate-200 truncate">
+                  综述模式
+                </span>
+                <span
+                  className={`px-1.5 py-0 rounded-full text-[9.5px] font-medium whitespace-nowrap ${
+                    surveyMode
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-paper-200/80 dark:bg-slate-700 text-ink-500 dark:text-slate-400'
+                  }`}
+                >
+                  {surveyMode ? '已开启' : '自动'}
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={surveyMode}
+                aria-label="切换导入论文综述模式"
+                disabled={Boolean(busyAction)}
+                onClick={() => onChangeSurveyMode(!surveyMode)}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                  surveyMode
+                    ? 'bg-teal-600 dark:bg-teal-500'
+                    : 'bg-paper-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                    surveyMode ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+            <p className="text-[10px] text-ink-500 dark:text-slate-400 leading-relaxed mt-1">
+              开启后强制按综述全章分层解析，生成分类图谱、综述洞察与主流方法族横向对比表
+            </p>
           </div>
         </div>
 

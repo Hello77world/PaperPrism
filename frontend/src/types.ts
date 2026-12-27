@@ -145,6 +145,13 @@ export interface PaperMetaUpdateRequest {
   is_favorite?: boolean;
 }
 
+export interface PaperModeUpdateResponse {
+  paper_id: string;
+  paper_type: PaperType;
+  survey_mode: boolean;
+  analysis: PaperAnalysisResult | null;
+}
+
 export type ExplainSelectionMode = 'explain' | 'translate';
 
 export interface ExplainSelectionRequest {

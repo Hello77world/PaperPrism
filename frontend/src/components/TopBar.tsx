@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  BookOpenCheck,
   Check,
   ChevronDown,
   Coins,
@@ -55,6 +56,9 @@ interface TopBarProps {
   onGoHome: () => void;
   onOpenHistory: () => void;
   onReanalyze: () => void;
+  isSurveyMode?: boolean;
+  togglingSurveyMode?: boolean;
+  onToggleSurveyMode?: () => void;
   onOpenRevision?: () => void;
   canUndoRevision?: boolean;
   revisionHistoryCount?: number;
@@ -158,6 +162,9 @@ export function TopBar({
   onGoHome,
   onOpenHistory,
   onReanalyze,
+  isSurveyMode = false,
+  togglingSurveyMode = false,
+  onToggleSurveyMode,
   onOpenRevision,
   canUndoRevision = false,
   revisionHistoryCount = 0,
@@ -592,6 +599,52 @@ export function TopBar({
               </div>
             )}
           </div>
+        )}
+
+        {onToggleSurveyMode && paper && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isSurveyMode}
+            disabled={stageState.running || togglingSurveyMode}
+            onClick={onToggleSurveyMode}
+            className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+              isSurveyMode
+                ? 'border-teal-300 dark:border-teal-500/50 bg-teal-50/90 dark:bg-teal-500/20 text-teal-800 dark:text-teal-200 hover:bg-teal-100/80 dark:hover:bg-teal-500/30'
+                : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700'
+            }`}
+            title={
+              isSurveyMode
+                ? '综述模式已开启（点击切回常规论文模式；重新解析时也将沿用综述全章分层解析）'
+                : '点击开启综述模式（即时切换综述精读与方法族对比表视图；重新解析时将按综述全章分层解析）'
+            }
+          >
+            {togglingSurveyMode ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-teal-600 dark:text-teal-400" />
+            ) : (
+              <BookOpenCheck
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isSurveyMode
+                    ? 'text-teal-600 dark:text-teal-400'
+                    : 'text-ink-400 dark:text-slate-400'
+                }`}
+              />
+            )}
+            <span className="hidden lg:inline">综述模式</span>
+            <span
+              className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+                isSurveyMode
+                  ? 'bg-teal-600 dark:bg-teal-400'
+                  : 'bg-paper-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-sm transition-transform ${
+                  isSurveyMode ? 'translate-x-3' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+          </button>
         )}
 
         {onOpenRevision && analysis && !stageState.running && (

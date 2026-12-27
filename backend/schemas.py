@@ -419,6 +419,17 @@ class PaperMetaUpdateRequest(BaseModel):
     is_favorite: bool | None = None
 
 
+class PaperModeUpdateRequest(BaseModel):
+    survey_mode: bool
+
+
+class PaperModeUpdateResponse(BaseModel):
+    paper_id: str
+    paper_type: str
+    survey_mode: bool
+    analysis: PaperAnalysisResult | None = None
+
+
 class DemoPaperOption(BaseModel):
     id: str
     title: str
@@ -538,6 +549,7 @@ class AnalyzeRequest(BaseModel):
     resume: bool = True
     language: str = "zh"
     domain_preset: str = "auto"
+    survey_mode: bool = False
 
     @field_validator("domain_preset", mode="before")
     @classmethod

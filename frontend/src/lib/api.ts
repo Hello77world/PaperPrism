@@ -19,6 +19,7 @@ import type {
   PaperDetailResponse,
   PaperListItem,
   PaperMetaUpdateRequest,
+  PaperModeUpdateResponse,
   PaperUploadResponse,
   PartialPaperAnalysis,
   RevisePaperRequest,
@@ -350,6 +351,21 @@ export async function updatePaperMeta(
   return (await res.json()) as PaperListItem;
 }
 
+export async function setPaperSurveyMode(
+  paperId: string,
+  surveyMode: boolean
+): Promise<PaperModeUpdateResponse> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/mode`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ survey_mode: surveyMode }),
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '切换综述模式失败'));
+  }
+  return (await res.json()) as PaperModeUpdateResponse;
+}
+
 export async function explainPaperSelection(
   paperId: string,
   payload: ExplainSelectionRequest,
@@ -607,6 +623,7 @@ export async function analyzePaperStream(
     resume?: boolean;
     language?: 'zh' | 'en';
     domainPreset?: DomainPreset;
+    surveyMode?: boolean;
     settings: LlmSettings;
     signal?: AbortSignal;
   },
@@ -624,6 +641,7 @@ export async function analyzePaperStream(
       resume: options.resume ?? true,
       language: options.language ?? 'zh',
       domain_preset: options.domainPreset ?? 'auto',
+      survey_mode: Boolean(options.surveyMode),
     }),
     signal: options.signal,
   });

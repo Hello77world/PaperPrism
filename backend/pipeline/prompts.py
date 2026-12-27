@@ -36,15 +36,23 @@ def _format_paper_type_bullets(types: tuple[str, ...]) -> str:
     return "\n".join(lines)
 
 
-def build_stage1_system_prompt(domain_preset: str = "auto") -> str:
+def build_stage1_system_prompt(domain_preset: str = "auto", survey_mode: bool = False) -> str:
     preset = normalize_domain_preset(domain_preset)
+    survey_override_note = (
+        "\n【用户已手动开启「综述模式（Survey Mode）」】\n"
+        "- 本论文已由用户指定为综述/领域评述类论文：`paper_meta.paper_type` **必须固定填写 `\"review_survey\"`**！\n"
+        "- `core_problem` 请概括「综述聚焦的核心问题域与研究边界」；`core_method` 请概括「本文提出的分类框架与综述组织脉络」；\n"
+        "- `glossary_and_symbols` 优先全面覆盖范式名称、分类维度术语、主流代表模型/方法缩写与核心评测基准（推荐 14–24 条）。\n"
+        if survey_mode
+        else ""
+    )
     if preset == "auto":
         all_types_bullets = _format_paper_type_bullets(VALID_PAPER_TYPES)
         return f"""你是一位严谨的跨学科顶级学术期刊与顶会审稿人、论文精读专家。
 你的任务是基于带区块编号（格式如 [p1_b0]）的论文原文，首先准确判断该论文所属学科领域 `paper_meta.domain`，并快速提炼论文元信息（`paper_meta`）以及核心术语与关键符号/缩写表（`glossary_and_symbols`）。
 
 {AUTO_DOMAIN_CLASSIFICATION_GUIDE}
-
+{survey_override_note}
 【严格规则】
 1. 必须仅输出合法的 JSON 对象，不要包含任何额外的解释文本。
 2. 所有引用的 `first_anchor` 必须是原文中真实存在的区块 ID（例如 "p1_b3"），严禁编造不存在的 ID。
@@ -64,7 +72,7 @@ def build_stage1_system_prompt(domain_preset: str = "auto") -> str:
     return f"""{profile.reviewer_role_zh}
 当前指定学科领域为「{profile.name_zh}」（`domain = "{profile.id}"`）。
 你的任务是基于带区块编号（格式如 [p1_b0]）的论文原文，快速提炼论文元信息（`paper_meta`）以及核心术语与关键符号/缩写表（`glossary_and_symbols`）。
-
+{survey_override_note}
 【严格规则】
 1. 必须仅输出合法的 JSON 对象，不要包含任何额外的解释文本。
 2. `paper_meta.domain` 必须固定填写 `"{profile.id}"`。
@@ -84,6 +92,7 @@ def build_stage1_user_prompt(
     language: str = "zh",
     domain_preset: str = "auto",
     candidate_terms_hint: str = "",
+    survey_mode: bool = False,
 ) -> str:
     preset = normalize_domain_preset(domain_preset)
     lang_hint = (
@@ -93,12 +102,17 @@ def build_stage1_user_prompt(
     )
     if preset == "auto":
         domain_schema = '"ai_cs | biomed | phys_chem_mat | engineering | econ_social | general"'
-        paper_type_schema = " | ".join(VALID_PAPER_TYPES)
+        paper_type_schema = "review_survey" if survey_mode else " | ".join(VALID_PAPER_TYPES)
     else:
         profile = get_domain_profile(preset)
         domain_schema = f'"{profile.id}"'
-        paper_type_schema = " | ".join(profile.preferred_paper_types)
+        paper_type_schema = "review_survey" if survey_mode else " | ".join(profile.preferred_paper_types)
 
+    survey_hint = (
+        "\n【综述模式已开启】请务必将 paper_type 设为 \"review_survey\"，并重点提炼综述问题边界、分类框架与各流派核心术语/基准。\n"
+        if survey_mode
+        else ""
+    )
     hint_block = (
         f"\n【全文扫描到的高频缩写与候选术语参考（仅作防遗漏核对，请筛选真正对理解本文有价值的条目收录，剔除无关通用词）】\n"
         f"{candidate_terms_hint}\n"
@@ -107,7 +121,7 @@ def build_stage1_user_prompt(
     )
 
     return f"""{lang_hint}
-
+{survey_hint}
 请输出如下 JSON Schema（严格保持字段名一致）：
 {{
   "paper_meta": {{

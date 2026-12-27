@@ -1574,12 +1574,8 @@ function ArchGraphInner({
 }: ArchCanvasBodyProps) {
   const { fitView } = useReactFlow();
   const domainProfile = useMemo(
-    () =>
-      getEffectiveUiProfile(
-        domain,
-        graph?.diagram_mode === 'survey_taxonomy' ? 'review_survey' : paperType
-      ),
-    [domain, graph?.diagram_mode, paperType]
+    () => getEffectiveUiProfile(domain, paperType),
+    [domain, paperType]
   );
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);

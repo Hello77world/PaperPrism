@@ -81,10 +81,10 @@ export function InnovationPanel({
   onReviseSurveyOverview,
   isStreaming,
 }: InnovationPanelProps) {
-  const isSurvey = isSurveyPaperType(paperType) || Boolean(surveyOverview);
+  const isSurvey = isSurveyPaperType(paperType);
   const profile = useMemo(
-    () => getEffectiveUiProfile(domain, isSurvey ? 'review_survey' : paperType),
-    [domain, isSurvey, paperType]
+    () => getEffectiveUiProfile(domain, paperType),
+    [domain, paperType]
   );
 
   const hasSurveyTableData = Boolean(

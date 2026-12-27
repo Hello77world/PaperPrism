@@ -864,6 +864,7 @@ def sanitize_stage1(
     arxiv_id: str | None,
     blocks: dict[str, dict[str, Any]],
     domain_preset: str = "auto",
+    survey_mode: bool = False,
     source_type: str | None = None,
     source_id: str | None = None,
     source_url: str | None = None,
@@ -884,9 +885,13 @@ def sanitize_stage1(
             )
 
     profile = get_domain_profile(resolved_domain)
-    paper_type = normalize_paper_type_value(
-        raw_meta.get("paper_type"),
-        fallback=profile.default_paper_type,
+    paper_type = (
+        "review_survey"
+        if survey_mode
+        else normalize_paper_type_value(
+            raw_meta.get("paper_type"),
+            fallback=profile.default_paper_type,
+        )
     )
 
     authors_raw = raw_meta.get("authors")
@@ -1453,6 +1458,7 @@ async def analyze_paper_stream(
     resume: bool = True,
     force: bool = False,
     domain_preset: str = "auto",
+    survey_mode: bool = False,
     cancel_check: Any = None,
     llm_client: UnifiedLLMClient | None = None,
 ) -> AsyncIterator[str]:
@@ -1488,6 +1494,11 @@ async def analyze_paper_stream(
             else None
         )
     )
+    partial_paper_type = (
+        str(existing_partial.get("paper_meta", {}).get("paper_type") or "")
+        if isinstance(existing_partial, dict) and isinstance(existing_partial.get("paper_meta"), dict)
+        else ""
+    )
     can_resume_stage1 = (
         (not force)
         and resume
@@ -1496,6 +1507,7 @@ async def analyze_paper_stream(
         and existing_partial.get("provider") == llm_config.provider
         and existing_partial.get("model") == llm_config.model
         and partial_preset == normalized_preset
+        and ((not survey_mode) or is_survey_paper_type(partial_paper_type))
     )
 
     try:
@@ -1560,9 +1572,13 @@ async def analyze_paper_stream(
                 db.clear_partial_analysis(paper_id)
 
             stage1_msg = (
-                "Stage 1/2：正在自动识别学科领域并提炼论文速览与核心术语/符号..."
-                if normalized_preset == "auto"
-                else get_domain_profile(normalized_preset).sse_stage1_msg
+                "Stage 1/2（综述模式）：正在提炼综述范围、分类框架与核心术语/基准..."
+                if survey_mode
+                else (
+                    "Stage 1/2：正在自动识别学科领域并提炼论文速览与核心术语/符号..."
+                    if normalized_preset == "auto"
+                    else get_domain_profile(normalized_preset).sse_stage1_msg
+                )
             )
             if is_scanned_doc and scanned_images_b64:
                 stage1_msg = f"Stage 1/2（扫描版 PDF 已自动启用视觉直读模式，正在阅读 {len(scanned_images_b64)} 页图像）..."
@@ -1591,12 +1607,13 @@ async def analyze_paper_stream(
             async for kind, payload in _run_stage_streaming(
                 client,
                 config=llm_config,
-                system_prompt=build_stage1_system_prompt(normalized_preset),
+                system_prompt=build_stage1_system_prompt(normalized_preset, survey_mode=survey_mode),
                 user_prompt=build_stage1_user_prompt(
                     stage1_context,
                     language=language,
                     domain_preset=normalized_preset,
                     candidate_terms_hint=candidate_terms_hint,
+                    survey_mode=survey_mode,
                 ),
                 images_b64=scanned_images_b64 if (is_scanned_doc and scanned_images_b64) else None,
                 stage_name="stage1",
@@ -1632,6 +1649,7 @@ async def analyze_paper_stream(
                 arxiv_id=paper_record.get("arxiv_id"),
                 blocks=blocks,
                 domain_preset=normalized_preset,
+                survey_mode=survey_mode,
                 source_type=paper_record.get("source_type"),
                 source_id=paper_record.get("source_id"),
                 source_url=paper_record.get("source_url"),

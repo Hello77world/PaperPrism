@@ -194,6 +194,7 @@ def init_db(db_path: Path | None = None) -> None:
                 domain TEXT,
                 domain_preset TEXT,
                 paper_type TEXT,
+                previous_paper_type TEXT,
                 source_type TEXT,
                 source_id TEXT,
                 source_url TEXT,
@@ -265,6 +266,8 @@ def init_db(db_path: Path | None = None) -> None:
             conn.execute("ALTER TABLE papers ADD COLUMN domain_preset TEXT")
         if "paper_type" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN paper_type TEXT")
+        if "previous_paper_type" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN previous_paper_type TEXT")
         if "source_type" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN source_type TEXT")
         if "source_id" not in cols:
@@ -638,6 +641,73 @@ def update_paper_user_meta(
             WHERE id = ?
             """,
             (json.dumps(new_tags, ensure_ascii=False), 1 if new_fav else 0, now, paper_id),
+        )
+        conn.commit()
+    return get_paper(paper_id, db_path=db_path)
+
+
+def update_paper_survey_mode(
+    paper_id: str,
+    *,
+    survey_mode: bool,
+    fallback_paper_type: str = "architecture",
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Atomically toggle Survey Mode (paper_type='review_survey') while remembering the prior non-survey type."""
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT paper_type, previous_paper_type, analysis_json, partial_json FROM papers WHERE id = ?",
+            (paper_id,),
+        ).fetchone()
+        if row is None:
+            return None
+
+        analysis = json.loads(row["analysis_json"]) if row["analysis_json"] else None
+        partial = json.loads(row["partial_json"]) if row["partial_json"] else None
+
+        current_type = str(
+            (analysis.get("paper_meta", {}).get("paper_type") if isinstance(analysis, dict) and isinstance(analysis.get("paper_meta"), dict) else None)
+            or row["paper_type"]
+            or ""
+        ).strip()
+        prev_type = str(row["previous_paper_type"] or "").strip()
+
+        if survey_mode:
+            if current_type and current_type.lower() != "review_survey":
+                prev_type = current_type
+            new_type = "review_survey"
+        else:
+            if prev_type and prev_type.lower() != "review_survey":
+                new_type = prev_type
+            elif current_type and current_type.lower() != "review_survey":
+                new_type = current_type
+            else:
+                new_type = fallback_paper_type
+
+        if isinstance(analysis, dict) and isinstance(analysis.get("paper_meta"), dict):
+            analysis["paper_meta"]["paper_type"] = new_type
+        if isinstance(partial, dict) and isinstance(partial.get("paper_meta"), dict):
+            partial["paper_meta"]["paper_type"] = new_type
+
+        conn.execute(
+            """
+            UPDATE papers
+            SET paper_type = ?,
+                previous_paper_type = ?,
+                analysis_json = ?,
+                partial_json = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                new_type,
+                prev_type or None,
+                json.dumps(analysis, ensure_ascii=False) if analysis is not None else None,
+                json.dumps(partial, ensure_ascii=False) if partial is not None else None,
+                now,
+                paper_id,
+            ),
         )
         conn.commit()
     return get_paper(paper_id, db_path=db_path)

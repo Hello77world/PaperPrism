@@ -3951,6 +3951,205 @@ def test_survey_targeted_revision_undo_and_chat_followups(
     assert not any("消融实验" in f for f in followups)
 
 
+def test_manual_survey_mode_toggle_and_analyze_force_override(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. 404 for nonexistent paper
+    assert client.patch("/api/papers/no-such-paper/mode", json={"survey_mode": True}).status_code == 404
+
+    # 2. Unanalyzed uploaded paper supports toggling survey_mode cleanly
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("pending_mode_test.pdf", _make_sample_pdf_bytes("Pending Mode Test"), "application/pdf")},
+    )
+    assert up.status_code == 200
+    pending_id = up.json()["id"]
+
+    p_on = client.patch(f"/api/papers/{pending_id}/mode", json={"survey_mode": True})
+    assert p_on.status_code == 200
+    assert p_on.json() == {
+        "paper_id": pending_id,
+        "paper_type": "review_survey",
+        "survey_mode": True,
+        "analysis": None,
+    }
+    assert client.get(f"/api/papers/{pending_id}").json()["paper"]["paper_type"] == "review_survey"
+
+    p_off = client.patch(f"/api/papers/{pending_id}/mode", json={"survey_mode": False})
+    assert p_off.status_code == 200
+    assert p_off.json()["survey_mode"] is False
+    assert p_off.json()["paper_type"] != "review_survey"
+    assert p_off.json()["analysis"] is None
+
+    # 3. Analyzed paper (demo-gsca-v1, initially paper_type="architecture"): toggle ON -> review_survey, OFF -> restores "architecture"
+    demo_id = client.post("/api/papers/demo").json()["id"]
+    assert client.get(f"/api/papers/{demo_id}").json()["analysis"]["paper_meta"]["paper_type"] == "architecture"
+
+    d_on = client.patch(f"/api/papers/{demo_id}/mode", json={"survey_mode": True})
+    assert d_on.status_code == 200
+    d_on_body = d_on.json()
+    assert d_on_body["paper_type"] == "review_survey"
+    assert d_on_body["survey_mode"] is True
+    assert d_on_body["analysis"]["paper_meta"]["paper_type"] == "review_survey"
+    # Persisted across GET detail & GET list
+    assert client.get(f"/api/papers/{demo_id}").json()["analysis"]["paper_meta"]["paper_type"] == "review_survey"
+    listed = {p["id"]: p for p in client.get("/api/papers").json()}
+    assert listed[demo_id]["paper_type"] == "review_survey"
+
+    d_off = client.patch(f"/api/papers/{demo_id}/mode", json={"survey_mode": False})
+    assert d_off.status_code == 200
+    assert d_off.json()["paper_type"] == "architecture"
+    assert d_off.json()["survey_mode"] is False
+    assert d_off.json()["analysis"]["paper_meta"]["paper_type"] == "architecture"
+    assert client.get(f"/api/papers/{demo_id}").json()["analysis"]["paper_meta"]["paper_type"] == "architecture"
+
+    # 4. POST /api/papers/{id}/analyze with force=False & survey_mode=True bypasses non-survey cache and forces review_survey
+    detail_demo = client.get(f"/api/papers/{demo_id}").json()
+    real_bid = next(iter(detail_demo["blocks"].keys()))
+    captured: list[dict[str, str]] = []
+
+    class FakeForcedSurveyLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            captured.append({"sys": system_prompt, "usr": user_prompt})
+            if len(captured) == 1:
+                # Deliberately return non-survey paper_type to verify backend enforces review_survey when survey_mode=True
+                return (
+                    {
+                        "paper_meta": {
+                            "title": "GSCA Forced Survey Test",
+                            "authors": ["Author"],
+                            "domain": "ai_cs",
+                            "paper_type": "architecture",
+                            "one_line_summary": "强制综述模式解析测试。",
+                            "core_problem": "综述问题域。",
+                            "core_method": "综述分类脉络。",
+                        },
+                        "key_visual_refs": [],
+                        "glossary_and_symbols": [
+                            {
+                                "id": "term_1",
+                                "term": "GSCA",
+                                "kind": "paper_term",
+                                "plain_meaning": "门控稀疏注意力",
+                                "context_meaning": "核心范式",
+                                "first_anchor": real_bid,
+                            }
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=200, completion_tokens=100, total_tokens=300),
+                )
+            return (
+                {
+                    "architecture_graph": {
+                        "diagram_title": "综述分类图谱",
+                        "diagram_mode": "survey_taxonomy",
+                        "nodes": [
+                            {
+                                "id": "n1",
+                                "label": "核心主题",
+                                "diff_tag": "io",
+                                "group": "问题域",
+                                "param_state": "none",
+                                "in_shape": "N/A",
+                                "out_shape": "N/A",
+                                "summary": "主题节点",
+                                "anchor_ids": [real_bid],
+                            },
+                            {
+                                "id": "n2",
+                                "label": "稀疏路线",
+                                "diff_tag": "proposed",
+                                "group": "方法流派",
+                                "param_state": "none",
+                                "in_shape": "N/A",
+                                "out_shape": "N/A",
+                                "summary": "稀疏流派",
+                                "anchor_ids": [real_bid],
+                            },
+                        ],
+                        "edges": [{"id": "e1", "source": "n1", "target": "n2", "kind": "flow", "label": "分类"}],
+                    },
+                    "innovations": [
+                        {
+                            "id": "inn_1",
+                            "category": "taxonomy",
+                            "title": "稀疏注意力路线梳理",
+                            "claim": "总结稀疏注意力核心路线。",
+                            "diff_from_baseline": "对比稠密基线。",
+                            "related_node_ids": ["n1", "n2"],
+                            "ablation_evidence": "Table 1 对比汇总。",
+                            "status": "verified",
+                            "verification_reason": "多篇文献对比支撑。",
+                            "claim_anchors": [real_bid],
+                            "ablation_anchors": [],
+                        }
+                    ],
+                    "survey_overview": {
+                        "taxonomy_summary": "围绕稀疏注意力进行分类对比。",
+                        "method_families": [
+                            {
+                                "id": "fam_1",
+                                "family_name": "内容路由稀疏",
+                                "core_idea": "自适应打分选 Top-k",
+                                "representative_works": ["GSCA"],
+                                "pros": "检索精度高",
+                                "cons": "短序列有轻微开销",
+                                "best_for": "128k 长上下文",
+                                "evidence_anchor": real_bid,
+                            }
+                        ],
+                        "open_challenges": ["跨模态视频长序列泛化"],
+                    },
+                },
+                TokenUsage(prompt_tokens=300, completion_tokens=200, total_tokens=500),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeForcedSurveyLLM())
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-sm", "X-LLM-Model": "deepseek-chat"}
+
+    # Even with force=False, survey_mode=True bypasses the old non-survey cache
+    sse1 = client.post(
+        f"/api/papers/{demo_id}/analyze",
+        headers=headers,
+        json={"force": False, "survey_mode": True, "language": "zh"},
+    )
+    assert sse1.status_code == 200
+    ev1 = _parse_sse_events(sse1.text)
+    assert ev1[-1][0] == "done"
+    assert ev1[-1][1]["cached"] is False
+    assert len(captured) == 2
+    assert "综述模式" in captured[0]["sys"]
+    assert "survey_taxonomy" in captured[1]["sys"]
+    assert "综述完整章节大纲" in captured[1]["usr"]
+    final_a = ev1[-1][1]["analysis"]
+    assert final_a["paper_meta"]["paper_type"] == "review_survey"
+    assert final_a["architecture_graph"]["diagram_mode"] == "survey_taxonomy"
+    assert final_a["survey_overview"] is not None
+    assert len(final_a["survey_overview"]["method_families"]) == 1
+
+    # Subsequent call with force=False & survey_mode=True hits the survey cache cleanly (no extra LLM call)
+    sse2 = client.post(
+        f"/api/papers/{demo_id}/analyze",
+        headers=headers,
+        json={"force": False, "survey_mode": True, "language": "zh"},
+    )
+    assert sse2.status_code == 200
+    ev2 = _parse_sse_events(sse2.text)
+    assert len(ev2) == 1
+    assert ev2[0][0] == "done"
+    assert ev2[0][1]["cached"] is True
+    assert len(captured) == 2
+
+
+
 
 
 

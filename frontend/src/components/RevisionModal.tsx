@@ -35,7 +35,6 @@ interface RevisionModalProps {
   paperTitle: string;
   domain?: string | null;
   paperType?: string | null;
-  hasSurveyOverview?: boolean;
   settings: LlmSettings;
   canUndo: boolean;
   revisionHistoryCount: number;
@@ -153,7 +152,6 @@ export function RevisionModal({
   paperTitle,
   domain,
   paperType,
-  hasSurveyOverview = false,
   settings,
   canUndo,
   revisionHistoryCount,
@@ -164,7 +162,7 @@ export function RevisionModal({
   onUndoRevision,
   onOpenSettings,
 }: RevisionModalProps) {
-  const isSurvey = isSurveyPaperType(paperType) || hasSurveyOverview;
+  const isSurvey = isSurveyPaperType(paperType);
   const domainProfile = useMemo(
     () => getEffectiveUiProfile(domain, paperType),
     [domain, paperType]
