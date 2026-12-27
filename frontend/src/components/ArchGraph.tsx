@@ -101,7 +101,20 @@ interface ArchGraphProps {
 }
 
 type LayoutDirection = 'LR' | 'TB';
-type EdgeRouteChannel = 'main' | 'top-arch' | 'bottom-arch';
+type EdgeRouteChannel = 'main' | 'top-arch' | 'bottom-arch' | 'corridor';
+
+function isMeaningfulShapeToken(v?: string | null): boolean {
+  if (!v) return false;
+  const t = v.trim().toLowerCase();
+  return (
+    Boolean(t) &&
+    !['n/a', 'na', 'none', 'null', '-', '—', '无', '未知', 'undefined'].includes(t)
+  );
+}
+
+function hasMeaningfulShape(inShape?: string | null, outShape?: string | null): boolean {
+  return isMeaningfulShapeToken(inShape) || isMeaningfulShapeToken(outShape);
+}
 
 interface BoxRect {
   id: string;
@@ -158,11 +171,20 @@ interface MacroSummaryNodeData extends Record<string, unknown> {
 
 interface AcademicEdgeData extends Record<string, unknown> {
   edgeLabel?: string;
+  tooltipText?: string;
   kind: EdgeKind;
   routeChannel: EdgeRouteChannel;
   archY?: number;
+  stemSrcX?: number;
+  stemDstX?: number;
+  corridorY?: number;
   labelX?: number;
   labelY?: number;
+  labelMaxWidth?: number;
+  hideLabelUntilHover?: boolean;
+  isEmphasized?: boolean;
+  isDimmed?: boolean;
+  onHoverEdge?: (edgeId: string | null) => void;
 }
 
 type ArchFlowNodeType = Node<ArchFlowNodeData, 'archNode'>;
@@ -384,9 +406,9 @@ function buildMacroGroups(graph: ArchitectureGraph): MacroGroup[] {
     );
 
     const firstValidIn =
-      members.find((m) => m.in_shape && m.in_shape !== 'N/A')?.in_shape ?? 'N/A';
+      members.find((m) => isMeaningfulShapeToken(m.in_shape))?.in_shape ?? '';
     const lastValidOut =
-      [...members].reverse().find((m) => m.out_shape && m.out_shape !== 'N/A')?.out_shape ?? 'N/A';
+      [...members].reverse().find((m) => isMeaningfulShapeToken(m.out_shape))?.out_shape ?? '';
 
     let dominantTag: DiffTag = 'backbone';
     if (members.some((m) => m.diff_tag === 'proposed')) dominantTag = 'proposed';
@@ -415,6 +437,7 @@ function buildMacroGroups(graph: ArchitectureGraph): MacroGroup[] {
  * while clicking empty space near child cards won't accidentally collapse it.
  */
 function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
+  const compactCollapse = data.enableDrilldown || data.width < 340;
   return (
     <div
       style={{ width: `${data.width}px`, height: `${data.height}px` }}
@@ -425,17 +448,18 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
           e.stopPropagation();
           data.onCollapseGroup(data.groupId);
         }}
-        title="点击标题栏收起为总结大块"
-        className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 cursor-pointer"
+        title={`点击标题栏收起「${data.label}」为总结大块`}
+        className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 min-w-0 cursor-pointer"
       >
         <div
-          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold tracking-wide shadow-sm ${data.badgeClass}`}
+          title={data.label}
+          className={`min-w-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold tracking-wide shadow-sm ${data.badgeClass}`}
         >
-          <span>{data.label}</span>
-          <span className="font-mono text-[10px] opacity-75">({data.subCount})</span>
+          <span className="truncate">{data.label}</span>
+          <span className="font-mono text-[10px] opacity-75 shrink-0">({data.subCount})</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 shrink-0">
           {data.enableDrilldown && (
             <button
               type="button"
@@ -443,10 +467,10 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
                 e.stopPropagation();
                 data.onDrilldownGroup(data.groupId);
               }}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50/95 dark:bg-indigo-500/25 hover:bg-indigo-100 dark:hover:bg-indigo-500/35 border border-indigo-200 dark:border-indigo-500/40 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-200 shadow-sm transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50/95 dark:bg-indigo-500/25 hover:bg-indigo-100 dark:hover:bg-indigo-500/35 border border-indigo-200 dark:border-indigo-500/40 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-200 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="进入独立子图钻取视图"
             >
-              <Focus className="w-3 h-3" />
+              <Focus className="w-3 h-3 shrink-0" />
               <span>钻取</span>
             </button>
           )}
@@ -456,11 +480,11 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
               e.stopPropagation();
               data.onCollapseGroup(data.groupId);
             }}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-800/95 hover:bg-white dark:hover:bg-slate-700 border border-paper-300 dark:border-slate-600 text-[10.5px] font-medium text-ink-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 shadow-sm transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-800/95 hover:bg-white dark:hover:bg-slate-700 border border-paper-300 dark:border-slate-600 text-[10.5px] font-medium text-ink-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="收起为宏观大块总结"
           >
-            <MinusCircle className="w-3 h-3" />
-            <span>收起为大块</span>
+            <MinusCircle className="w-3 h-3 shrink-0" />
+            <span>{compactCollapse ? '收起' : '收起为大块'}</span>
           </button>
         </div>
       </div>
@@ -488,10 +512,7 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
   }, []);
 
   const palette = ZONE_PALETTES[group.paletteIndex % ZONE_PALETTES.length];
-  const hasShapes =
-    (Boolean(group.inShape) && group.inShape !== 'N/A') ||
-    (Boolean(group.outShape) && group.outShape !== 'N/A');
-  const showShapeBox = hasShapes || domainProfile.isAiCs;
+  const showShapeBox = hasMeaningfulShape(group.inShape, group.outShape);
   const shapeHasCjk = containsCjk(group.inShape) || containsCjk(group.outShape);
   const visibleModules = group.nodes.slice(0, 3);
   const extraModules = group.nodes.length - visibleModules.length;
@@ -607,26 +628,20 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
           )}
         </div>
 
-        {/* External Tensor / IO Flow (hidden for non-AI domains when both shapes are N/A) */}
+        {/* External Tensor / IO Flow (only shown when meaningful shape data exists) */}
         {showShapeBox && (
           <div
             className={`rounded-lg bg-slate-50/90 dark:bg-slate-800/75 border border-slate-200/75 dark:border-slate-700/80 px-2.5 py-1.5 text-slate-600 dark:text-slate-300 ${
               shapeHasCjk ? 'font-sans text-[11px]' : 'font-mono text-[10.5px]'
             }`}
           >
-            {hasShapes ? (
-              <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5 leading-snug">
-                <span className="break-words">{group.inShape}</span>
-                <span className="text-slate-400 dark:text-slate-500">→</span>
-                <span className="break-words font-medium text-slate-700 dark:text-slate-200">
-                  {group.outShape}
-                </span>
-              </div>
-            ) : (
-              <span className="text-slate-400 dark:text-slate-500 font-sans text-[11px]">
-                对外维度：N/A
+            <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5 leading-snug">
+              <span className="break-words">{group.inShape || '—'}</span>
+              <span className="text-slate-400 dark:text-slate-500">→</span>
+              <span className="break-words font-medium text-slate-700 dark:text-slate-200">
+                {group.outShape || '—'}
               </span>
-            )}
+            </div>
           </div>
         )}
 
@@ -663,10 +678,7 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
   const style = DIFF_TAG_STYLE[archNode.diff_tag] ?? DIFF_TAG_STYLE.backbone;
   const diffLabel = domainProfile.graph.diffTags[archNode.diff_tag]?.label ?? style.label;
   const formulaPill = compactFormulaPill(archNode.formula_ref);
-  const hasShapes =
-    (Boolean(archNode.in_shape) && archNode.in_shape !== 'N/A') ||
-    (Boolean(archNode.out_shape) && archNode.out_shape !== 'N/A');
-  const showShapeBox = hasShapes || domainProfile.isAiCs;
+  const showShapeBox = hasMeaningfulShape(archNode.in_shape, archNode.out_shape);
   const shapeHasCjk = containsCjk(archNode.in_shape) || containsCjk(archNode.out_shape);
 
   return (
@@ -766,19 +778,13 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
               shapeHasCjk ? 'font-sans text-[11px]' : 'font-mono text-[10.5px]'
             }`}
           >
-            {hasShapes ? (
-              <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5">
-                <span className="break-words">{archNode.in_shape || 'N/A'}</span>
-                <span className="text-slate-400 dark:text-slate-500">→</span>
-                <span className="break-words font-medium text-slate-800 dark:text-slate-200">
-                  {archNode.out_shape || 'N/A'}
-                </span>
-              </div>
-            ) : (
-              <span className="text-slate-400 dark:text-slate-500 font-sans text-[10.5px]">
-                Shape: N/A
+            <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5">
+              <span className="break-words">{archNode.in_shape || '—'}</span>
+              <span className="text-slate-400 dark:text-slate-500">→</span>
+              <span className="break-words font-medium text-slate-800 dark:text-slate-200">
+                {archNode.out_shape || '—'}
               </span>
-            )}
+            </div>
           </div>
         )}
       </div>
@@ -789,12 +795,12 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
 /**
  * Estimate rendered label pill width based on character width (CJK ~11px, Latin ~7px).
  */
-function estimatePillSize(label: string): { width: number; height: number } {
+function estimatePillSize(label: string, maxWidth = 148): { width: number; height: number } {
   let w = 18;
   for (const ch of label) {
     w += /[\u4e00-\u9fff]/.test(ch) ? 11.5 : 7.2;
   }
-  return { width: Math.min(168, Math.max(48, Math.ceil(w))), height: 24 };
+  return { width: Math.min(maxWidth, Math.max(46, Math.ceil(w))), height: 22 };
 }
 
 function rectsOverlap(
@@ -814,89 +820,166 @@ function rectsOverlap(
 }
 
 /**
- * Unified edge-anchored label placement solver:
- * - Samples candidate anchor points strictly ON/adjacent to the edge's own path (max perp offset <= 24px)
- *   so labels NEVER float away into unrelated empty space.
- * - Tests EVERY candidate against BOTH visible node boxes AND already-placed sibling edge labels (8px gap),
- *   eliminating overlapping label piles (like Queries / Memory K/V).
+ * Find a clear vertical gutter X near `origX` if the vertical line from `yFrom` to `yTo`
+ * intersects any other node card (prevents vertical arch stems from piercing stacked cards).
+ */
+function findClearStemX(
+  origX: number,
+  yFrom: number,
+  yTo: number,
+  excludeIds: Set<string>,
+  obstacles: BoxRect[],
+  staggerOffset: number
+): number {
+  const minY = Math.min(yFrom, yTo) + 4;
+  const maxY = Math.max(yFrom, yTo) - 4;
+  if (maxY <= minY) return origX;
+
+  const hits = obstacles.filter(
+    (r) =>
+      !excludeIds.has(r.id) &&
+      origX >= r.x - 10 &&
+      origX <= r.x + r.width + 10 &&
+      r.y + r.height > minY &&
+      r.y < maxY
+  );
+  if (hits.length === 0) return origX;
+
+  const leftEdge = Math.min(...hits.map((r) => r.x)) - 18 - staggerOffset;
+  const rightEdge = Math.max(...hits.map((r) => r.x + r.width)) + 18 + staggerOffset;
+  return Math.abs(origX - leftEdge) <= Math.abs(rightEdge - origX) ? leftEdge : rightEdge;
+}
+
+/**
+ * Build rounded polyline SVG path from an array of orthogonal waypoints.
+ */
+function buildRoundedOrthogonalPath(pts: { x: number; y: number }[], maxRadius = 14): string {
+  const clean: { x: number; y: number }[] = [];
+  for (const p of pts) {
+    const prev = clean[clean.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1) {
+      clean.push(p);
+    }
+  }
+  if (clean.length < 2) return '';
+  if (clean.length === 2) {
+    return `M ${clean[0].x} ${clean[0].y} L ${clean[1].x} ${clean[1].y}`;
+  }
+  const cmds: string[] = [`M ${clean[0].x} ${clean[0].y}`];
+  for (let i = 1; i < clean.length - 1; i += 1) {
+    const prev = clean[i - 1];
+    const curr = clean[i];
+    const next = clean[i + 1];
+    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    const r = Math.min(maxRadius, d1 / 2.2, d2 / 2.2);
+    if (r >= 3) {
+      const p1x = curr.x - ((curr.x - prev.x) / d1) * r;
+      const p1y = curr.y - ((curr.y - prev.y) / d1) * r;
+      const p2x = curr.x + ((next.x - curr.x) / d2) * r;
+      const p2y = curr.y + ((next.y - curr.y) / d2) * r;
+      cmds.push(`L ${p1x} ${p1y}`, `Q ${curr.x} ${curr.y} ${p2x} ${p2y}`);
+    } else {
+      cmds.push(`L ${curr.x} ${curr.y}`);
+    }
+  }
+  const last = clean[clean.length - 1];
+  cmds.push(`L ${last.x} ${last.y}`);
+  return cmds.join(' ');
+}
+
+/**
+ * Unified strictly-on-path label placement solver:
+ * - Samples candidate points strictly ON the edge's actual rendered path segments.
+ * - Tests EVERY candidate against ALL visible node boxes (8px margin) AND sibling labels (8px margin).
+ * - Returns `hideUntilHover: true` when no collision-free position exists, ensuring pills NEVER cover card text.
  */
 function pickEdgeAnchoredLabelPos(params: {
   label: string;
+  maxWidth: number;
   routeChannel: EdgeRouteChannel;
-  direction: LayoutDirection;
   sx: number;
   sy: number;
   tx: number;
   ty: number;
   archY?: number;
+  stemSrcX?: number;
+  stemDstX?: number;
+  corridorY?: number;
+  smoothLabelX?: number;
+  smoothLabelY?: number;
   occupiedNodes: BoxRect[];
   placedLabels: BoxRect[];
-}): { x: number; y: number } {
-  const { label, routeChannel, direction, sx, sy, tx, ty, archY, occupiedNodes, placedLabels } =
-    params;
-  const { width: pw, height: ph } = estimatePillSize(label);
+}): { x: number; y: number; hideUntilHover: boolean } {
+  const {
+    label,
+    maxWidth,
+    routeChannel,
+    sx,
+    sy,
+    tx,
+    ty,
+    archY,
+    stemSrcX,
+    stemDstX,
+    corridorY,
+    smoothLabelX,
+    smoothLabelY,
+    occupiedNodes,
+    placedLabels,
+  } = params;
+  const { width: pw, height: ph } = estimatePillSize(label, maxWidth);
   const candidates: { x: number; y: number }[] = [];
 
   if (routeChannel === 'top-arch' || routeChannel === 'bottom-arch') {
+    const x1 = typeof stemSrcX === 'number' ? stemSrcX : sx;
+    const x2 = typeof stemDstX === 'number' ? stemDstX : tx;
     const ay =
       typeof archY === 'number'
         ? archY
         : routeChannel === 'top-arch'
-          ? Math.min(sy, ty) - 46
-          : Math.max(sy, ty) + 46;
-    const nudge = routeChannel === 'top-arch' ? -18 : 18;
-    const fracs = [0.5, 0.36, 0.64, 0.26, 0.74];
-    for (const t of fracs) {
-      candidates.push({ x: sx + (tx - sx) * t, y: ay });
+          ? Math.min(sy, ty) - 44
+          : Math.max(sy, ty) + 44;
+    for (const t of [0.5, 0.36, 0.64, 0.25, 0.75, 0.18, 0.82]) {
+      candidates.push({ x: x1 + (x2 - x1) * t, y: ay });
     }
-    for (const t of [0.5, 0.35, 0.65]) {
-      candidates.push({ x: sx + (tx - sx) * t, y: ay + nudge });
+  } else if (routeChannel === 'corridor') {
+    const cy = typeof corridorY === 'number' ? corridorY : (sy + ty) / 2;
+    for (const t of [0.5, 0.35, 0.65, 0.22, 0.78]) {
+      candidates.push({ x: sx + (tx - sx) * t, y: cy });
     }
-  } else if (direction === 'LR') {
-    const midX = (sx + tx) / 2;
-    const midY = (sy + ty) / 2;
-    // Candidates strictly along smoothstep segments:
-    // midpoint, horizontal exit/entry segments, vertical middle segment, tiny +/-16px local nudges
-    candidates.push(
-      { x: midX, y: midY },
-      { x: sx + (midX - sx) * 0.52, y: sy },
-      { x: midX + (tx - midX) * 0.48, y: ty },
-      { x: midX, y: sy + (ty - sy) * 0.28 },
-      { x: midX, y: sy + (ty - sy) * 0.72 },
-      { x: midX, y: midY - 18 },
-      { x: midX, y: midY + 18 },
-      { x: sx + (midX - sx) * 0.52, y: sy - 16 },
-      { x: midX + (tx - midX) * 0.48, y: ty + 16 }
-    );
   } else {
-    const midX = (sx + tx) / 2;
-    const midY = (sy + ty) / 2;
+    const lx = typeof smoothLabelX === 'number' ? smoothLabelX : (sx + tx) / 2;
+    const ly = typeof smoothLabelY === 'number' ? smoothLabelY : (sy + ty) / 2;
     candidates.push(
-      { x: midX, y: midY },
-      { x: sx, y: sy + (midY - sy) * 0.52 },
-      { x: tx, y: midY + (ty - midY) * 0.48 },
-      { x: sx + (tx - sx) * 0.32, y: midY },
-      { x: sx + (tx - sx) * 0.68, y: midY },
-      { x: midX, y: midY - 18 },
-      { x: midX, y: midY + 18 }
+      { x: lx, y: ly },
+      { x: lx, y: ly - 14 },
+      { x: lx, y: ly + 14 },
+      { x: (sx + lx) / 2, y: sy },
+      { x: (lx + tx) / 2, y: ty },
+      { x: (sx + lx) / 2, y: sy - 14 },
+      { x: (lx + tx) / 2, y: ty - 14 }
     );
   }
 
   let best = candidates[0];
   let bestPenalty = Infinity;
+  let bestHitsNode = true;
 
   for (let i = 0; i < candidates.length; i += 1) {
     const c = candidates[i];
-    let penalty = i * 0.2; // Slight preference for earlier (more centered) candidates
+    let penalty = i * 0.25;
+    let hitsNode = false;
 
     for (const nr of occupiedNodes) {
-      if (rectsOverlap(c.x, c.y, pw, ph, nr, 6)) {
-        penalty += 100;
+      if (rectsOverlap(c.x, c.y, pw, ph, nr, 8)) {
+        penalty += 200;
+        hitsNode = true;
       }
     }
     for (const lr of placedLabels) {
       if (rectsOverlap(c.x, c.y, pw, ph, lr, 8)) {
-        penalty += 80;
+        penalty += 90;
       }
     }
 
@@ -908,32 +991,31 @@ function pickEdgeAnchoredLabelPos(params: {
         width: pw,
         height: ph,
       });
-      return c;
+      return { x: c.x, y: c.y, hideUntilHover: false };
     }
 
     if (penalty < bestPenalty) {
       bestPenalty = penalty;
       best = c;
+      bestHitsNode = hitsNode;
     }
   }
 
-  placedLabels.push({
-    id: `lbl_${placedLabels.length}`,
-    x: best.x - pw / 2,
-    y: best.y - ph / 2,
-    width: pw,
-    height: ph,
-  });
-  return best;
+  if (!bestHitsNode) {
+    placedLabels.push({
+      id: `lbl_${placedLabels.length}`,
+      x: best.x - pw / 2,
+      y: best.y - ph / 2,
+      width: pw,
+      height: ph,
+    });
+  }
+  return { x: best.x, y: best.y, hideUntilHover: bestHitsNode };
 }
 
 /**
- * Multi-channel AcademicEdge:
- * - `top-arch`: clean rounded overhead channel for `loss` edges (never crosses intermediate nodes)
- * - `bottom-arch`: clean rounded underpass channel for long-span `skip` edges
- * - `main`: smoothstep orthogonal routing for adjacent `flow` & `cross` edges
- * - Label coordinates are pre-solved globally in `layoutProgressiveGraph` so labels stay anchored
- *   to their own edge and never collide with nodes or sibling labels!
+ * Multi-channel AcademicEdge with obstacle-free stems, inter-row corridors,
+ * strictly on-path labels, and interactive hover/select spotlighting.
  */
 function AcademicEdge({
   id,
@@ -950,6 +1032,12 @@ function AcademicEdge({
   const channel = data?.routeChannel ?? 'main';
   const kind = data?.kind ?? 'flow';
   const label = data?.edgeLabel?.trim();
+  const tooltip = data?.tooltipText || label || undefined;
+  const isEmphasized = Boolean(data?.isEmphasized);
+  const isDimmed = Boolean(data?.isDimmed);
+  const hideLabelUntilHover = Boolean(data?.hideLabelUntilHover);
+  const labelMaxWidth = data?.labelMaxWidth ?? 148;
+  const onHoverEdge = data?.onHoverEdge;
 
   let edgePath = '';
   let fallbackX = (sourceX + targetX) / 2;
@@ -960,34 +1048,38 @@ function AcademicEdge({
       typeof data?.archY === 'number'
         ? data.archY
         : channel === 'top-arch'
-          ? Math.min(sourceY, targetY) - 52
-          : Math.max(sourceY, targetY) + 52;
-    const dx = targetX - sourceX;
-    const r = Math.min(
-      18,
-      Math.abs(dx) / 4,
-      Math.abs(archY - sourceY) / 2,
-      Math.abs(archY - targetY) / 2
-    );
-    const dirX = dx >= 0 ? 1 : -1;
-    const dirY1 = archY < sourceY ? -1 : 1;
-    const dirY2 = targetY > archY ? 1 : -1;
+          ? Math.min(sourceY, targetY) - 48
+          : Math.max(sourceY, targetY) + 48;
+    const stemSrcX = typeof data?.stemSrcX === 'number' ? data.stemSrcX : sourceX;
+    const stemDstX = typeof data?.stemDstX === 'number' ? data.stemDstX : targetX;
+    const dirY = channel === 'top-arch' ? -1 : 1;
 
-    if (r >= 4 && Math.abs(dx) > 20) {
-      edgePath = [
-        `M ${sourceX} ${sourceY}`,
-        `L ${sourceX} ${archY - dirY1 * r}`,
-        `Q ${sourceX} ${archY} ${sourceX + dirX * r} ${archY}`,
-        `L ${targetX - dirX * r} ${archY}`,
-        `Q ${targetX} ${archY} ${targetX} ${archY + dirY2 * r}`,
-        `L ${targetX} ${targetY}`,
-      ].join(' ');
-    } else {
-      edgePath = `M ${sourceX} ${sourceY} L ${sourceX} ${archY} L ${targetX} ${archY} L ${targetX} ${targetY}`;
+    const pts: { x: number; y: number }[] = [{ x: sourceX, y: sourceY }];
+    if (Math.abs(stemSrcX - sourceX) > 4) {
+      const exitY = sourceY + dirY * 14;
+      pts.push({ x: sourceX, y: exitY }, { x: stemSrcX, y: exitY });
     }
+    pts.push({ x: stemSrcX, y: archY }, { x: stemDstX, y: archY });
+    if (Math.abs(stemDstX - targetX) > 4) {
+      const entryY = targetY + dirY * 14;
+      pts.push({ x: stemDstX, y: entryY }, { x: targetX, y: entryY });
+    }
+    pts.push({ x: targetX, y: targetY });
 
-    fallbackX = (sourceX + targetX) / 2;
+    edgePath = buildRoundedOrthogonalPath(pts, 14);
+    fallbackX = (stemSrcX + stemDstX) / 2;
     fallbackY = archY;
+  } else if (channel === 'corridor') {
+    const cy = typeof data?.corridorY === 'number' ? data.corridorY : (sourceY + targetY) / 2;
+    const pts = [
+      { x: sourceX, y: sourceY },
+      { x: sourceX, y: cy },
+      { x: targetX, y: cy },
+      { x: targetX, y: targetY },
+    ];
+    edgePath = buildRoundedOrthogonalPath(pts, 14);
+    fallbackX = (sourceX + targetX) / 2;
+    fallbackY = cy;
   } else {
     const [path, lx, ly] = getSmoothStepPath({
       sourceX,
@@ -996,7 +1088,7 @@ function AcademicEdge({
       targetX,
       targetY,
       targetPosition,
-      borderRadius: 16,
+      borderRadius: 14,
     });
     edgePath = path;
     fallbackX = lx;
@@ -1015,20 +1107,41 @@ function AcademicEdge({
           ? 'text-teal-700 dark:text-teal-300 border-teal-200/90 dark:border-teal-500/40'
           : 'text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-700';
 
+  const showLabelPill = Boolean(label) && (!hideLabelUntilHover || isEmphasized);
+
   return (
     <>
-      <BaseEdge id={id} path={edgePath} style={style} markerEnd={markerEnd} />
-      {label && (
+      <BaseEdge id={id} path={edgePath} style={style} markerEnd={markerEnd} interactionWidth={18} />
+      {tooltip && (
+        <path
+          d={edgePath}
+          fill="none"
+          stroke="transparent"
+          strokeWidth={16}
+          className="react-flow__edge-interaction"
+          onMouseEnter={() => onHoverEdge?.(id)}
+          onMouseLeave={() => onHoverEdge?.(null)}
+        >
+          <title>{tooltip}</title>
+        </path>
+      )}
+      {showLabelPill && label && (
         <EdgeLabelRenderer>
           <div
+            onMouseEnter={() => onHoverEdge?.(id)}
+            onMouseLeave={() => onHoverEdge?.(null)}
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              maxWidth: isEmphasized ? '220px' : `${labelMaxWidth}px`,
               pointerEvents: 'all',
-              zIndex: 18,
+              zIndex: isEmphasized ? 30 : 18,
+              opacity: isDimmed ? 0.14 : 1,
             }}
-            title={label}
-            className={`nodrag nopan max-w-[168px] truncate px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border shadow-sm font-sans text-[11px] font-medium leading-tight ${labelColor}`}
+            title={tooltip}
+            className={`nodrag nopan truncate px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border shadow-sm font-sans text-[10.5px] font-medium leading-tight transition-opacity ${labelColor} ${
+              isEmphasized ? 'ring-2 ring-indigo-400/50 shadow-md' : ''
+            }`}
           >
             <MathText text={label} />
           </div>
@@ -1053,67 +1166,57 @@ const SUMMARY_WIDTH = 278;
 
 function computeArchNodeHeight(
   node: ArchNode,
-  domainProfile: DomainUiProfile,
   density: GraphDensity
 ): number {
-  const hasShapes =
-    (Boolean(node.in_shape) && node.in_shape !== 'N/A') ||
-    (Boolean(node.out_shape) && node.out_shape !== 'N/A');
-  const showShapeBox = hasShapes || domainProfile.isAiCs;
-  if (!showShapeBox) {
-    return density === 'compact' ? 84 : density === 'comfortable' ? 96 : 88;
+  if (!hasMeaningfulShape(node.in_shape, node.out_shape)) {
+    return density === 'compact' ? 82 : density === 'comfortable' ? 94 : 88;
   }
-  return density === 'compact' ? 112 : density === 'comfortable' ? 126 : 118;
+  return density === 'compact' ? 110 : density === 'comfortable' ? 124 : 116;
 }
 
 function computeSummaryHeight(
   grp: MacroGroup,
-  domainProfile: DomainUiProfile,
   density: GraphDensity
 ): number {
-  const hasShapes =
-    (Boolean(grp.inShape) && grp.inShape !== 'N/A') ||
-    (Boolean(grp.outShape) && grp.outShape !== 'N/A');
-  const showShapeBox = hasShapes || domainProfile.isAiCs;
-  if (!showShapeBox) {
-    return density === 'compact' ? 184 : density === 'comfortable' ? 206 : 194;
+  if (!hasMeaningfulShape(grp.inShape, grp.outShape)) {
+    return density === 'compact' ? 174 : density === 'comfortable' ? 196 : 186;
   }
-  return density === 'compact' ? 208 : density === 'comfortable' ? 234 : 220;
+  return density === 'compact' ? 206 : density === 'comfortable' ? 232 : 218;
 }
 
 function computeLayoutSpacing(density: GraphDensity, visibleCount: number) {
   if (density === 'compact') {
     return {
-      nodesep: 28,
-      ranksep: 64,
-      macroNodesep: 34,
-      macroRanksep: 76,
-      padX: 20,
-      padTop: 44,
-      padBottom: 20,
+      nodesep: 30,
+      ranksep: 72,
+      macroNodesep: 38,
+      macroRanksep: 96,
+      padX: 22,
+      padTop: 52,
+      padBottom: 22,
     };
   }
   if (density === 'comfortable') {
     return {
       nodesep: 46,
-      ranksep: 108,
-      macroNodesep: 54,
-      macroRanksep: 124,
+      ranksep: 110,
+      macroNodesep: 56,
+      macroRanksep: 132,
       padX: 26,
-      padTop: 50,
+      padTop: 60,
       padBottom: 26,
     };
   }
-  // 'auto': tighten smoothly as visible node count increases
+  // 'auto': tighten smoothly as visible node count increases while keeping room for edge labels
   const t = Math.min(1, Math.max(0, (visibleCount - 4) / 8));
   return {
-    nodesep: Math.round(38 - t * 10),
-    ranksep: Math.round(92 - t * 24),
-    macroNodesep: Math.round(46 - t * 12),
-    macroRanksep: Math.round(108 - t * 28),
-    padX: Math.round(24 - t * 4),
-    padTop: 46,
-    padBottom: Math.round(24 - t * 4),
+    nodesep: Math.round(40 - t * 10),
+    ranksep: Math.round(98 - t * 22),
+    macroNodesep: Math.round(48 - t * 10),
+    macroRanksep: Math.round(120 - t * 22),
+    padX: Math.round(24 - t * 2),
+    padTop: 56,
+    padBottom: Math.round(24 - t * 2),
   };
 }
 
@@ -1126,27 +1229,27 @@ function buildEdgeVisual(kind: EdgeKind): {
     case 'skip':
       return {
         animated: true,
-        style: { stroke: '#6366f1', strokeWidth: 1.9, strokeDasharray: '6 4' },
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#6366f1', width: 15, height: 15 },
+        style: { stroke: '#6366f1', strokeWidth: 1.9, strokeDasharray: '6 4', opacity: 0.72 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#6366f1', width: 17, height: 17 },
       };
     case 'loss':
       return {
         animated: false,
-        style: { stroke: '#e11d48', strokeWidth: 1.9, strokeDasharray: '5 4' },
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#e11d48', width: 15, height: 15 },
+        style: { stroke: '#e11d48', strokeWidth: 1.9, strokeDasharray: '5 4', opacity: 0.72 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#e11d48', width: 17, height: 17 },
       };
     case 'cross':
       return {
         animated: true,
-        style: { stroke: '#0d9488', strokeWidth: 1.8, strokeDasharray: '4 3' },
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#0d9488', width: 15, height: 15 },
+        style: { stroke: '#0d9488', strokeWidth: 1.8, strokeDasharray: '4 3', opacity: 0.74 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#0d9488', width: 17, height: 17 },
       };
     case 'flow':
     default:
       return {
         animated: false,
-        style: { stroke: '#64748b', strokeWidth: 1.8 },
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#64748b', width: 15, height: 15 },
+        style: { stroke: '#64748b', strokeWidth: 1.9, opacity: 0.88 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#64748b', width: 17, height: 17 },
       };
   }
 }
@@ -1211,7 +1314,7 @@ function layoutProgressiveGraph(params: {
 
   const nodeHeightMap = new Map<string, number>();
   for (const n of graph.nodes) {
-    nodeHeightMap.set(n.id, computeArchNodeHeight(n, domainProfile, density));
+    nodeHeightMap.set(n.id, computeArchNodeHeight(n, density));
   }
 
   const macroBoxes = new Map<
@@ -1232,7 +1335,7 @@ function layoutProgressiveGraph(params: {
         group: grp,
         expanded: false,
         width: SUMMARY_WIDTH,
-        height: computeSummaryHeight(grp, domainProfile, density),
+        height: computeSummaryHeight(grp, density),
         localPositions: new Map(),
       });
       continue;
@@ -1310,10 +1413,15 @@ function layoutProgressiveGraph(params: {
       }
     }
 
+    const contentW = Math.max(NODE_WIDTH, maxX - minX);
+    const minZoneW = Math.max(NODE_WIDTH + spacing.padX * 2, enableDrilldown ? 324 : 296);
+    const zoneW = Math.max(minZoneW, contentW + spacing.padX * 2);
+    const extraLeftPad = Math.round((zoneW - contentW) / 2);
+
     const localPositions = new Map<string, { x: number; y: number }>();
     for (const [id, p] of rawPos.entries()) {
       localPositions.set(id, {
-        x: p.x - minX + spacing.padX,
+        x: p.x - minX + extraLeftPad,
         y: p.y - minY + spacing.padTop,
       });
     }
@@ -1321,7 +1429,7 @@ function layoutProgressiveGraph(params: {
     macroBoxes.set(grp.groupId, {
       group: grp,
       expanded: true,
-      width: Math.max(NODE_WIDTH + spacing.padX * 2, maxX - minX + spacing.padX * 2),
+      width: zoneW,
       height: Math.max(
         96 + spacing.padTop + spacing.padBottom,
         maxY - minY + spacing.padTop + spacing.padBottom
@@ -1390,6 +1498,9 @@ function layoutProgressiveGraph(params: {
     macroGroups.length >= 4 &&
     (dagAR > 2.45 || dagAR < 0.4);
 
+  const wrappedRowBounds: { top: number; bottom: number }[] = [];
+  const groupRowIndex = new Map<string, number>();
+
   if (shouldWrapMacro) {
     // Sort groups by topological order along the primary Dagre axis
     const ordered = [...macroGroups].sort((a, b) => {
@@ -1401,8 +1512,8 @@ function layoutProgressiveGraph(params: {
     });
     const cols = ordered.length >= 5 && canvasRatio >= 1.35 ? 3 : 2;
     const rows = Math.ceil(ordered.length / cols);
-    const colGap = Math.max(60, Math.round(spacing.macroRanksep * 0.8));
-    const rowGap = Math.max(54, Math.round(spacing.macroRanksep * 0.72));
+    const colGap = Math.max(96, Math.round(spacing.macroRanksep * 0.92));
+    const rowGap = Math.max(92, Math.round(spacing.macroRanksep * 0.92));
 
     let curY = 24;
     for (let r = 0; r < rows; r += 1) {
@@ -1413,9 +1524,11 @@ function layoutProgressiveGraph(params: {
         if (!grp) continue;
         const box = macroBoxes.get(grp.groupId)!;
         macroOrigins.set(grp.groupId, { x: curX, y: curY });
+        groupRowIndex.set(grp.groupId, r);
         curX += box.width + colGap;
         rowMaxH = Math.max(rowMaxH, box.height);
       }
+      wrappedRowBounds.push({ top: curY, bottom: curY + rowMaxH });
       curY += rowMaxH + rowGap;
     }
   }
@@ -1424,6 +1537,8 @@ function layoutProgressiveGraph(params: {
   const exportZones: ExportZoneRect[] = [];
   const exportNodes: ExportNodeRect[] = [];
   const visibleNodeRects = new Map<string, BoxRect>();
+  const visibleNodeLabels = new Map<string, string>();
+  const visibleNodeRowMap = new Map<string, number>();
   const nodeHandleDirMap = new Map<string, LayoutDirection>();
   const allOccupiedRects: BoxRect[] = [];
   let totalMinX = Infinity;
@@ -1472,6 +1587,10 @@ function layoutProgressiveGraph(params: {
         height: box.height,
       };
       visibleNodeRects.set(grp.groupId, rect);
+      visibleNodeLabels.set(grp.groupId, grp.label);
+      if (groupRowIndex.has(grp.groupId)) {
+        visibleNodeRowMap.set(grp.groupId, groupRowIndex.get(grp.groupId)!);
+      }
       nodeHandleDirMap.set(grp.groupId, outerDirection);
       allOccupiedRects.push(rect);
 
@@ -1562,6 +1681,10 @@ function layoutProgressiveGraph(params: {
           height: nh,
         };
         visibleNodeRects.set(archNode.id, rect);
+        visibleNodeLabels.set(archNode.id, archNode.label);
+        if (groupRowIndex.has(grp.groupId)) {
+          visibleNodeRowMap.set(archNode.id, groupRowIndex.get(grp.groupId)!);
+        }
         nodeHandleDirMap.set(archNode.id, innerDirection);
         allOccupiedRects.push(rect);
 
@@ -1632,6 +1755,7 @@ function layoutProgressiveGraph(params: {
   let eIdx = 0;
   let topArchCount = 0;
   let bottomArchCount = 0;
+  const corridorLaneCounts = new Map<number, number>();
 
   for (const item of mergedEdgesMap.values()) {
     const combinedLabel = item.labels.slice(0, 2).join(' / ') || undefined;
@@ -1640,129 +1764,243 @@ function layoutProgressiveGraph(params: {
 
     const srcRect = visibleNodeRects.get(item.source);
     const dstRect = visibleNodeRects.get(item.target);
+    const srcName = visibleNodeLabels.get(item.source) || item.source;
+    const dstName = visibleNodeLabels.get(item.target) || item.target;
+    const tooltipText = combinedLabel
+      ? `${srcName} → ${dstName}：${combinedLabel}`
+      : `${srcName} → ${dstName}`;
 
     let routeChannel: EdgeRouteChannel = 'main';
     let sourceHandle = 'source-main';
     let targetHandle = 'target-main';
     let archY: number | undefined;
+    let stemSrcX: number | undefined;
+    let stemDstX: number | undefined;
+    let corridorY: number | undefined;
 
-    if (!shouldWrapMacro && outerDirection === 'LR' && srcRect && dstRect) {
-      const srcRight = srcRect.x + srcRect.width;
-      const dstLeft = dstRect.x;
-      const backward = dstLeft < srcRect.x + 12;
+    const srcRow = visibleNodeRowMap.get(item.source);
+    const dstRow = visibleNodeRowMap.get(item.target);
+    const isCrossRowWrapped =
+      shouldWrapMacro &&
+      typeof srcRow === 'number' &&
+      typeof dstRow === 'number' &&
+      srcRow !== dstRow;
 
-      const spanMinX = backward ? Math.min(srcRect.x, dstRect.x) : Math.min(srcRight, dstLeft);
-      const spanMaxX = backward
-        ? Math.max(srcRight, dstRect.x + dstRect.width)
-        : Math.max(srcRight, dstLeft);
+    if (isCrossRowWrapped && srcRect && dstRect) {
+      // Clean inter-row corridor routing so cross-row edges & labels never cut across cards!
+      const upperRow = Math.min(srcRow, dstRow);
+      const upperBound = wrappedRowBounds[upperRow];
+      const lowerBound = wrappedRowBounds[upperRow + 1];
+      const laneIdx = corridorLaneCounts.get(upperRow) ?? 0;
+      corridorLaneCounts.set(upperRow, laneIdx + 1);
 
-      const srcMidY = srcRect.y + srcRect.height / 2;
-      const dstMidY = dstRect.y + dstRect.height / 2;
-      const corrMinY = Math.min(srcMidY, dstMidY) - 22;
-      const corrMaxY = Math.max(srcMidY, dstMidY) + 22;
+      const gapMid =
+        upperBound && lowerBound
+          ? (upperBound.bottom + lowerBound.top) / 2
+          : (srcRect.y + srcRect.height + dstRect.y) / 2;
+      const offsetDir = laneIdx % 2 === 0 ? 1 : -1;
+      const offsetMag = Math.ceil(laneIdx / 2) * 20;
+      corridorY = gapMid + offsetDir * offsetMag;
 
-      // Check direct corridor against ALL other visible nodes with +14px safety margin
-      const corridorObstacles = allOccupiedRects.filter((r) => {
-        if (r.id === item.source || r.id === item.target) return false;
-        const pad = 14;
-        const xHit = r.x + r.width + pad > spanMinX && r.x - pad < spanMaxX;
-        const yHit = r.y + r.height + pad > corrMinY && r.y - pad < corrMaxY;
-        return xHit && yHit;
-      });
+      routeChannel = 'corridor';
+      if (srcRow < dstRow) {
+        sourceHandle = 'source-bottom';
+        targetHandle = 'target-top';
+      } else {
+        sourceHandle = 'source-top';
+        targetHandle = 'target-bottom';
+      }
+    } else if (srcRect && dstRect) {
+      const srcDir = nodeHandleDirMap.get(item.source) ?? outerDirection;
+      const dstDir = nodeHandleDirMap.get(item.target) ?? outerDirection;
+      const isHorizontalFlow = outerDirection === 'LR' && (srcDir === 'LR' || dstDir === 'LR');
 
-      // Also collect all boxes (nodes + expanded zone containers) inside the horizontal span
-      // so bypass lanes strictly clear every card & dashed container header
-      const spanObstacles = [...allOccupiedRects, ...zoneObstacleRects].filter((r) => {
-        if (r.id === item.source || r.id === item.target) return false;
-        const fullMinX = Math.min(srcRect.x, dstRect.x);
-        const fullMaxX = Math.max(srcRight, dstRect.x + dstRect.width);
-        return r.x + r.width > fullMinX + 10 && r.x < fullMaxX - 10;
-      });
+      if (isHorizontalFlow || (!shouldWrapMacro && outerDirection === 'LR')) {
+        const srcRight = srcRect.x + srcRect.width;
+        const dstLeft = dstRect.x;
+        const backward = dstLeft < srcRect.x + 12;
 
-      const horizontalJump = Math.abs(dstLeft - srcRight) > 170;
-      const needsBypass =
-        corridorObstacles.length > 0 ||
-        backward ||
-        item.kind === 'loss' ||
-        (item.kind === 'skip' && horizontalJump);
+        const spanMinX = backward ? Math.min(srcRect.x, dstRect.x) : Math.min(srcRight, dstLeft);
+        const spanMaxX = backward
+          ? Math.max(srcRight, dstRect.x + dstRect.width)
+          : Math.max(srcRight, dstLeft);
 
-      if (needsBypass) {
-        const useTop =
-          item.kind === 'loss'
-            ? true
-            : item.kind === 'skip'
-              ? false
-              : topArchCount <= bottomArchCount;
+        const srcMidY = srcRect.y + srcRect.height / 2;
+        const dstMidY = dstRect.y + dstRect.height / 2;
+        const corrMinY = Math.min(srcMidY, dstMidY) - 20;
+        const corrMaxY = Math.max(srcMidY, dstMidY) + 20;
 
-        if (useTop) {
-          routeChannel = 'top-arch';
-          sourceHandle = 'source-top';
-          targetHandle = 'target-top';
-          const minObstacleTop = Math.min(
-            srcRect.y,
-            dstRect.y,
-            ...spanObstacles.map((r) => r.y)
-          );
-          archY = minObstacleTop - 36 - topArchCount * 32;
-          topArchCount += 1;
-        } else {
-          routeChannel = 'bottom-arch';
-          sourceHandle = 'source-bottom';
-          targetHandle = 'target-bottom';
-          const maxObstacleBottom = Math.max(
-            srcRect.y + srcRect.height,
-            dstRect.y + dstRect.height,
-            ...spanObstacles.map((r) => r.y + r.height)
-          );
-          archY = maxObstacleBottom + 36 + bottomArchCount * 32;
-          bottomArchCount += 1;
+        const corridorObstacles = allOccupiedRects.filter((r) => {
+          if (r.id === item.source || r.id === item.target) return false;
+          const pad = 12;
+          const xHit = r.x + r.width + pad > spanMinX && r.x - pad < spanMaxX;
+          const yHit = r.y + r.height + pad > corrMinY && r.y - pad < corrMaxY;
+          return xHit && yHit;
+        });
+
+        const spanObstacles = [...allOccupiedRects, ...zoneObstacleRects].filter((r) => {
+          if (r.id === item.source || r.id === item.target) return false;
+          const fullMinX = Math.min(srcRect.x, dstRect.x);
+          const fullMaxX = Math.max(srcRight, dstRect.x + dstRect.width);
+          return r.x + r.width > fullMinX + 10 && r.x < fullMaxX - 10;
+        });
+
+        const horizontalJump = Math.abs(dstLeft - srcRight) > 190;
+        const sameGroupInternal =
+          nodeToGroup.get(item.source)?.groupId !== undefined &&
+          nodeToGroup.get(item.source)?.groupId === nodeToGroup.get(item.target)?.groupId;
+
+        const needsBypass =
+          !sameGroupInternal &&
+          (corridorObstacles.length > 0 ||
+            backward ||
+            (item.kind === 'loss' && (horizontalJump || corridorObstacles.length > 0)) ||
+            (item.kind === 'skip' && horizontalJump));
+
+        if (needsBypass) {
+          const useTop =
+            item.kind === 'loss'
+              ? true
+              : item.kind === 'skip'
+                ? false
+                : topArchCount <= bottomArchCount;
+
+          const excludeIds = new Set<string>([item.source, item.target]);
+
+          if (useTop) {
+            routeChannel = 'top-arch';
+            sourceHandle = 'source-top';
+            targetHandle = 'target-top';
+            const minObstacleTop = Math.min(
+              srcRect.y,
+              dstRect.y,
+              ...spanObstacles.map((r) => r.y)
+            );
+            archY = minObstacleTop - 34 - topArchCount * 28;
+            stemSrcX = findClearStemX(
+              srcRect.x + srcRect.width / 2,
+              srcRect.y,
+              archY,
+              excludeIds,
+              allOccupiedRects,
+              topArchCount * 8
+            );
+            stemDstX = findClearStemX(
+              dstRect.x + dstRect.width / 2,
+              dstRect.y,
+              archY,
+              excludeIds,
+              allOccupiedRects,
+              topArchCount * 8
+            );
+            topArchCount += 1;
+          } else {
+            routeChannel = 'bottom-arch';
+            sourceHandle = 'source-bottom';
+            targetHandle = 'target-bottom';
+            const maxObstacleBottom = Math.max(
+              srcRect.y + srcRect.height,
+              dstRect.y + dstRect.height,
+              ...spanObstacles.map((r) => r.y + r.height)
+            );
+            archY = maxObstacleBottom + 34 + bottomArchCount * 28;
+            stemSrcX = findClearStemX(
+              srcRect.x + srcRect.width / 2,
+              srcRect.y + srcRect.height,
+              archY,
+              excludeIds,
+              allOccupiedRects,
+              bottomArchCount * 8
+            );
+            stemDstX = findClearStemX(
+              dstRect.x + dstRect.width / 2,
+              dstRect.y + dstRect.height,
+              archY,
+              excludeIds,
+              allOccupiedRects,
+              bottomArchCount * 8
+            );
+            bottomArchCount += 1;
+          }
         }
       }
     }
 
-    // Compute exact handle anchor coords & globally collision-free label position
+    // Compute exact handle anchor coords & strictly on-path collision-free label position
     let labelX: number | undefined;
     let labelY: number | undefined;
+    let labelMaxWidth = 148;
+    let hideLabelUntilHover = false;
+
     if (combinedLabel && srcRect && dstRect) {
+      const srcDir = nodeHandleDirMap.get(item.source) ?? outerDirection;
+      const dstDir = nodeHandleDirMap.get(item.target) ?? outerDirection;
       let sx = 0;
       let sy = 0;
       let tx = 0;
       let ty = 0;
-
-      const srcDir = nodeHandleDirMap.get(item.source) ?? outerDirection;
-      const dstDir = nodeHandleDirMap.get(item.target) ?? outerDirection;
+      let smoothLabelX: number | undefined;
+      let smoothLabelY: number | undefined;
 
       if (routeChannel === 'top-arch') {
         sx = srcRect.x + srcRect.width / 2;
         sy = srcRect.y;
         tx = dstRect.x + dstRect.width / 2;
         ty = dstRect.y;
+        labelMaxWidth = Math.max(76, Math.min(156, Math.abs((stemDstX ?? tx) - (stemSrcX ?? sx)) - 16));
       } else if (routeChannel === 'bottom-arch') {
         sx = srcRect.x + srcRect.width / 2;
         sy = srcRect.y + srcRect.height;
         tx = dstRect.x + dstRect.width / 2;
         ty = dstRect.y + dstRect.height;
+        labelMaxWidth = Math.max(76, Math.min(156, Math.abs((stemDstX ?? tx) - (stemSrcX ?? sx)) - 16));
+      } else if (routeChannel === 'corridor') {
+        sx = srcRect.x + srcRect.width / 2;
+        sy = sourceHandle === 'source-bottom' ? srcRect.y + srcRect.height : srcRect.y;
+        tx = dstRect.x + dstRect.width / 2;
+        ty = targetHandle === 'target-top' ? dstRect.y : dstRect.y + dstRect.height;
+        labelMaxWidth = Math.max(84, Math.min(156, Math.abs(tx - sx) + 40));
       } else {
         sx = srcDir === 'LR' ? srcRect.x + srcRect.width : srcRect.x + srcRect.width / 2;
         sy = srcDir === 'LR' ? srcRect.y + srcRect.height / 2 : srcRect.y + srcRect.height;
         tx = dstDir === 'LR' ? dstRect.x : dstRect.x + dstRect.width / 2;
         ty = dstDir === 'LR' ? dstRect.y + dstRect.height / 2 : dstRect.y;
+        const [, lx, ly] = getSmoothStepPath({
+          sourceX: sx,
+          sourceY: sy,
+          sourcePosition: srcDir === 'LR' ? Position.Right : Position.Bottom,
+          targetX: tx,
+          targetY: ty,
+          targetPosition: dstDir === 'LR' ? Position.Left : Position.Top,
+          borderRadius: 14,
+        });
+        smoothLabelX = lx;
+        smoothLabelY = ly;
+        const corridorGap =
+          srcDir === 'LR' && dstDir === 'LR' ? Math.abs(tx - sx) : Math.max(Math.abs(tx - sx), 120);
+        labelMaxWidth = Math.max(64, Math.min(148, corridorGap - 16));
       }
 
       const pos = pickEdgeAnchoredLabelPos({
         label: combinedLabel,
+        maxWidth: labelMaxWidth,
         routeChannel,
-        direction: srcDir,
         sx,
         sy,
         tx,
         ty,
         archY,
+        stemSrcX,
+        stemDstX,
+        corridorY,
+        smoothLabelX,
+        smoothLabelY,
         occupiedNodes: allOccupiedRects,
         placedLabels: placedLabelRects,
       });
       labelX = pos.x;
       labelY = pos.y;
+      hideLabelUntilHover = pos.hideUntilHover;
     }
 
     flowEdges.push({
@@ -1778,11 +2016,17 @@ function layoutProgressiveGraph(params: {
       zIndex: 2,
       data: {
         edgeLabel: combinedLabel,
+        tooltipText,
         kind: item.kind,
         routeChannel,
         archY,
+        stemSrcX,
+        stemDstX,
+        corridorY,
         labelX,
         labelY,
+        labelMaxWidth,
+        hideLabelUntilHover,
       },
     });
     exportEdges.push({
@@ -1899,6 +2143,8 @@ function ArchGraphInner({
     };
   }, []);
 
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'svg' | 'png' | null>(null);
   const [exportToast, setExportToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -2059,7 +2305,40 @@ function ArchGraphInner({
     });
   }, [baseLayout.flowNodes, highlightedSet, selectedNodeId]);
 
-  const { flowEdges, exportZones, exportNodes, exportEdges } = baseLayout;
+  const { exportZones, exportNodes, exportEdges } = baseLayout;
+
+  // Lightweight interactive edge spotlighting (zero Dagre relayout!)
+  const flowEdges = useMemo(() => {
+    const spotlightNodeId = hoveredNodeId ?? selectedNodeId;
+    const hasSpotlight = Boolean(hoveredEdgeId || spotlightNodeId);
+    return baseLayout.flowEdges.map((edge) => {
+      const isEmphasized = hoveredEdgeId
+        ? edge.id === hoveredEdgeId
+        : Boolean(
+            spotlightNodeId &&
+              (edge.source === spotlightNodeId || edge.target === spotlightNodeId)
+          );
+      const isDimmed = hasSpotlight && !isEmphasized;
+      const baseStyle = edge.style ?? {};
+      const nextStyle: React.CSSProperties = isEmphasized
+        ? { ...baseStyle, strokeWidth: 2.9, opacity: 1 }
+        : isDimmed
+          ? { ...baseStyle, opacity: 0.14 }
+          : baseStyle;
+
+      return {
+        ...edge,
+        zIndex: isEmphasized ? 14 : 2,
+        style: nextStyle,
+        data: {
+          ...edge.data!,
+          isEmphasized,
+          isDimmed,
+          onHoverEdge: setHoveredEdgeId,
+        },
+      };
+    });
+  }, [baseLayout.flowEdges, hoveredNodeId, selectedNodeId, hoveredEdgeId]);
   const autoFitMinZoom = effectiveSettings.minReadableZoom ? 0.55 : 0.35;
 
   const flowNodesRef = useRef<CombinedFlowNode[]>([]);
@@ -2753,6 +3032,14 @@ function ArchGraphInner({
               onSelectNode(node.id);
             }
           }}
+          onNodeMouseEnter={(_e, node) => {
+            if (node.type === 'archNode' || node.type === 'macroSummaryNode') {
+              setHoveredNodeId(node.id);
+            }
+          }}
+          onNodeMouseLeave={() => setHoveredNodeId(null)}
+          onEdgeMouseEnter={(_e, edge) => setHoveredEdgeId(edge.id)}
+          onEdgeMouseLeave={() => setHoveredEdgeId(null)}
           onPaneClick={() => onSelectNode(null)}
           fitView
           fitViewOptions={{ padding: 0.18, minZoom: autoFitMinZoom, maxZoom: 1.12 }}
@@ -2853,9 +3140,7 @@ function ArchGraphInner({
                 </div>
               )}
 
-              {(domainProfile.isAiCs ||
-                (Boolean(selectedNode.in_shape) && selectedNode.in_shape !== 'N/A') ||
-                (Boolean(selectedNode.out_shape) && selectedNode.out_shape !== 'N/A')) && (
+              {hasMeaningfulShape(selectedNode.in_shape, selectedNode.out_shape) && (
                 <div className="rounded-xl bg-paper-50 dark:bg-slate-800/75 border border-paper-200 dark:border-slate-700/80 px-3 py-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 mb-1">
                     {domainProfile.graph.shapeStripTitle}
