@@ -28,6 +28,7 @@ import type {
   ActiveHighlight,
   ErrorDiagnostic,
   ExplainSelectionMode,
+  InteractionUsageStats,
   LlmSettings,
   PdfBlock,
 } from '../types';
@@ -59,6 +60,7 @@ interface PdfViewerProps {
   llmSettings?: LlmSettings;
   externalExplainRequest?: ExternalPdfExplainRequest | null;
   onOpenSettings?: () => void;
+  onUsageUpdated?: (usage: InteractionUsageStats) => void;
 }
 
 interface SearchHit {
@@ -678,6 +680,7 @@ export function PdfViewer({
   llmSettings,
   externalExplainRequest,
   onOpenSettings,
+  onUsageUpdated,
 }: PdfViewerProps) {
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -943,6 +946,9 @@ export function PdfViewer({
           controller.signal
         );
         if (controller.signal.aborted) return;
+        if (res.interaction_usage) {
+          onUsageUpdated?.(res.interaction_usage);
+        }
         setExplainCard((prev) =>
           prev
             ? {
@@ -978,7 +984,7 @@ export function PdfViewer({
         }
       }
     },
-    [paperId, llmSettings]
+    [paperId, llmSettings, onUsageUpdated]
   );
 
   // Triggered externally from global right-click ContextMenu

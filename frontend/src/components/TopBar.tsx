@@ -21,6 +21,7 @@ import type {
   ActualSpentInfo,
   AnalysisStageState,
   DomainPreset,
+  InteractionUsageStats,
   LlmSettings,
   PaperAnalysisResult,
   PaperListItem,
@@ -38,6 +39,7 @@ import { ThemeToggle } from './ThemeToggle';
 interface TopBarProps {
   paper: PaperListItem | null;
   analysis: PaperAnalysisResult | null;
+  interactionUsage?: InteractionUsageStats | null;
   domain?: string | null;
   domainPreset: DomainPreset;
   onChangeDomainPreset: (preset: DomainPreset) => void;
@@ -104,12 +106,26 @@ function formatCurrencySymbol(currency: string): string {
   return `${c} `;
 }
 
-function formatUsageShort(stats: UsageStats): string {
-  if (stats.total_tokens === 0 || stats.pricing_note.includes('内置示例')) {
-    return '示例数据 · 0 消耗';
+function formatUsageShort(
+  stats: UsageStats | null,
+  interaction?: InteractionUsageStats | null
+): string {
+  const analysisTotal = stats?.total_tokens ?? 0;
+  const interactionTotal = interaction?.total_tokens ?? 0;
+  const combinedTotal = analysisTotal + interactionTotal;
+  const isDemo = Boolean(stats && (stats.total_tokens === 0 || stats.pricing_note.includes('内置示例')));
+
+  if (combinedTotal === 0) {
+    return isDemo ? '示例数据 · 0 消耗' : '0 tokens';
   }
-  const tokStr = `${formatTokenCount(stats.total_tokens)} tokens`;
-  if (stats.duration_sec > 0) {
+  if (analysisTotal === 0 && interactionTotal > 0) {
+    return `问答 ${formatTokenCount(interactionTotal)} tokens`;
+  }
+  if (analysisTotal > 0 && interactionTotal > 0) {
+    return `累计 ${formatTokenCount(combinedTotal)} tokens`;
+  }
+  const tokStr = `${formatTokenCount(analysisTotal)} tokens`;
+  if (stats && stats.duration_sec > 0) {
     const secs = Math.max(1, Math.round(stats.duration_sec));
     const durStr =
       secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`;
@@ -121,6 +137,7 @@ function formatUsageShort(stats: UsageStats): string {
 export function TopBar({
   paper,
   analysis,
+  interactionUsage,
   domain,
   domainPreset,
   onChangeDomainPreset,
@@ -177,6 +194,18 @@ export function TopBar({
 
   const providerPreset = PROVIDER_PRESETS[settings.provider];
   const usageStats = analysis?.usage_stats ?? null;
+  const hasInteractionUsage = Boolean(interactionUsage && (interactionUsage.calls > 0 || interactionUsage.total_tokens > 0));
+  const combinedTotalTokens = (usageStats?.total_tokens ?? 0) + (interactionUsage?.total_tokens ?? 0);
+  const showUsagePill = Boolean((usageStats || hasInteractionUsage) && !stageState.running);
+
+  const interactionBreakdownLabel = (() => {
+    if (!interactionUsage || interactionUsage.calls <= 0) return '';
+    const parts: string[] = [];
+    if (interactionUsage.chat_calls > 0) parts.push(`追问 ${interactionUsage.chat_calls}`);
+    if (interactionUsage.explain_calls > 0) parts.push(`划词 ${interactionUsage.explain_calls}`);
+    if (interactionUsage.graph_edit_calls > 0) parts.push(`微调 ${interactionUsage.graph_edit_calls}`);
+    return parts.join(' · ') || `${interactionUsage.calls} 次`;
+  })();
 
   const isReasoningDegraded = Boolean(
     usageStats &&
@@ -356,7 +385,7 @@ export function TopBar({
 
       {/* Right: Usage Pill + Theme + Actions */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {usageStats && !stageState.running && (
+        {showUsagePill && (
           <div ref={usageRef} className="relative hidden md:flex items-center gap-1.5">
             <button
               type="button"
@@ -366,10 +395,10 @@ export function TopBar({
                   ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/40 text-indigo-900 dark:text-indigo-200'
                   : 'bg-paper-50 dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
               }`}
-              title="点击查看本次解析精确 Token 消耗与实际生效思考强度"
+              title="点击查看论文解析与追问/划词累计 Token 消耗明细"
             >
               <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="font-mono">{formatUsageShort(usageStats)}</span>
+              <span className="font-mono">{formatUsageShort(usageStats, interactionUsage)}</span>
               {isReasoningDegraded && (
                 <span className="inline-flex items-center gap-0.5 ml-1 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 text-[10px] font-sans font-semibold leading-none">
                   <AlertTriangle className="w-2.5 h-2.5" />
@@ -382,87 +411,142 @@ export function TopBar({
               <div className="absolute right-0 top-full mt-2 w-80 rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl p-3.5 text-xs z-40 space-y-2.5">
                 <div className="flex items-center justify-between border-b border-paper-100 dark:border-slate-800 pb-2">
                   <span className="font-semibold text-ink-900 dark:text-slate-100">
-                    单次解析消耗与执行明细
+                    Token 消耗与执行明细
                   </span>
-                  <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-400">
-                    {usageStats.duration_sec.toFixed(1)}s
-                  </span>
+                  {usageStats && (
+                    <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-400">
+                      解析 {usageStats.duration_sec.toFixed(1)}s
+                    </span>
+                  )}
                 </div>
 
-                <div className="space-y-1.5 text-[11.5px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-ink-500 dark:text-slate-400">使用模型</span>
-                    <span
-                      className="font-mono text-ink-900 dark:text-slate-100 truncate max-w-[175px]"
-                      title={usageStats.model}
-                    >
-                      {usageStats.model || usageStats.provider}
-                    </span>
-                  </div>
+                {usageStats && (
+                  <div className="space-y-1.5 text-[11.5px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-ink-500 dark:text-slate-400">解析模型</span>
+                      <span
+                        className="font-mono text-ink-900 dark:text-slate-100 truncate max-w-[175px]"
+                        title={usageStats.model}
+                      >
+                        {usageStats.model || usageStats.provider}
+                      </span>
+                    </div>
 
-                  {/* Requested vs Actual Reasoning Effort */}
-                  {(usageStats.requested_reasoning_effort || usageStats.actual_reasoning_effort) && (
-                    <div className="rounded-lg bg-paper-50 dark:bg-slate-800/80 border border-paper-200/80 dark:border-slate-700/80 px-2.5 py-2 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-ink-500 dark:text-slate-400">请求思考强度</span>
-                        <span className="font-medium text-ink-800 dark:text-slate-200">
-                          {formatEffortZh(usageStats.requested_reasoning_effort)}
+                    {/* Requested vs Actual Reasoning Effort */}
+                    {(usageStats.requested_reasoning_effort || usageStats.actual_reasoning_effort) && (
+                      <div className="rounded-lg bg-paper-50 dark:bg-slate-800/80 border border-paper-200/80 dark:border-slate-700/80 px-2.5 py-2 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-500 dark:text-slate-400">请求思考强度</span>
+                          <span className="font-medium text-ink-800 dark:text-slate-200">
+                            {formatEffortZh(usageStats.requested_reasoning_effort)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-500 dark:text-slate-400">实际生效强度</span>
+                          <span
+                            className={`font-semibold ${
+                              isReasoningDegraded
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {formatEffortZh(usageStats.actual_reasoning_effort)}
+                          </span>
+                        </div>
+                        {usageStats.reasoning_fallback_reason && (
+                          <p className="text-[11px] leading-relaxed pt-1 border-t border-paper-200/70 dark:border-slate-700 text-amber-800 dark:text-amber-200">
+                            {usageStats.reasoning_fallback_reason}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-500 dark:text-slate-400">解析输入 Token</span>
+                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                        {usageStats.prompt_tokens.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-500 dark:text-slate-400">解析输出 Token</span>
+                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                        {usageStats.completion_tokens.toLocaleString()}
+                      </span>
+                    </div>
+                    {usageStats.reasoning_tokens > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">深度思考 Token</span>
+                        <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                          {usageStats.reasoning_tokens.toLocaleString()}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-ink-500 dark:text-slate-400">实际生效强度</span>
+                    )}
+                    {usageStats.cached_tokens > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">缓存命中 Token</span>
+                        <span className="font-mono text-emerald-700 dark:text-emerald-300">
+                          {usageStats.cached_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {hasInteractionUsage && interactionUsage && (
+                  <div className="rounded-lg bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 px-2.5 py-2 space-y-1 text-[11.5px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                        追问 / 划词 / 微调消耗
+                      </span>
+                      <span className="text-[10.5px] text-indigo-700 dark:text-indigo-300">
+                        {interactionBreakdownLabel}
+                      </span>
+                    </div>
+                    {interactionUsage.last_model && (
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-ink-500 dark:text-slate-400">最近模型</span>
                         <span
-                          className={`font-semibold ${
-                            isReasoningDegraded
-                              ? 'text-amber-700 dark:text-amber-300'
-                              : 'text-emerald-700 dark:text-emerald-300'
-                          }`}
+                          className="font-mono text-ink-800 dark:text-slate-200 truncate max-w-[160px]"
+                          title={interactionUsage.last_model}
                         >
-                          {formatEffortZh(usageStats.actual_reasoning_effort)}
+                          {interactionUsage.last_model}
                         </span>
                       </div>
-                      {usageStats.reasoning_fallback_reason && (
-                        <p className="text-[11px] leading-relaxed pt-1 border-t border-paper-200/70 dark:border-slate-700 text-amber-800 dark:text-amber-200">
-                          {usageStats.reasoning_fallback_reason}
-                        </p>
-                      )}
+                    )}
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-500 dark:text-slate-400">交互输入 Token</span>
+                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                        {interactionUsage.prompt_tokens.toLocaleString()}
+                      </span>
                     </div>
-                  )}
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-500 dark:text-slate-400">交互输出 Token</span>
+                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                        {interactionUsage.completion_tokens.toLocaleString()}
+                      </span>
+                    </div>
+                    {interactionUsage.reasoning_tokens > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">交互思考 Token</span>
+                        <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                          {interactionUsage.reasoning_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between pt-1 border-t border-indigo-200/60 dark:border-indigo-500/25 font-medium">
+                      <span className="text-indigo-900 dark:text-indigo-200">交互小计</span>
+                      <span className="font-mono text-indigo-900 dark:text-indigo-100">
+                        {interactionUsage.total_tokens.toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
-                  <div className="flex items-center justify-between">
-                    <span className="text-ink-500 dark:text-slate-400">输入 Token</span>
-                    <span className="font-mono text-ink-800 dark:text-slate-200">
-                      {usageStats.prompt_tokens.toLocaleString()}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-ink-500 dark:text-slate-400">输出 Token</span>
-                    <span className="font-mono text-ink-800 dark:text-slate-200">
-                      {usageStats.completion_tokens.toLocaleString()}
-                    </span>
-                  </div>
-                  {usageStats.reasoning_tokens > 0 && (
-                    <div className="flex items-center justify-between">
-                      <span className="text-ink-500 dark:text-slate-400">深度思考 Token</span>
-                      <span className="font-mono text-indigo-700 dark:text-indigo-300">
-                        {usageStats.reasoning_tokens.toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  {usageStats.cached_tokens > 0 && (
-                    <div className="flex items-center justify-between">
-                      <span className="text-ink-500 dark:text-slate-400">缓存命中 Token</span>
-                      <span className="font-mono text-emerald-700 dark:text-emerald-300">
-                        {usageStats.cached_tokens.toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between pt-1 border-t border-paper-100 dark:border-slate-800 font-semibold">
-                    <span className="text-ink-700 dark:text-slate-200">总计 Token</span>
-                    <span className="font-mono text-ink-900 dark:text-slate-100">
-                      {usageStats.total_tokens.toLocaleString()}
-                    </span>
-                  </div>
+                <div className="flex items-center justify-between pt-1.5 border-t border-paper-200 dark:border-slate-800 font-semibold text-[12px]">
+                  <span className="text-ink-800 dark:text-slate-100">当前论文累计总计 Token</span>
+                  <span className="font-mono text-ink-900 dark:text-white">
+                    {combinedTotalTokens.toLocaleString()}
+                  </span>
                 </div>
 
                 {actualSpent && paper && actualSpent.paperId === paper.id && (
@@ -486,7 +570,9 @@ export function TopBar({
                 )}
 
                 <p className="text-[10.5px] text-ink-400 dark:text-slate-400 leading-relaxed">
-                  {usageStats.pricing_note || '仅展示接口返回的精确 Token 统计（费用请以服务商账单为准）。'}
+                  {hasInteractionUsage
+                    ? '已自动累计该论文的解析、追问、划词解释/翻译与图谱微调 API 真实 Token 消耗。'
+                    : usageStats?.pricing_note || '仅展示接口返回的精确 Token 统计（费用请以服务商账单为准）。'}
                 </p>
               </div>
             )}

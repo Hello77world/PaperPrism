@@ -34,6 +34,8 @@ from backend.schemas import (
     AccountBalanceResponse,
     AnalyzeRequest,
     ArxivRequest,
+    ChatSessionCreateRequest,
+    ChatSessionItem,
     DemoLoadRequest,
     DemoPaperOption,
     ErrorDiagnostic,
@@ -44,6 +46,7 @@ from backend.schemas import (
     GraphEditResponse,
     HealthResponse,
     ImportUrlRequest,
+    InteractionUsageStats,
     ModelsListResponse,
     PaperChatRequest,
     PaperChatResponse,
@@ -436,6 +439,7 @@ async def get_paper_detail(paper_id: str) -> PaperDetailResponse:
         figures=record["figures"],
         analysis=record.get("analysis"),
         partial_analysis=_extract_partial_analysis(record),
+        interaction_usage=InteractionUsageStats(**(record.get("interaction_usage") or {})),
         tags=list_item.tags,
         is_favorite=list_item.is_favorite,
         is_scanned=list_item.is_scanned,
@@ -523,7 +527,47 @@ async def explain_selection(
         )
         raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
 
-    return ExplainSelectionResponse(**result)
+    interaction_usage = db.record_interaction_usage(
+        paper_id,
+        kind="explain",
+        usage=result.get("usage"),
+    )
+    return ExplainSelectionResponse(
+        **result,
+        interaction_usage=InteractionUsageStats(**interaction_usage),
+    )
+
+
+@app.get("/api/papers/{paper_id}/chats", response_model=list[ChatSessionItem])
+async def list_paper_chats(paper_id: str) -> list[ChatSessionItem]:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    sessions = db.list_chat_sessions(paper_id)
+    return [ChatSessionItem(**s) for s in sessions]
+
+
+@app.post("/api/papers/{paper_id}/chats", response_model=ChatSessionItem)
+async def create_paper_chat_session(
+    paper_id: str,
+    payload: ChatSessionCreateRequest | None = Body(default=None),
+) -> ChatSessionItem:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    session = db.create_chat_session(
+        paper_id,
+        title=payload.title if payload else None,
+    )
+    return ChatSessionItem(**session)
+
+
+@app.delete("/api/papers/{paper_id}/chats/{session_id}")
+async def delete_paper_chat_session(paper_id: str, session_id: str) -> dict[str, Any]:
+    deleted = db.delete_chat_session(paper_id, session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="对话记录不存在。")
+    return {"deleted": True, "id": session_id}
 
 
 @app.post("/api/papers/{paper_id}/chat", response_model=PaperChatResponse)
@@ -555,11 +599,22 @@ async def paper_chat(
             diagnostic=diag_missing_api_key(merged_headers.get("x-llm-provider", "大模型"), message=str(exc)),
         ) from exc
 
+    # If client passed session_id without history, load persisted session history automatically
+    history_dicts = [item.model_dump() for item in payload.history]
+    if not history_dicts and payload.session_id:
+        existing_session = db.get_chat_session(paper_id, payload.session_id)
+        if existing_session:
+            history_dicts = [
+                {"role": m["role"], "content": m["content"]}
+                for m in existing_session.get("messages", [])[-10:]
+                if isinstance(m, dict) and m.get("role") in ("user", "assistant") and m.get("content")
+            ]
+
     try:
         result = await chat_with_paper(
             paper_record=record,
             question=payload.question,
-            history=[item.model_dump() for item in payload.history],
+            history=history_dicts,
             llm_config=llm_config,
         )
     except ValueError as exc:
@@ -573,7 +628,27 @@ async def paper_chat(
         )
         raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
 
-    return PaperChatResponse(**result)
+    session = db.append_chat_turn(
+        paper_id,
+        session_id=payload.session_id,
+        question=payload.question.strip(),
+        answer=result["answer"],
+        anchors=result.get("anchors") or [],
+        suggested_followups=result.get("suggested_followups") or [],
+        usage=result.get("usage"),
+    )
+    interaction_usage = db.record_interaction_usage(
+        paper_id,
+        kind="chat",
+        usage=result.get("usage"),
+    )
+
+    return PaperChatResponse(
+        session_id=session["id"],
+        session_title=session["title"],
+        **result,
+        interaction_usage=InteractionUsageStats(**interaction_usage),
+    )
 
 
 @app.get("/api/papers/{paper_id}/pdf")
@@ -750,7 +825,16 @@ async def edit_paper_graph(
         )
         raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
 
-    return GraphEditResponse(architecture_graph=revised_graph, usage_stats=usage_stats)
+    interaction_usage = db.record_interaction_usage(
+        paper_id,
+        kind="graph_edit",
+        usage=usage_stats.model_dump(),
+    )
+    return GraphEditResponse(
+        architecture_graph=revised_graph,
+        usage_stats=usage_stats,
+        interaction_usage=InteractionUsageStats(**interaction_usage),
+    )
 
 
 @app.delete("/api/papers/{paper_id}")

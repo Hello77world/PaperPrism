@@ -31,6 +31,7 @@ import type {
   GlossaryTerm,
   HealthResponse,
   InnovationItem,
+  InteractionUsageStats,
   LlmSettings,
   PaperAnalysisResult,
   PaperDetailResponse,
@@ -1197,6 +1198,17 @@ export default function App() {
     window.addEventListener('mouseup', onMouseUp);
   };
 
+  const handleUsageUpdated = useCallback((usage: InteractionUsageStats) => {
+    setActivePaperDetail((prev) =>
+      prev
+        ? {
+            ...prev,
+            interaction_usage: usage,
+          }
+        : prev
+    );
+  }, []);
+
   const handleEditGraph = async (instruction: string) => {
     if (!activePaperDetail) throw new Error('当前未打开论文');
     const res = await editPaperGraph(activePaperDetail.paper.id, instruction, settings);
@@ -1208,6 +1220,7 @@ export default function App() {
           ...prev.analysis,
           architecture_graph: res.architecture_graph,
         },
+        interaction_usage: res.interaction_usage ?? prev.interaction_usage,
       };
     });
     setSelectedNodeId(null);
@@ -1400,6 +1413,7 @@ export default function App() {
           <TopBar
             paper={activePaperDetail.paper}
             analysis={activePaperDetail.analysis}
+            interactionUsage={activePaperDetail.interaction_usage ?? null}
             domain={effectiveDomain}
             domainPreset={domainPreset}
             onChangeDomainPreset={handleChangeDomainPreset}
@@ -1524,6 +1538,7 @@ export default function App() {
                     llmSettings={settings}
                     externalExplainRequest={externalPdfExplainRequest}
                     onOpenSettings={() => setSettingsOpen(true)}
+                    onUsageUpdated={handleUsageUpdated}
                   />
                 </Suspense>
               </div>
@@ -1595,132 +1610,141 @@ export default function App() {
                   )}
                 </div>
 
-                {rightPaneTab === 'reading' ? (
-                  <>
-                    {effectiveMeta && (
-                      <Suspense fallback={null}>
-                        <SummaryBanner meta={effectiveMeta} paper={activePaperDetail.paper} />
+                <div
+                  className={
+                    rightPaneTab === 'reading'
+                      ? 'flex-1 flex flex-col min-h-0 overflow-hidden'
+                      : 'hidden'
+                  }
+                >
+                  {effectiveMeta && (
+                    <Suspense fallback={null}>
+                      <SummaryBanner meta={effectiveMeta} paper={activePaperDetail.paper} />
+                    </Suspense>
+                  )}
+
+                  <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                    <div
+                      style={{
+                        height: innovationCollapsed ? 'calc(100% - 40px)' : `${graphRatio}%`,
+                      }}
+                      className="min-h-[180px] overflow-hidden"
+                    >
+                      <Suspense
+                        fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
+                      >
+                        <ArchGraph
+                          graph={effectiveGraph}
+                          domain={effectiveDomain}
+                          innovations={effectiveInnovations}
+                          highlightedNodeIds={highlightedNodeIds}
+                          selectedNodeId={selectedNodeId}
+                          activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                          onSelectNode={(nodeId) => {
+                            setSelectedNodeId(nodeId);
+                            if (nodeId) {
+                              setHighlightedNodeIds([]);
+                              setHighlightedNodeGroupKey(null);
+                            }
+                          }}
+                          onLocateNode={handleLocateNode}
+                          onSelectInnovation={(innId) => {
+                            setSelectedInnovationId(innId);
+                            setInnovationCollapsed(false);
+                          }}
+                          onEditGraph={activePaperDetail.analysis ? handleEditGraph : undefined}
+                          isStreaming={stageState.running}
+                          elapsedText={
+                            stageState.running
+                              ? formatElapsedTime(stageState.elapsedSec)
+                              : undefined
+                          }
+                          stageMessage={stageState.message}
+                          stoppedManually={Boolean(stageState.stoppedManually)}
+                          canResumePartial={canResumeCurrentPaper}
+                          onResumeAnalysis={() =>
+                            startStreamingAnalysis(
+                              activePaperDetail.paper.id,
+                              false,
+                              settings,
+                              true
+                            )
+                          }
+                          onRestartAnalysis={() =>
+                            startStreamingAnalysis(
+                              activePaperDetail.paper.id,
+                              true,
+                              settings,
+                              false
+                            )
+                          }
+                          onOpenSettings={() => setSettingsOpen(true)}
+                          isDark={isDark}
+                        />
                       </Suspense>
+                    </div>
+
+                    {!innovationCollapsed && (
+                      <div
+                        onMouseDown={handleResizeMouseDown}
+                        onDoubleClick={() => setGraphRatio(64)}
+                        className="h-2 shrink-0 bg-paper-100 dark:bg-slate-800/95 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border-y border-paper-200 dark:border-slate-700 cursor-row-resize flex items-center justify-center transition-colors group"
+                        title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
+                      >
+                        <GripHorizontal className="w-4 h-3 text-ink-400 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-300" />
+                      </div>
                     )}
 
-                    <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
-                      <div
-                        style={{
-                          height: innovationCollapsed ? 'calc(100% - 40px)' : `${graphRatio}%`,
-                        }}
-                        className="min-h-[180px] overflow-hidden"
-                      >
-                        <Suspense
-                          fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
-                        >
-                          <ArchGraph
-                            graph={effectiveGraph}
-                            domain={effectiveDomain}
-                            innovations={effectiveInnovations}
-                            highlightedNodeIds={highlightedNodeIds}
-                            selectedNodeId={selectedNodeId}
-                            activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                            onSelectNode={(nodeId) => {
-                              setSelectedNodeId(nodeId);
-                              if (nodeId) {
-                                setHighlightedNodeIds([]);
-                                setHighlightedNodeGroupKey(null);
-                              }
-                            }}
-                            onLocateNode={handleLocateNode}
-                            onSelectInnovation={(innId) => {
-                              setSelectedInnovationId(innId);
-                              setInnovationCollapsed(false);
-                            }}
-                            onEditGraph={activePaperDetail.analysis ? handleEditGraph : undefined}
-                            isStreaming={stageState.running}
-                            elapsedText={
-                              stageState.running
-                                ? formatElapsedTime(stageState.elapsedSec)
-                                : undefined
-                            }
-                            stageMessage={stageState.message}
-                            stoppedManually={Boolean(stageState.stoppedManually)}
-                            canResumePartial={canResumeCurrentPaper}
-                            onResumeAnalysis={() =>
-                              startStreamingAnalysis(
-                                activePaperDetail.paper.id,
-                                false,
-                                settings,
-                                true
-                              )
-                            }
-                            onRestartAnalysis={() =>
-                              startStreamingAnalysis(
-                                activePaperDetail.paper.id,
-                                true,
-                                settings,
-                                false
-                              )
-                            }
-                            onOpenSettings={() => setSettingsOpen(true)}
-                            isDark={isDark}
-                          />
-                        </Suspense>
-                      </div>
-
-                      {!innovationCollapsed && (
-                        <div
-                          onMouseDown={handleResizeMouseDown}
-                          onDoubleClick={() => setGraphRatio(64)}
-                          className="h-2 shrink-0 bg-paper-100 dark:bg-slate-800/95 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border-y border-paper-200 dark:border-slate-700 cursor-row-resize flex items-center justify-center transition-colors group"
-                          title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
-                        >
-                          <GripHorizontal className="w-4 h-3 text-ink-400 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-300" />
-                        </div>
-                      )}
-
-                      <div
-                        style={{
-                          height: innovationCollapsed ? '40px' : `${100 - graphRatio}%`,
-                        }}
-                        className="min-h-[40px] flex-1 overflow-hidden"
-                      >
-                        <Suspense
-                          fallback={<WorkbenchPaneSkeleton label="正在加载创新与证据核验面板..." />}
-                        >
-                          <InnovationPanel
-                            innovations={effectiveInnovations}
-                            domain={effectiveDomain}
-                            collapsed={innovationCollapsed}
-                            onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
-                            selectedInnovationId={selectedInnovationId}
-                            activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                            activeNodeGroupKey={highlightedNodeGroupKey}
-                            onLocateClaim={handleLocateClaim}
-                            onLocateAblation={handleLocateAblation}
-                            onHighlightNodes={handleHighlightNodes}
-                            isStreaming={stageState.running}
-                          />
-                        </Suspense>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex-1 min-h-0 overflow-hidden">
-                    <Suspense
-                      fallback={<WorkbenchPaneSkeleton label="正在加载论文追问对话面板..." />}
+                    <div
+                      style={{
+                        height: innovationCollapsed ? '40px' : `${100 - graphRatio}%`,
+                      }}
+                      className="min-h-[40px] flex-1 overflow-hidden"
                     >
-                      <PaperChatPanel
-                        paperId={activePaperDetail.paper.id}
-                        paperTitle={
-                          effectiveMeta?.title ||
-                          activePaperDetail.paper.title ||
-                          activePaperDetail.paper.filename
-                        }
-                        domain={effectiveDomain}
-                        settings={settings}
-                        onLocateAnchor={handleLocateChatAnchor}
-                        onOpenSettings={() => setSettingsOpen(true)}
-                      />
-                    </Suspense>
+                      <Suspense
+                        fallback={<WorkbenchPaneSkeleton label="正在加载创新与证据核验面板..." />}
+                      >
+                        <InnovationPanel
+                          innovations={effectiveInnovations}
+                          domain={effectiveDomain}
+                          collapsed={innovationCollapsed}
+                          onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
+                          selectedInnovationId={selectedInnovationId}
+                          activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                          activeNodeGroupKey={highlightedNodeGroupKey}
+                          onLocateClaim={handleLocateClaim}
+                          onLocateAblation={handleLocateAblation}
+                          onHighlightNodes={handleHighlightNodes}
+                          isStreaming={stageState.running}
+                        />
+                      </Suspense>
+                    </div>
                   </div>
-                )}
+                </div>
+
+                <div
+                  className={
+                    rightPaneTab === 'chat' ? 'flex-1 min-h-0 overflow-hidden' : 'hidden'
+                  }
+                >
+                  <Suspense
+                    fallback={<WorkbenchPaneSkeleton label="正在加载论文追问对话面板..." />}
+                  >
+                    <PaperChatPanel
+                      paperId={activePaperDetail.paper.id}
+                      paperTitle={
+                        effectiveMeta?.title ||
+                        activePaperDetail.paper.title ||
+                        activePaperDetail.paper.filename
+                      }
+                      domain={effectiveDomain}
+                      settings={settings}
+                      onLocateAnchor={handleLocateChatAnchor}
+                      onOpenSettings={() => setSettingsOpen(true)}
+                      onUsageUpdated={handleUsageUpdated}
+                    />
+                  </Suspense>
+                </div>
               </div>
             </div>
 

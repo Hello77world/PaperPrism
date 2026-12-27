@@ -1654,7 +1654,8 @@ async def explain_paper_selection(
         glossary_lines.append(f"- {g.get('term')}: {g.get('context_meaning') or g.get('plain_meaning') or ''}")
     glossary_excerpt = "\n".join(glossary_lines)
 
-    raw_resp, _usage = await _call_client_with_usage(
+    start_ts = time.perf_counter()
+    raw_resp, usage = await _call_client_with_usage(
         client,
         config=llm_config,
         system_prompt=build_explain_selection_system_prompt(mode=resolved_mode, domain=domain),
@@ -1679,11 +1680,20 @@ async def explain_paper_selection(
     if not answer:
         answer = json.dumps(raw_resp, ensure_ascii=False)
 
+    usage_stats = estimate_usage_stats(
+        provider=llm_config.provider,
+        model=llm_config.model,
+        usage=usage,
+        duration_sec=time.perf_counter() - start_ts,
+        requested_reasoning_effort=llm_config.reasoning_effort,
+    )
+
     return {
         "mode": resolved_mode,
         "selected_text": cleaned_text,
         "answer": answer,
         "page": page,
+        "usage": usage_stats.model_dump(),
     }
 
 
@@ -1746,7 +1756,8 @@ async def chat_with_paper(
     ]
     retrieved_context = "\n".join(retrieved_lines)
 
-    raw_resp, _usage = await _call_client_with_usage(
+    start_ts = time.perf_counter()
+    raw_resp, usage = await _call_client_with_usage(
         client,
         config=llm_config,
         system_prompt=build_paper_chat_system_prompt(domain=domain),
@@ -1855,10 +1866,19 @@ async def chat_with_paper(
         if fb not in followups:
             followups.append(fb)
 
+    usage_stats = estimate_usage_stats(
+        provider=llm_config.provider,
+        model=llm_config.model,
+        usage=usage,
+        duration_sec=time.perf_counter() - start_ts,
+        requested_reasoning_effort=llm_config.reasoning_effort,
+    )
+
     return {
         "answer": answer,
         "anchors": [a.model_dump() for a in anchors],
         "suggested_followups": followups[:3],
+        "usage": usage_stats.model_dump(),
     }
 
 

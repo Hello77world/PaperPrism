@@ -4,6 +4,7 @@ import json
 import math
 import re
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,51 @@ def sanitize_tags(tags: list[str] | None, *, max_tags: int = 20, max_len: int = 
         if len(cleaned) >= max_tags:
             break
     return cleaned
+
+
+def _default_interaction_usage() -> dict[str, Any]:
+    return {
+        "calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "reasoning_tokens": 0,
+        "cached_tokens": 0,
+        "total_tokens": 0,
+        "last_provider": None,
+        "last_model": None,
+        "chat_calls": 0,
+        "explain_calls": 0,
+        "graph_edit_calls": 0,
+    }
+
+
+def _parse_interaction_usage_json(raw: Any) -> dict[str, Any]:
+    base = _default_interaction_usage()
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = {}
+    if not isinstance(raw, dict):
+        return base
+    for key in (
+        "calls",
+        "prompt_tokens",
+        "completion_tokens",
+        "reasoning_tokens",
+        "cached_tokens",
+        "total_tokens",
+        "chat_calls",
+        "explain_calls",
+        "graph_edit_calls",
+    ):
+        try:
+            base[key] = max(0, int(raw.get(key) or 0))
+        except (TypeError, ValueError):
+            base[key] = 0
+    base["last_provider"] = str(raw.get("last_provider")).strip() if raw.get("last_provider") else None
+    base["last_model"] = str(raw.get("last_model")).strip() if raw.get("last_model") else None
+    return base
 
 
 def _parse_tags_json(raw: Any) -> list[str]:
@@ -152,13 +198,37 @@ def init_db(db_path: Path | None = None) -> None:
                 partial_json TEXT,
                 analysis_provider TEXT,
                 analysis_model TEXT,
+                interaction_usage_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_chat_sessions (
+                id TEXT PRIMARY KEY,
+                paper_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                messages_json TEXT NOT NULL DEFAULT '[]',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_paper_chat_sessions_paper_updated
+            ON paper_chat_sessions (paper_id, updated_at DESC)
+            """
+        )
         # Lightweight schema migrations for existing SQLite databases
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
+        if "interaction_usage_json" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN interaction_usage_json TEXT NOT NULL DEFAULT '{}'")
         if "tags_json" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN tags_json TEXT DEFAULT '[]'")
         if "is_favorite" not in cols:
@@ -316,6 +386,9 @@ def _row_to_record(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "method_pages": json.loads(row["method_pages_json"]) if row["method_pages_json"] else [],
         "analysis": analysis_data,
         "partial": partial_data,
+        "interaction_usage": _parse_interaction_usage_json(
+            row["interaction_usage_json"] if "interaction_usage_json" in keys else None
+        ),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -680,6 +753,233 @@ def delete_paper(paper_id: str, db_path: Path | None = None) -> dict[str, Any] |
     if existing is None:
         return None
     with _connect(db_path) as conn:
+        conn.execute("DELETE FROM paper_chat_sessions WHERE paper_id = ?", (paper_id,))
         conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
         conn.commit()
     return existing
+
+
+def record_interaction_usage(
+    paper_id: str,
+    *,
+    kind: str,
+    usage: dict[str, Any] | None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Accumulate interactive API usage (chat, PDF explain/translate, graph edit) onto the paper row."""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT interaction_usage_json FROM papers WHERE id = ?",
+            (paper_id,),
+        ).fetchone()
+        if row is None:
+            return _default_interaction_usage()
+        current = _parse_interaction_usage_json(row["interaction_usage_json"])
+        if isinstance(usage, dict):
+            prompt_t = max(0, int(usage.get("prompt_tokens") or 0))
+            comp_t = max(0, int(usage.get("completion_tokens") or 0))
+            reas_t = max(0, int(usage.get("reasoning_tokens") or 0))
+            cached_t = max(0, int(usage.get("cached_tokens") or 0))
+            total_t = max(0, int(usage.get("total_tokens") or 0))
+            if total_t == 0 and (prompt_t > 0 or comp_t > 0):
+                total_t = prompt_t + comp_t
+
+            current["calls"] += 1
+            current["prompt_tokens"] += prompt_t
+            current["completion_tokens"] += comp_t
+            current["reasoning_tokens"] += reas_t
+            current["cached_tokens"] += cached_t
+            current["total_tokens"] += total_t
+            if usage.get("provider"):
+                current["last_provider"] = str(usage["provider"]).strip()
+            if usage.get("model"):
+                current["last_model"] = str(usage["model"]).strip()
+            if kind == "chat":
+                current["chat_calls"] += 1
+            elif kind == "explain":
+                current["explain_calls"] += 1
+            elif kind == "graph_edit":
+                current["graph_edit_calls"] += 1
+
+            conn.execute(
+                "UPDATE papers SET interaction_usage_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(current, ensure_ascii=False), utc_now_iso(), paper_id),
+            )
+            conn.commit()
+        return current
+
+
+def _chat_row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    try:
+        raw_msgs = json.loads(row["messages_json"]) if row["messages_json"] else []
+        if not isinstance(raw_msgs, list):
+            raw_msgs = []
+    except Exception:
+        raw_msgs = []
+    return {
+        "id": row["id"],
+        "paper_id": row["paper_id"],
+        "title": row["title"],
+        "messages": raw_msgs,
+        "message_count": len(raw_msgs),
+        "prompt_tokens": int(row["prompt_tokens"] or 0),
+        "completion_tokens": int(row["completion_tokens"] or 0),
+        "total_tokens": int(row["total_tokens"] or 0),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_chat_sessions(paper_id: str, db_path: Path | None = None) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM paper_chat_sessions
+            WHERE paper_id = ?
+            ORDER BY updated_at DESC
+            """,
+            (paper_id,),
+        ).fetchall()
+    return [d for r in rows if (d := _chat_row_to_dict(r)) is not None]
+
+
+def get_chat_session(
+    paper_id: str,
+    session_id: str,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM paper_chat_sessions WHERE id = ? AND paper_id = ?",
+            (session_id, paper_id),
+        ).fetchone()
+    return _chat_row_to_dict(row)
+
+
+def create_chat_session(
+    paper_id: str,
+    *,
+    title: str | None = None,
+    session_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    sid = (session_id or "").strip() or uuid.uuid4().hex[:16]
+    clean_title = re.sub(r"\s+", " ", (title or "").strip())[:60] or "新对话"
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO paper_chat_sessions (
+                id, paper_id, title, messages_json,
+                prompt_tokens, completion_tokens, total_tokens,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, '[]', 0, 0, 0, ?, ?)
+            """,
+            (sid, paper_id, clean_title, now, now),
+        )
+        conn.commit()
+    return get_chat_session(paper_id, sid, db_path=db_path)  # type: ignore[return-value]
+
+
+def _derive_session_title(question: str) -> str:
+    clean = re.sub(r"\s+", " ", (question or "").strip())
+    if not clean:
+        return "论文追问"
+    return clean[:28] + ("…" if len(clean) > 28 else "")
+
+
+def append_chat_turn(
+    paper_id: str,
+    *,
+    session_id: str | None,
+    question: str,
+    answer: str,
+    anchors: list[dict[str, Any]] | None = None,
+    suggested_followups: list[str] | None = None,
+    usage: dict[str, Any] | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    existing = get_chat_session(paper_id, session_id, db_path=db_path) if session_id else None
+    if existing is None:
+        existing = create_chat_session(
+            paper_id,
+            title=_derive_session_title(question),
+            session_id=session_id,
+            db_path=db_path,
+        )
+
+    messages = list(existing["messages"])
+    user_msg = {
+        "id": f"u-{uuid.uuid4().hex[:10]}",
+        "role": "user",
+        "content": question,
+        "anchors": [],
+        "suggested_followups": [],
+        "usage": None,
+        "created_at": now,
+    }
+    assistant_msg = {
+        "id": f"a-{uuid.uuid4().hex[:10]}",
+        "role": "assistant",
+        "content": answer,
+        "anchors": list(anchors or []),
+        "suggested_followups": list(suggested_followups or []),
+        "usage": usage,
+        "created_at": now,
+    }
+    messages.append(user_msg)
+    messages.append(assistant_msg)
+
+    title = existing["title"]
+    if not title or title == "新对话":
+        title = _derive_session_title(question)
+
+    prompt_add = max(0, int((usage or {}).get("prompt_tokens") or 0))
+    comp_add = max(0, int((usage or {}).get("completion_tokens") or 0))
+    total_add = max(0, int((usage or {}).get("total_tokens") or 0))
+    if total_add == 0 and (prompt_add > 0 or comp_add > 0):
+        total_add = prompt_add + comp_add
+
+    new_prompt = int(existing["prompt_tokens"] or 0) + prompt_add
+    new_comp = int(existing["completion_tokens"] or 0) + comp_add
+    new_total = int(existing["total_tokens"] or 0) + total_add
+
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE paper_chat_sessions
+            SET title = ?, messages_json = ?,
+                prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,
+                updated_at = ?
+            WHERE id = ? AND paper_id = ?
+            """,
+            (
+                title,
+                json.dumps(messages, ensure_ascii=False),
+                new_prompt,
+                new_comp,
+                new_total,
+                now,
+                existing["id"],
+                paper_id,
+            ),
+        )
+        conn.commit()
+    return get_chat_session(paper_id, existing["id"], db_path=db_path)  # type: ignore[return-value]
+
+
+def delete_chat_session(
+    paper_id: str,
+    session_id: str,
+    db_path: Path | None = None,
+) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM paper_chat_sessions WHERE id = ? AND paper_id = ?",
+            (session_id, paper_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0

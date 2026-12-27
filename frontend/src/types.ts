@@ -158,6 +158,8 @@ export interface ExplainSelectionResponse {
   selected_text: string;
   answer: string;
   page?: number | null;
+  usage?: UsageStats | null;
+  interaction_usage?: InteractionUsageStats | null;
 }
 
 export interface ChatHistoryItem {
@@ -172,15 +174,43 @@ export interface ChatAnchor {
   quote?: string | null;
 }
 
+export interface ChatSessionMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  anchors?: ChatAnchor[];
+  suggested_followups?: string[];
+  usage?: UsageStats | null;
+  created_at?: string;
+}
+
+export interface ChatSessionItem {
+  id: string;
+  paper_id: string;
+  title: string;
+  messages: ChatSessionMessage[];
+  message_count: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PaperChatRequest {
   question: string;
   history: ChatHistoryItem[];
+  session_id?: string | null;
 }
 
 export interface PaperChatResponse {
+  session_id?: string | null;
+  session_title?: string | null;
   answer: string;
   anchors: ChatAnchor[];
   suggested_followups: string[];
+  usage?: UsageStats | null;
+  interaction_usage?: InteractionUsageStats | null;
 }
 
 export interface EstimateRequest {
@@ -361,12 +391,27 @@ export interface PartialPaperAnalysis {
   usage_stats?: UsageStats | null;
 }
 
+export interface InteractionUsageStats {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  last_provider?: string | null;
+  last_model?: string | null;
+  chat_calls: number;
+  explain_calls: number;
+  graph_edit_calls: number;
+}
+
 export interface PaperDetailResponse {
   paper: PaperListItem;
   blocks: Record<string, PdfBlock>;
   figures: PdfFigure[];
   analysis: PaperAnalysisResult | null;
   partial_analysis?: PartialPaperAnalysis | null;
+  interaction_usage?: InteractionUsageStats | null;
 }
 
 export interface ActiveHighlight {
@@ -427,6 +472,7 @@ export interface ActualSpentInfo {
 export interface GraphEditResponse {
   architecture_graph: ArchitectureGraph;
   usage_stats?: UsageStats | null;
+  interaction_usage?: InteractionUsageStats | null;
 }
 
 export type ErrorAction = 'open_settings' | 'retry' | 'upload_local' | 'none';

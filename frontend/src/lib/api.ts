@@ -1,5 +1,6 @@
 import type {
   AccountBalanceResponse,
+  ChatSessionItem,
   DemoPaperOption,
   DomainPreset,
   ErrorAction,
@@ -376,6 +377,42 @@ export async function explainPaperSelection(
   return (await res.json()) as ExplainSelectionResponse;
 }
 
+export async function listPaperChats(paperId: string): Promise<ChatSessionItem[]> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/chats`);
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '加载论文过往对话记录失败'));
+  }
+  return (await res.json()) as ChatSessionItem[];
+}
+
+export async function createPaperChatSession(
+  paperId: string,
+  title?: string
+): Promise<ChatSessionItem> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/chats`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: title ?? null }),
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '新建对话失败'));
+  }
+  return (await res.json()) as ChatSessionItem;
+}
+
+export async function deletePaperChatSession(
+  paperId: string,
+  sessionId: string
+): Promise<void> {
+  const res = await safeFetch(
+    `/api/papers/${encodeURIComponent(paperId)}/chats/${encodeURIComponent(sessionId)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '删除对话失败'));
+  }
+}
+
 export async function chatWithPaper(
   paperId: string,
   payload: PaperChatRequest,
@@ -391,6 +428,7 @@ export async function chatWithPaper(
     body: JSON.stringify({
       question: payload.question,
       history: payload.history,
+      session_id: payload.session_id ?? null,
     }),
     signal,
   });

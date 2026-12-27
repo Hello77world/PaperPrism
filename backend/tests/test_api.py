@@ -2700,3 +2700,130 @@ def test_v13_token_and_cost_estimation(client: TestClient) -> None:
     assert est_scan["estimated_input_tokens"] >= 24000
 
 
+def test_v131_chat_sessions_persistence_and_interactive_token_accounting(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify multi-session chat persistence in SQLite and cumulative token tracking across Q&A + explain."""
+    from backend.services.llm_client import TokenUsage
+
+    demo_id = client.post("/api/papers/demo", json={"demo_id": "demo-econ-v1"}).json()["id"]
+
+    # Initially zero interaction usage and zero saved chats
+    detail0 = client.get(f"/api/papers/{demo_id}").json()
+    assert detail0["interaction_usage"]["total_tokens"] == 0
+    assert detail0["interaction_usage"]["calls"] == 0
+    assert client.get(f"/api/papers/{demo_id}/chats").json() == []
+
+    call_idx = {"n": 0}
+
+    class FakeInteractiveUsageClient:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            call_idx["n"] += 1
+            n = call_idx["n"]
+            if "划选" in system_prompt or "翻译" in system_prompt or "explain" in system_prompt.lower():
+                return (
+                    {"answer": f"划词解释结果 #{n}"},
+                    TokenUsage(prompt_tokens=120, completion_tokens=80, total_tokens=200),
+                )
+            return (
+                {
+                    "answer": f"第 {n} 轮追问回答内容",
+                    "cited_block_ids": [],
+                    "suggested_followups": ["继续追问 A", "继续追问 B"],
+                },
+                TokenUsage(prompt_tokens=300 * n, completion_tokens=100 * n, total_tokens=400 * n),
+            )
+
+    monkeypatch.setattr("backend.pipeline.extractor.default_llm_client", FakeInteractiveUsageClient())
+
+    headers = {
+        "X-LLM-Provider": "deepseek",
+        "X-LLM-Api-Key": "sk-test-usage-track-key",
+        "X-LLM-Model": "deepseek-chat",
+    }
+
+    # 1. Chat turn 1 auto-creates Session 1 and records 400 tokens
+    r1 = client.post(
+        f"/api/papers/{demo_id}/chat",
+        headers=headers,
+        json={"question": "本文核心因果识别策略是什么？", "history": []},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    sess1_id = d1["session_id"]
+    assert sess1_id
+    assert "因果识别" in d1["session_title"]
+    assert d1["usage"]["total_tokens"] == 400
+    assert d1["interaction_usage"]["total_tokens"] == 400
+    assert d1["interaction_usage"]["chat_calls"] == 1
+
+    # 2. Chat turn 2 appends to Session 1 and accumulates 400 + 800 = 1200 tokens
+    r2 = client.post(
+        f"/api/papers/{demo_id}/chat",
+        headers=headers,
+        json={"question": "稳健性检验结论如何？", "history": [], "session_id": sess1_id},
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["session_id"] == sess1_id
+    assert d2["usage"]["total_tokens"] == 800
+    assert d2["interaction_usage"]["total_tokens"] == 1200
+    assert d2["interaction_usage"]["chat_calls"] == 2
+
+    # 3. Start a brand-new Session 2 (session_id=None) -> preserves Session 1 and adds 1200 tokens -> 2400 total
+    r3 = client.post(
+        f"/api/papers/{demo_id}/chat",
+        headers=headers,
+        json={"question": "异质性分析发现了哪些群体差异？", "history": []},
+    )
+    assert r3.status_code == 200
+    d3 = r3.json()
+    sess2_id = d3["session_id"]
+    assert sess2_id and sess2_id != sess1_id
+    assert d3["interaction_usage"]["total_tokens"] == 2400
+    assert d3["interaction_usage"]["chat_calls"] == 3
+
+    # 4. Explain selection records 200 more tokens -> 2600 total
+    r_exp = client.post(
+        f"/api/papers/{demo_id}/explain-selection",
+        headers=headers,
+        json={"selected_text": "staggered difference-in-differences", "page": 1, "mode": "explain"},
+    )
+    assert r_exp.status_code == 200
+    d_exp = r_exp.json()
+    assert d_exp["usage"]["total_tokens"] == 200
+    assert d_exp["interaction_usage"]["total_tokens"] == 2600
+    assert d_exp["interaction_usage"]["explain_calls"] == 1
+    assert d_exp["interaction_usage"]["calls"] == 4
+
+    # 5. Reloading paper detail & listing chats preserves BOTH sessions and full cumulative usage
+    detail_after = client.get(f"/api/papers/{demo_id}").json()
+    assert detail_after["interaction_usage"]["total_tokens"] == 2600
+    assert detail_after["interaction_usage"]["chat_calls"] == 3
+    assert detail_after["interaction_usage"]["explain_calls"] == 1
+
+    sessions = client.get(f"/api/papers/{demo_id}/chats").json()
+    assert len(sessions) == 2
+    by_id = {s["id"]: s for s in sessions}
+    assert by_id[sess1_id]["message_count"] == 4  # 2 turns = 4 messages
+    assert by_id[sess1_id]["total_tokens"] == 1200
+    assert by_id[sess2_id]["message_count"] == 2  # 1 turn = 2 messages
+    assert by_id[sess2_id]["total_tokens"] == 1200
+
+    # 6. Deleting Session 1 keeps Session 2 intact
+    del_resp = client.delete(f"/api/papers/{demo_id}/chats/{sess1_id}")
+    assert del_resp.status_code == 200
+    remaining = client.get(f"/api/papers/{demo_id}/chats").json()
+    assert len(remaining) == 1
+    assert remaining[0]["id"] == sess2_id
+
+
+

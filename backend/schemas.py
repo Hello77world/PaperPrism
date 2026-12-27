@@ -354,12 +354,27 @@ class PartialAnalysis(BaseModel):
     domain_preset: str | None = None
 
 
+class InteractionUsageStats(BaseModel):
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
+    total_tokens: int = 0
+    last_provider: str | None = None
+    last_model: str | None = None
+    chat_calls: int = 0
+    explain_calls: int = 0
+    graph_edit_calls: int = 0
+
+
 class PaperDetailResponse(BaseModel):
     paper: PaperListItem
     blocks: dict[str, PdfBlock]
     figures: list[PdfFigure]
     analysis: PaperAnalysisResult | None = None
     partial_analysis: PartialAnalysis | None = None
+    interaction_usage: InteractionUsageStats = Field(default_factory=InteractionUsageStats)
     tags: list[str] = Field(default_factory=list)
     is_favorite: bool = False
     is_scanned: bool = False
@@ -400,6 +415,8 @@ class ExplainSelectionResponse(BaseModel):
     selected_text: str
     answer: str
     page: int | None = None
+    usage: UsageStats | None = None
+    interaction_usage: InteractionUsageStats | None = None
 
 
 class ChatHistoryItem(BaseModel):
@@ -410,6 +427,7 @@ class ChatHistoryItem(BaseModel):
 class PaperChatRequest(BaseModel):
     question: str
     history: list[ChatHistoryItem] = Field(default_factory=list)
+    session_id: str | None = None
     provider: str | None = None
     api_key: str | None = None
     base_url: str | None = None
@@ -424,10 +442,41 @@ class Anchor(BaseModel):
     quote: str = ""
 
 
+class ChatSessionMessage(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    anchors: list[Anchor] = Field(default_factory=list)
+    suggested_followups: list[str] = Field(default_factory=list)
+    usage: UsageStats | None = None
+    created_at: str = ""
+
+
+class ChatSessionItem(BaseModel):
+    id: str
+    paper_id: str
+    title: str
+    messages: list[ChatSessionMessage] = Field(default_factory=list)
+    message_count: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    created_at: str
+    updated_at: str
+
+
+class ChatSessionCreateRequest(BaseModel):
+    title: str | None = None
+
+
 class PaperChatResponse(BaseModel):
+    session_id: str | None = None
+    session_title: str | None = None
     answer: str
     anchors: list[Anchor] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
+    usage: UsageStats | None = None
+    interaction_usage: InteractionUsageStats | None = None
 
 
 class EstimateRequest(BaseModel):
@@ -506,6 +555,7 @@ class GraphEditRequest(BaseModel):
 class GraphEditResponse(BaseModel):
     architecture_graph: ArchitectureGraph
     usage_stats: UsageStats
+    interaction_usage: InteractionUsageStats | None = None
 
 
 class ErrorDiagnostic(BaseModel):

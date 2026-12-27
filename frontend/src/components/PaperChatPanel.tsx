@@ -1,25 +1,38 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUp,
   Check,
+  ChevronDown,
+  Clock,
+  Coins,
   Copy,
   Crosshair,
+  History,
   KeyRound,
   Loader2,
+  MessageSquarePlus,
   MessageSquareText,
-  Send,
   Sparkles,
-  Square,
   Trash2,
 } from 'lucide-react';
 import type {
   ChatAnchor,
   ChatHistoryItem,
+  ChatSessionItem,
+  ChatSessionMessage,
   DomainId,
   ErrorDiagnostic,
+  InteractionUsageStats,
   LlmSettings,
+  UsageStats,
 } from '../types';
-import { chatWithPaper, normalizeErrorDiagnostic } from '../lib/api';
+import {
+  chatWithPaper,
+  deletePaperChatSession,
+  listPaperChats,
+  normalizeErrorDiagnostic,
+} from '../lib/api';
 import { getDomainProfile, resolveDomainId } from '../lib/domainProfiles';
 import { MathText } from './MathText';
 import { copyTextReliable } from './ContextMenu';
@@ -30,6 +43,7 @@ interface ChatMessage {
   content: string;
   anchors?: ChatAnchor[];
   suggestedFollowups?: string[];
+  usage?: UsageStats | null;
   error?: ErrorDiagnostic | null;
 }
 
@@ -40,6 +54,7 @@ interface PaperChatPanelProps {
   settings: LlmSettings;
   onLocateAnchor: (anchor: ChatAnchor) => void;
   onOpenSettings: () => void;
+  onUsageUpdated?: (usage: InteractionUsageStats) => void;
 }
 
 const DOMAIN_STARTER_QUESTIONS: Record<DomainId, string[]> = {
@@ -75,8 +90,41 @@ const DOMAIN_STARTER_QUESTIONS: Record<DomainId, string[]> = {
   ],
 };
 
+function mapSessionMessages(raw: ChatSessionMessage[] | undefined): ChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((m, idx) => ({
+    id: m.id || `m-${idx}`,
+    role: m.role,
+    content: m.content || '',
+    anchors: Array.isArray(m.anchors) ? m.anchors : [],
+    suggestedFollowups: Array.isArray(m.suggested_followups) ? m.suggested_followups : [],
+    usage: m.usage ?? null,
+    error: null,
+  }));
+}
+
+function formatShortTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
 function renderInlineMarkdownWithMath(line: string) {
-  // Parse **bold** and `code` segments while rendering prose/formulas with MathText
   const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
   const parts: Array<{ kind: 'text' | 'bold' | 'code'; value: string }> = [];
   let last = 0;
@@ -195,7 +243,13 @@ export function PaperChatPanel({
   settings,
   onLocateAnchor,
   onOpenSettings,
+  onUsageUpdated,
 }: PaperChatPanelProps) {
+  const [sessions, setSessions] = useState<ChatSessionItem[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -204,20 +258,72 @@ export function PaperChatPanel({
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const historyMenuRef = useRef<HTMLDivElement | null>(null);
   const msgSeqRef = useRef(0);
 
   const domainId = resolveDomainId(domain);
   const domainProfile = getDomainProfile(domainId);
   const starterQuestions = DOMAIN_STARTER_QUESTIONS[domainId] ?? DOMAIN_STARTER_QUESTIONS.general;
 
-  // Reset conversation when switching papers
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId]
+  );
+
+  // Close session history dropdown on outside click
+  useEffect(() => {
+    if (!historyMenuOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (historyMenuRef.current && !historyMenuRef.current.contains(e.target as Node)) {
+        setHistoryMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => document.removeEventListener('mousedown', onDocMouseDown);
+  }, [historyMenuOpen]);
+
+  const reloadSessions = useCallback(
+    async (preferredSessionId?: string | null) => {
+      setLoadingSessions(true);
+      try {
+        const list = await listPaperChats(paperId);
+        setSessions(list);
+        if (preferredSessionId) {
+          const matched = list.find((s) => s.id === preferredSessionId);
+          if (matched) {
+            setActiveSessionId(matched.id);
+            setMessages(mapSessionMessages(matched.messages));
+            return;
+          }
+        }
+        if (list.length > 0) {
+          setActiveSessionId(list[0].id);
+          setMessages(mapSessionMessages(list[0].messages));
+        } else {
+          setActiveSessionId(null);
+          setMessages([]);
+        }
+      } catch {
+        // Keep clean draft state if initial fetch fails
+        setSessions([]);
+        setActiveSessionId(null);
+        setMessages([]);
+      } finally {
+        setLoadingSessions(false);
+      }
+    },
+    [paperId]
+  );
+
+  // Load persisted sessions when switching papers
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    setMessages([]);
     setInput('');
     setLoading(false);
-  }, [paperId]);
+    setHistoryMenuOpen(false);
+    void reloadSessions(null);
+  }, [paperId, reloadSessions]);
 
   useEffect(() => {
     return () => {
@@ -230,6 +336,50 @@ export function PaperChatPanel({
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [messages, loading]);
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+  };
+
+  const handleStartNewChat = () => {
+    handleStop();
+    setActiveSessionId(null);
+    setMessages([]);
+    setInput('');
+    setHistoryMenuOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleSelectSession = (session: ChatSessionItem) => {
+    handleStop();
+    setActiveSessionId(session.id);
+    setMessages(mapSessionMessages(session.messages));
+    setHistoryMenuOpen(false);
+  };
+
+  const handleDeleteSession = async (sessionId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await deletePaperChatSession(paperId, sessionId);
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== sessionId);
+        if (activeSessionId === sessionId) {
+          if (next.length > 0) {
+            setActiveSessionId(next[0].id);
+            setMessages(mapSessionMessages(next[0].messages));
+          } else {
+            setActiveSessionId(null);
+            setMessages([]);
+          }
+        }
+        return next;
+      });
+    } catch {
+      // Ignore transient delete error
+    }
+  };
 
   const sendQuestion = async (rawQuestion: string) => {
     const question = rawQuestion.trim();
@@ -246,6 +396,7 @@ export function PaperChatPanel({
       content: question,
     };
 
+    const targetSessionId = activeSessionId;
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setLoading(true);
@@ -257,11 +408,15 @@ export function PaperChatPanel({
     try {
       const res = await chatWithPaper(
         paperId,
-        { question, history },
+        { question, history, session_id: targetSessionId },
         settings,
         controller.signal
       );
       if (controller.signal.aborted) return;
+
+      if (res.interaction_usage) {
+        onUsageUpdated?.(res.interaction_usage);
+      }
 
       const assistantMsg: ChatMessage = {
         id: `a-${++msgSeqRef.current}`,
@@ -271,8 +426,18 @@ export function PaperChatPanel({
         suggestedFollowups: Array.isArray(res.suggested_followups)
           ? res.suggested_followups.filter((s) => Boolean(s?.trim()))
           : [],
+        usage: res.usage ?? null,
       };
       setMessages((prev) => [...prev, assistantMsg]);
+
+      const resolvedSessionId = res.session_id || targetSessionId;
+      if (resolvedSessionId) {
+        setActiveSessionId(resolvedSessionId);
+        // Refresh persisted session list silently so titles/timestamps/tokens stay in sync
+        listPaperChats(paperId)
+          .then((list) => setSessions(list))
+          .catch(() => {});
+      }
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -296,12 +461,6 @@ export function PaperChatPanel({
     }
   };
 
-  const handleStop = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setLoading(false);
-  };
-
   const handleCopy = async (id: string, text: string) => {
     const ok = await copyTextReliable(text);
     if (ok) {
@@ -321,44 +480,140 @@ export function PaperChatPanel({
 
   return (
     <div className="h-full flex flex-col bg-paper-50/70 dark:bg-slate-950 overflow-hidden">
-      {/* Compact Header Strip */}
-      <div className="shrink-0 px-4 py-2 bg-white/95 dark:bg-slate-900/95 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <MessageSquareText className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-          <span className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate">
-            原文锚点追问
-          </span>
-          <span
-            className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-full border text-[10px] font-medium shrink-0 ${domainProfile.badgeCls}`}
-          >
-            {domainProfile.shortLabel}
-          </span>
-        </div>
-
-        {messages.length > 0 && (
+      {/* Compact Session Switcher & New Chat Header */}
+      <div className="shrink-0 px-3.5 py-2 bg-white/95 dark:bg-slate-900/95 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div ref={historyMenuRef} className="relative min-w-0 flex-1">
           <button
             type="button"
-            onClick={() => {
-              handleStop();
-              setMessages([]);
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-ink-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0"
-            title="清空当前对话记录"
+            onClick={() => setHistoryMenuOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+              historyMenuOpen
+                ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/40 text-indigo-900 dark:text-indigo-200'
+                : 'bg-paper-50 dark:bg-slate-800/80 border-paper-200 dark:border-slate-700 text-ink-800 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800'
+            }`}
+            title="切换过往追问对话"
           >
-            <Trash2 className="w-3 h-3" />
-            <span>清空对话</span>
+            <History className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span className="truncate max-w-[200px] sm:max-w-[260px]">
+              {activeSession ? activeSession.title : '新对话'}
+            </span>
+            {sessions.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-paper-200/80 dark:bg-slate-700 text-[10px] font-mono text-ink-600 dark:text-slate-300 leading-none shrink-0">
+                {sessions.length}
+              </span>
+            )}
+            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
           </button>
-        )}
+
+          {historyMenuOpen && (
+            <div className="absolute left-0 top-full mt-1.5 w-80 max-w-[90vw] rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl z-40 overflow-hidden">
+              <div className="px-3 py-2 border-b border-paper-100 dark:border-slate-800 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-ink-700 dark:text-slate-200">
+                  本文过往对话（{sessions.length}）
+                </span>
+                <button
+                  type="button"
+                  onClick={handleStartNewChat}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300"
+                >
+                  <MessageSquarePlus className="w-3 h-3" />
+                  <span>新建对话</span>
+                </button>
+              </div>
+
+              <div className="max-h-72 overflow-y-auto p-1.5 space-y-1">
+                {loadingSessions ? (
+                  <div className="py-6 flex items-center justify-center gap-1.5 text-xs text-ink-400 dark:text-slate-500">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>加载过往对话...</span>
+                  </div>
+                ) : sessions.length === 0 ? (
+                  <div className="py-6 px-3 text-center text-[11.5px] text-ink-400 dark:text-slate-500">
+                    暂无历史对话记录，发出第一个问题后将自动保存。
+                  </div>
+                ) : (
+                  sessions.map((sess) => {
+                    const isActive = sess.id === activeSessionId;
+                    const turns = Math.max(1, Math.ceil(sess.message_count / 2));
+                    return (
+                      <div
+                        key={sess.id}
+                        onClick={() => handleSelectSession(sess)}
+                        className={`group flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-indigo-50/90 dark:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/35'
+                            : 'hover:bg-paper-100 dark:hover:bg-slate-800 border border-transparent'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <MessageSquareText
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                isActive
+                                  ? 'text-indigo-600 dark:text-indigo-300'
+                                  : 'text-ink-400 dark:text-slate-500'
+                              }`}
+                            />
+                            <span className="text-xs font-medium text-ink-900 dark:text-slate-100 truncate">
+                              {sess.title}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[10.5px] text-ink-400 dark:text-slate-500 pl-5">
+                            <span>{turns} 轮</span>
+                            {sess.total_tokens > 0 && (
+                              <span className="inline-flex items-center gap-0.5 font-mono text-amber-700/90 dark:text-amber-400/90">
+                                <Coins className="w-2.5 h-2.5" />
+                                {formatCompactTokens(sess.total_tokens)}
+                              </span>
+                            )}
+                            <span className="inline-flex items-center gap-0.5 ml-auto">
+                              <Clock className="w-2.5 h-2.5" />
+                              {formatShortTime(sess.updated_at)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => void handleDeleteSession(sess.id, e)}
+                          className="p-1 rounded-md text-ink-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 opacity-0 group-hover:opacity-100 transition-all shrink-0"
+                          title="删除该对话"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={handleStartNewChat}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors shrink-0"
+          title="开启新对话（原有对话自动保留在历史列表中）"
+        >
+          <MessageSquarePlus className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+          <span>新建对话</span>
+        </button>
       </div>
 
       {/* Chat Messages Area */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-        {messages.length === 0 ? (
+        {loadingSessions && messages.length === 0 ? (
+          <div className="h-full flex items-center justify-center gap-2 text-xs text-ink-400 dark:text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+            <span>正在加载过往对话记录...</span>
+          </div>
+        ) : messages.length === 0 ? (
           <div className="max-w-xl mx-auto pt-4 space-y-4">
             <div className="rounded-2xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-2">
               <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/30 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
                 <Sparkles className="w-3 h-3" />
-                <span>基于原文全文检索 + 精准页码坐标回跳</span>
+                <span>基于原文全文检索 + 精准页码坐标回跳 · 对话自动保存</span>
               </div>
               <h3 className="text-sm font-semibold text-ink-900 dark:text-slate-100">
                 针对当前论文深入追问细节、公式与实验证据
@@ -366,7 +621,7 @@ export function PaperChatPanel({
               <p className="text-xs text-ink-500 dark:text-slate-400 leading-relaxed">
                 系统会自动检索{paperTitle ? `《${paperTitle.slice(0, 48)}${paperTitle.length > 48 ? '…' : ''}》` : '本文'}的高相关原文段落作答，并在回答下方附上可点击的{' '}
                 <span className="font-mono text-indigo-600 dark:text-indigo-400">[p.X] 原文引用</span>{' '}
-                徽章，点击立即定位高亮左侧 PDF。
+                徽章，点击立即定位高亮左侧 PDF。所有追问记录均会永久保存在本地，可随时新建或切换过往对话。
               </p>
             </div>
 
@@ -422,7 +677,7 @@ export function PaperChatPanel({
                     <button
                       type="button"
                       onClick={onOpenSettings}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium transition-colors"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-white text-[11px] font-medium transition-colors"
                     >
                       <KeyRound className="w-3 h-3" />
                       <span>打开模型设置</span>
@@ -438,10 +693,21 @@ export function PaperChatPanel({
                 className="rounded-2xl rounded-tl-sm border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>PaperLens 精读助手</span>
-                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>PaperLens 精读助手</span>
+                    </span>
+                    {msg.usage && msg.usage.total_tokens > 0 && (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-paper-100/90 dark:bg-slate-800 text-[10px] font-mono text-ink-500 dark:text-slate-400"
+                        title={`输入 ${msg.usage.prompt_tokens.toLocaleString()} · 输出 ${msg.usage.completion_tokens.toLocaleString()} · 总计 ${msg.usage.total_tokens.toLocaleString()} tokens`}
+                      >
+                        <Coins className="w-2.5 h-2.5 text-amber-600/80 dark:text-amber-400/80" />
+                        <span>{formatCompactTokens(msg.usage.total_tokens)} tok</span>
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => void handleCopy(msg.id, msg.content)}
@@ -521,26 +787,16 @@ export function PaperChatPanel({
         )}
 
         {loading && (
-          <div className="rounded-2xl rounded-tl-sm border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs text-indigo-800 dark:text-indigo-200">
-            <div className="flex items-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span>正在检索原文相关段落并结合上下文生成回答...</span>
-            </div>
-            <button
-              type="button"
-              onClick={handleStop}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/20 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-[11px] font-medium hover:bg-rose-100 dark:hover:bg-rose-500/30 transition-colors shrink-0"
-            >
-              <Square className="w-2.5 h-2.5 fill-current" />
-              <span>停止</span>
-            </button>
+          <div className="rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-3 flex items-center gap-2.5 text-xs text-ink-600 dark:text-slate-300 shadow-sm">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span>正在检索原文相关段落并结合上下文生成回答…</span>
           </div>
         )}
       </div>
 
       {/* Bottom Input Composer */}
       <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
-        <div className="flex items-end gap-2 rounded-xl border border-paper-300 dark:border-slate-700 bg-paper-50/70 dark:bg-slate-800/80 px-3 py-2 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:bg-white dark:focus-within:bg-slate-800 transition-all">
+        <div className="flex items-end gap-2 rounded-2xl border border-paper-300 dark:border-slate-700 bg-paper-50/75 dark:bg-slate-800/80 px-3 py-2 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 focus-within:bg-white dark:focus-within:bg-slate-800 transition-all">
           <textarea
             ref={textareaRef}
             rows={2}
@@ -555,20 +811,25 @@ export function PaperChatPanel({
             <button
               type="button"
               onClick={handleStop}
-              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-rose-600 hover:bg-rose-700 text-white shrink-0 transition-colors"
+              className="group inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-ink-900 dark:bg-slate-100 hover:bg-ink-700 dark:hover:bg-white text-paper-50 dark:text-slate-900 text-[11px] font-medium shadow-sm transition-all shrink-0 active:scale-[0.97]"
               title="停止生成"
+              aria-label="停止生成"
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
+              <span className="relative flex items-center justify-center w-2.5 h-2.5">
+                <span className="w-2 h-2 rounded-[2px] bg-current" />
+              </span>
+              <span>停止</span>
             </button>
           ) : (
             <button
               type="button"
               disabled={!input.trim()}
               onClick={() => void sendQuestion(input)}
-              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition-colors"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-paper-50 dark:text-white disabled:opacity-35 disabled:cursor-not-allowed shrink-0 transition-all shadow-sm active:scale-[0.97]"
               title="发送问题 (Enter)"
+              aria-label="发送问题"
             >
-              <Send className="w-3.5 h-3.5" />
+              <ArrowUp className="w-4 h-4 stroke-[2.25]" />
             </button>
           )}
         </div>
