@@ -1,14 +1,23 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
-import type { PaperMeta } from '../types';
+import type { PaperListItem, PaperMeta } from '../types';
+import { resolvePaperSourceDisplay } from '../lib/domainProfiles';
 import { MathText } from './MathText';
 
 interface SummaryBannerProps {
   meta: PaperMeta;
+  paper?: PaperListItem | null;
 }
 
-export function SummaryBanner({ meta }: SummaryBannerProps) {
+export function SummaryBanner({ meta, paper }: SummaryBannerProps) {
   const [expanded, setExpanded] = useState(false);
+
+  const source = resolvePaperSourceDisplay({
+    arxiv_id: meta.arxiv_id ?? paper?.arxiv_id,
+    source_type: meta.source_type ?? paper?.source_type,
+    source_id: meta.source_id ?? paper?.source_id,
+    source_url: meta.source_url ?? paper?.source_url,
+  });
 
   return (
     <section className="shrink-0 bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 px-4 py-2.5">
@@ -19,17 +28,23 @@ export function SummaryBanner({ meta }: SummaryBannerProps) {
             <span className="text-[11px] font-semibold tracking-wide text-indigo-700 dark:text-indigo-400 shrink-0">
               速览摘要
             </span>
-            {meta.arxiv_id && (
-              <a
-                href={`https://arxiv.org/abs/${meta.arxiv_id}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 text-[10.5px] font-mono text-ink-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors shrink-0"
-              >
-                arXiv:{meta.arxiv_id}
-                <ExternalLink className="w-2.5 h-2.5" />
-              </a>
-            )}
+            {source &&
+              (source.href ? (
+                <a
+                  href={source.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={source.href}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 text-[10.5px] font-mono text-ink-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors shrink-0 max-w-[200px] truncate"
+                >
+                  <span className="truncate">{source.label}</span>
+                  <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                </a>
+              ) : (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-800 text-[10.5px] font-mono text-ink-600 dark:text-slate-300 shrink-0 max-w-[200px] truncate">
+                  {source.label}
+                </span>
+              ))}
             {meta.authors?.length > 0 && (
               <span
                 className="text-[11px] text-ink-400 dark:text-slate-400 truncate min-w-0"

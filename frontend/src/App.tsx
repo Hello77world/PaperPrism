@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, GripHorizontal, Play, RefreshCw, ScanEye, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  FileUp,
+  GripHorizontal,
+  Play,
+  RefreshCw,
+  ScanEye,
+  X,
+} from 'lucide-react';
 import type {
   AccountBalanceResponse,
   ActiveHighlight,
   ActualSpentInfo,
   AnalysisStageState,
   ArchNode,
+  DomainPreset,
   ErrorDiagnostic,
   GlossaryTerm,
   HealthResponse,
@@ -22,19 +32,22 @@ import {
   deletePaper,
   editPaperGraph,
   fetchAccountBalance,
-  fetchArxivPaper,
   getHealth,
   getPaperDetail,
   getPaperPdfUrl,
+  importPaperByUrl,
   listPapers,
   normalizeErrorDiagnostic,
   uploadPaper,
 } from './lib/api';
 import {
   formatProviderModelLabel,
+  loadDefaultDomainPreset,
   loadLlmSettings,
+  saveDefaultDomainPreset,
   saveLlmSettings,
 } from './lib/settings';
+import { DOMAIN_PRESET_OPTIONS, getDomainProfile } from './lib/domainProfiles';
 import { useTheme } from './lib/theme';
 import { downloadPaperMarkdown } from './lib/exportMarkdown';
 import { HomePage } from './components/HomePage';
@@ -99,11 +112,16 @@ export default function App() {
   const { themeMode, isDark, setThemeMode } = useTheme();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [settings, setSettings] = useState<LlmSettings>(() => loadLlmSettings());
+  const [domainPreset, setDomainPreset] = useState<DomainPreset>(() => loadDefaultDomainPreset());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reanalyzeConfirmOpen, setReanalyzeConfirmOpen] = useState(false);
   const [incompletePromptOpen, setIncompletePromptOpen] = useState(false);
   const [cachedBalance, setCachedBalance] = useState<AccountBalanceResponse | null>(null);
   const [actualSpent, setActualSpent] = useState<ActualSpentInfo | null>(null);
+  const [workbenchToast, setWorkbenchToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const [windowFileDragOver, setWindowFileDragOver] = useState(false);
 
   const [papers, setPapers] = useState<PaperListItem[]>([]);
   const [loadingPapers, setLoadingPapers] = useState(true);
@@ -138,9 +156,28 @@ export default function App() {
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
+  const stopRefreshTimerRef = useRef<number | null>(null);
+  const workbenchToastTimerRef = useRef<number | null>(null);
+  const dragDepthRef = useRef(0);
   const mainColumnsRef = useRef<HTMLDivElement | null>(null);
   const rightColRef = useRef<HTMLDivElement | null>(null);
   const triggerCounterRef = useRef(0);
+
+  const handleChangeDomainPreset = useCallback((next: DomainPreset) => {
+    setDomainPreset(next);
+    saveDefaultDomainPreset(next);
+  }, []);
+
+  const showWorkbenchToast = useCallback((type: 'ok' | 'err', text: string) => {
+    setWorkbenchToast({ type, text });
+    if (workbenchToastTimerRef.current) {
+      window.clearTimeout(workbenchToastTimerRef.current);
+    }
+    workbenchToastTimerRef.current = window.setTimeout(() => {
+      setWorkbenchToast(null);
+      workbenchToastTimerRef.current = null;
+    }, 4200);
+  }, []);
 
   useEffect(() => {
     saveLayoutPrefs(pdfWidthPct, termDrawerWidth);
@@ -172,6 +209,12 @@ export default function App() {
     return () => {
       streamAbortRef.current?.abort();
       importAbortRef.current?.abort();
+      if (stopRefreshTimerRef.current) {
+        window.clearTimeout(stopRefreshTimerRef.current);
+      }
+      if (workbenchToastTimerRef.current) {
+        window.clearTimeout(workbenchToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -282,7 +325,18 @@ export default function App() {
   );
 
   const startStreamingAnalysis = useCallback(
-    async (paperId: string, force: boolean, currentSettings: LlmSettings, resume = true) => {
+    async (
+      paperId: string,
+      force: boolean,
+      currentSettings: LlmSettings,
+      resume = true,
+      presetOverride?: DomainPreset
+    ) => {
+      const effectivePreset = presetOverride ?? domainPreset;
+      if (stopRefreshTimerRef.current) {
+        window.clearTimeout(stopRefreshTimerRef.current);
+        stopRefreshTimerRef.current = null;
+      }
       streamAbortRef.current?.abort();
       const controller = new AbortController();
       streamAbortRef.current = controller;
@@ -334,6 +388,7 @@ export default function App() {
             force,
             resume: force ? false : resume,
             language: 'zh',
+            domainPreset: effectivePreset,
             settings: currentSettings,
             signal: controller.signal,
           },
@@ -370,6 +425,9 @@ export default function App() {
                       paper: {
                         ...prev.paper,
                         title: analysis.paper_meta.title || prev.paper.title,
+                        domain: analysis.paper_meta.domain || prev.paper.domain,
+                        domain_preset: analysis.paper_meta.domain_preset || effectivePreset,
+                        paper_type: analysis.paper_meta.paper_type || prev.paper.paper_type,
                         status: 'analyzed',
                         has_partial: false,
                         last_provider: currentSettings.provider,
@@ -412,7 +470,7 @@ export default function App() {
         });
       }
     },
-    [refreshPapers, silentlyRefreshBalanceIfSupported, supportsBalanceQuery]
+    [domainPreset, refreshPapers, silentlyRefreshBalanceIfSupported, supportsBalanceQuery]
   );
 
   const handleStopAnalysis = useCallback(() => {
@@ -425,34 +483,41 @@ export default function App() {
       stoppedManually: true,
     }));
     const currentId = activePaperDetail?.paper.id;
-    if (currentId) {
-      getPaperDetail(currentId)
-        .then((detail) => {
-          setActivePaperDetail((prev) =>
-            prev && prev.paper.id === currentId
-              ? {
-                  ...prev,
-                  paper: detail.paper,
-                  partial_analysis: detail.partial_analysis ?? prev.partial_analysis,
-                }
-              : prev
-          );
-          if (detail.partial_analysis) {
-            setPartialAnalysis((prev) => ({
-              paper_meta: detail.partial_analysis?.paper_meta ?? prev.paper_meta,
-              architecture_graph:
-                detail.partial_analysis?.architecture_graph ?? prev.architecture_graph,
-              innovations: detail.partial_analysis?.innovations ?? prev.innovations,
-              glossary_and_symbols:
-                detail.partial_analysis?.glossary_and_symbols ?? prev.glossary_and_symbols,
-            }));
-          }
-        })
-        .catch(() => {
-          // Ignore silent refresh error after manual stop
-        });
+    if (stopRefreshTimerRef.current) {
+      window.clearTimeout(stopRefreshTimerRef.current);
     }
-    refreshPapers();
+    // Wait ~350ms so backend DB checkpoint write completes cleanly before refreshing
+    stopRefreshTimerRef.current = window.setTimeout(() => {
+      stopRefreshTimerRef.current = null;
+      if (currentId) {
+        getPaperDetail(currentId)
+          .then((detail) => {
+            setActivePaperDetail((prev) =>
+              prev && prev.paper.id === currentId
+                ? {
+                    ...prev,
+                    paper: detail.paper,
+                    partial_analysis: detail.partial_analysis ?? prev.partial_analysis,
+                  }
+                : prev
+            );
+            if (detail.partial_analysis) {
+              setPartialAnalysis((prev) => ({
+                paper_meta: detail.partial_analysis?.paper_meta ?? prev.paper_meta,
+                architecture_graph:
+                  detail.partial_analysis?.architecture_graph ?? prev.architecture_graph,
+                innovations: detail.partial_analysis?.innovations ?? prev.innovations,
+                glossary_and_symbols:
+                  detail.partial_analysis?.glossary_and_symbols ?? prev.glossary_and_symbols,
+              }));
+            }
+          })
+          .catch(() => {
+            // Ignore silent refresh error after manual stop
+          });
+      }
+      refreshPapers();
+    }, 350);
   }, [activePaperDetail?.paper.id, refreshPapers]);
 
   const openPaperById = useCallback(
@@ -502,69 +567,133 @@ export default function App() {
     setHomeNotice(
       currentBusy === 'upload'
         ? '已取消本次 PDF 上传'
-        : currentBusy === 'arxiv'
-          ? '已取消本次 arXiv 抓取'
+        : currentBusy === 'url'
+          ? '已取消本次在线论文抓取'
           : '已取消当前操作'
     );
   }, [busyAction]);
 
-  const handleUploadFile = async (file: File) => {
-    importAbortRef.current?.abort();
-    const controller = new AbortController();
-    importAbortRef.current = controller;
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      importAbortRef.current?.abort();
+      const controller = new AbortController();
+      importAbortRef.current = controller;
 
-    setBusyAction('upload');
-    setHomeDiagnostic(null);
-    setHomeNotice(null);
-    lastHomeRetryRef.current = () => handleUploadFile(file);
-    try {
-      const uploaded = await uploadPaper(file, controller.signal);
-      if (controller.signal.aborted) return;
-      await openPaperById(uploaded.id, uploaded.cached_analysis ? 'prompt' : 'auto');
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError')
-      ) {
-        return;
+      setBusyAction('upload');
+      setHomeDiagnostic(null);
+      setHomeNotice(null);
+      lastHomeRetryRef.current = () => handleUploadFile(file);
+      try {
+        const uploaded = await uploadPaper(file, controller.signal);
+        if (controller.signal.aborted) return;
+        await openPaperById(uploaded.id, uploaded.cached_analysis ? 'prompt' : 'auto');
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
+        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '上传 PDF 失败' }));
+      } finally {
+        if (importAbortRef.current === controller) {
+          importAbortRef.current = null;
+          setBusyAction(null);
+        }
       }
-      setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '上传 PDF 失败' }));
-    } finally {
-      if (importAbortRef.current === controller) {
-        importAbortRef.current = null;
-        setBusyAction(null);
-      }
-    }
-  };
+    },
+    [openPaperById]
+  );
 
-  const handleFetchArxiv = async (urlOrId: string) => {
-    importAbortRef.current?.abort();
-    const controller = new AbortController();
-    importAbortRef.current = controller;
+  const handleImportUrl = useCallback(
+    async (urlOrId: string) => {
+      importAbortRef.current?.abort();
+      const controller = new AbortController();
+      importAbortRef.current = controller;
 
-    setBusyAction('arxiv');
-    setHomeDiagnostic(null);
-    setHomeNotice(null);
-    lastHomeRetryRef.current = () => handleFetchArxiv(urlOrId);
-    try {
-      const uploaded = await fetchArxivPaper(urlOrId, controller.signal);
-      if (controller.signal.aborted) return;
-      await openPaperById(uploaded.id, uploaded.cached_analysis ? 'prompt' : 'auto');
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError')
-      ) {
-        return;
+      setBusyAction('url');
+      setHomeDiagnostic(null);
+      setHomeNotice(null);
+      lastHomeRetryRef.current = () => handleImportUrl(urlOrId);
+      try {
+        const uploaded = await importPaperByUrl(urlOrId, controller.signal);
+        if (controller.signal.aborted) return;
+        await openPaperById(uploaded.id, uploaded.cached_analysis ? 'prompt' : 'auto');
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
+        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '在线论文导入失败' }));
+      } finally {
+        if (importAbortRef.current === controller) {
+          importAbortRef.current = null;
+          setBusyAction(null);
+        }
       }
-      setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: 'arXiv 论文拉取失败' }));
-    } finally {
-      if (importAbortRef.current === controller) {
-        importAbortRef.current = null;
-        setBusyAction(null);
+    },
+    [openPaperById]
+  );
+
+  // Global window drag-and-drop guard: prevents WebView2 from ever navigating to file:///
+  // and powers full-window Drop Overlay PDF import on Home view.
+  useEffect(() => {
+    const hasFiles = (dt: DataTransfer | null): boolean =>
+      Boolean(dt && Array.from(dt.types || []).includes('Files'));
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      if (!activePaperDetail && !busyAction) {
+        setWindowFileDragOver(true);
       }
-    }
-  };
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = !activePaperDetail && !busyAction ? 'copy' : 'none';
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setWindowFileDragOver(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setWindowFileDragOver(false);
+      if (activePaperDetail || busyAction) return;
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      const pdfFile =
+        Array.from(files).find(
+          (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+        ) ?? files[0];
+      if (pdfFile) {
+        handleUploadFile(pdfFile);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [activePaperDetail, busyAction, handleUploadFile]);
 
   const handleOpenDemo = async () => {
     setBusyAction('demo');
@@ -726,6 +855,12 @@ export default function App() {
 
   const effectiveMeta =
     activePaperDetail?.analysis?.paper_meta ?? partialAnalysis.paper_meta ?? null;
+  const effectiveDomain =
+    effectiveMeta?.domain ?? activePaperDetail?.paper.domain ?? 'ai_cs';
+  const effectiveDomainProfile = useMemo(
+    () => getDomainProfile(effectiveDomain),
+    [effectiveDomain]
+  );
   const effectiveGraph =
     activePaperDetail?.analysis?.architecture_graph ?? partialAnalysis.architecture_graph ?? null;
   const effectiveInnovations = useMemo(
@@ -741,7 +876,12 @@ export default function App() {
   );
 
   const handleLocateNode = (node: ArchNode) => {
-    toggleHighlight(`node:${node.id}`, node.anchor_ids, node.quote, `模块 · ${node.label}`);
+    toggleHighlight(
+      `node:${node.id}`,
+      node.anchor_ids,
+      node.quote,
+      `${effectiveDomainProfile.graph.nodeUnitLabel} · ${node.label}`
+    );
   };
 
   const handleLocateTerm = (term: GlossaryTerm) => {
@@ -749,7 +889,7 @@ export default function App() {
       `term:${term.id}`,
       term.first_anchor ? [term.first_anchor] : [],
       term.quote,
-      `${term.kind === 'symbol' ? '符号' : '术语'} · ${term.term}`
+      `${term.kind === 'symbol' ? effectiveDomainProfile.glossary.symbolUnitLabel : '术语'} · ${term.term}`
     );
   };
 
@@ -764,7 +904,7 @@ export default function App() {
       `ablation:${item.id}`,
       item.ablation_anchors,
       item.ablation_evidence,
-      `消融证据 · ${item.title}`
+      `${effectiveDomainProfile.innovation.evidenceLabel} · ${item.title}`
     );
   };
 
@@ -795,41 +935,86 @@ export default function App() {
   const checkpointMatchesCurrentModel = Boolean(
     activePaperDetail &&
       activePaperDetail.paper.last_provider === settings.provider &&
-      activePaperDetail.paper.last_model === settings.model
+      activePaperDetail.paper.last_model === settings.model &&
+      (!activePaperDetail.paper.domain_preset ||
+        activePaperDetail.paper.domain_preset === domainPreset)
   );
   const canResumeCurrentPaper = hasStage1Checkpoint && checkpointMatchesCurrentModel;
 
+  const handleExportMarkdown = async () => {
+    if (!activePaperDetail?.analysis) return;
+    try {
+      const res = await downloadPaperMarkdown(activePaperDetail.analysis, activePaperDetail.paper);
+      if (res.cancelled) return;
+      if (res.saved) {
+        showWorkbenchToast(
+          'ok',
+          res.path ? `已导出 Markdown 笔记：${res.path}` : '已导出 Markdown 笔记'
+        );
+      } else {
+        showWorkbenchToast('err', 'Markdown 笔记未能保存，请重试');
+      }
+    } catch (err) {
+      showWorkbenchToast(
+        'err',
+        `导出 Markdown 失败：${err instanceof Error ? err.message : '未知错误'}`
+      );
+    }
+  };
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-paper-50 dark:bg-slate-950 text-ink-900 dark:text-slate-100">
-      {!activePaperDetail ? (
-        <div className="flex-1 overflow-y-auto">
-          <HomePage
-            papers={papers}
-            loadingPapers={loadingPapers}
-            busyAction={busyAction}
-            settings={settings}
-            health={health}
-            errorDiagnostic={homeDiagnostic}
-            noticeMessage={homeNotice}
-            onDismissError={() => setHomeDiagnostic(null)}
-            onDismissNotice={() => setHomeNotice(null)}
-            onCancelImport={handleCancelImport}
-            onRetryLastAction={() => lastHomeRetryRef.current?.()}
-            onUploadFile={handleUploadFile}
-            onFetchArxiv={handleFetchArxiv}
-            onOpenDemo={handleOpenDemo}
-            onSelectPaper={(id) => openPaperById(id, 'prompt')}
-            onDeletePaper={handleDeletePaper}
-            onOpenSettings={() => setSettingsOpen(true)}
-            themeMode={themeMode}
-            onChangeTheme={setThemeMode}
-          />
+    <div className="relative h-screen w-screen overflow-hidden flex flex-col bg-paper-50 dark:bg-slate-950 text-ink-900 dark:text-slate-100">
+      {/* Full-Window Drop Overlay on Home View */}
+      {windowFileDragOver && !activePaperDetail && (
+        <div className="fixed inset-0 z-50 bg-indigo-950/35 dark:bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
+          <div className="rounded-2xl border-2 border-dashed border-indigo-400 dark:border-indigo-400 bg-white/95 dark:bg-slate-900/95 px-10 py-8 shadow-2xl text-center space-y-2.5 max-w-md">
+            <div className="mx-auto w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-500/40 flex items-center justify-center text-indigo-600 dark:text-indigo-300">
+              <FileUp className="w-6 h-6" />
+            </div>
+            <p className="text-base font-semibold text-ink-900 dark:text-slate-100">
+              松开鼠标即可导入 PDF 论文
+            </p>
+            <p className="text-xs text-ink-500 dark:text-slate-400">
+              将自动入库、提取文本坐标，并按当前学科预设（
+              {DOMAIN_PRESET_OPTIONS.find((d) => d.id === domainPreset)?.shortLabel || '自动识别'}
+              ）启动流式解析
+            </p>
+          </div>
         </div>
+      )}
+
+      {!activePaperDetail ? (
+        <HomePage
+          papers={papers}
+          loadingPapers={loadingPapers}
+          busyAction={busyAction}
+          settings={settings}
+          health={health}
+          domainPreset={domainPreset}
+          onChangeDomainPreset={handleChangeDomainPreset}
+          errorDiagnostic={homeDiagnostic}
+          noticeMessage={homeNotice}
+          onDismissError={() => setHomeDiagnostic(null)}
+          onDismissNotice={() => setHomeNotice(null)}
+          onCancelImport={handleCancelImport}
+          onRetryLastAction={() => lastHomeRetryRef.current?.()}
+          onUploadFile={handleUploadFile}
+          onImportUrl={handleImportUrl}
+          onOpenDemo={handleOpenDemo}
+          onSelectPaper={(id) => openPaperById(id, 'prompt')}
+          onDeletePaper={handleDeletePaper}
+          onOpenSettings={() => setSettingsOpen(true)}
+          themeMode={themeMode}
+          onChangeTheme={setThemeMode}
+        />
       ) : (
         <>
           <TopBar
             paper={activePaperDetail.paper}
             analysis={activePaperDetail.analysis}
+            domain={effectiveDomain}
+            domainPreset={domainPreset}
+            onChangeDomainPreset={handleChangeDomainPreset}
             actualSpent={actualSpent}
             partialMetaTitle={effectiveMeta?.title}
             partialPaperType={effectiveMeta?.paper_type}
@@ -841,16 +1026,40 @@ export default function App() {
             onOpenHistory={() => setHistoryOpen(true)}
             onReanalyze={() => setReanalyzeConfirmOpen(true)}
             onStopAnalysis={handleStopAnalysis}
-            onExportMarkdown={() => {
-              if (activePaperDetail.analysis) {
-                downloadPaperMarkdown(activePaperDetail.analysis);
-              }
-            }}
+            onExportMarkdown={handleExportMarkdown}
             onOpenSettings={() => setSettingsOpen(true)}
             settings={settings}
             themeMode={themeMode}
             onChangeTheme={setThemeMode}
           />
+
+          {/* Workbench Toast Feedback (e.g. Markdown export result) */}
+          {workbenchToast && (
+            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-[90vw]">
+              <div
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border shadow-lg text-xs font-medium backdrop-blur-md ${
+                  workbenchToast.type === 'ok'
+                    ? 'bg-emerald-50/95 dark:bg-emerald-950/95 border-emerald-200 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
+                    : 'bg-rose-50/95 dark:bg-rose-950/95 border-rose-200 dark:border-rose-500/40 text-rose-900 dark:text-rose-200'
+                }`}
+              >
+                {workbenchToast.type === 'ok' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                )}
+                <span className="truncate">{workbenchToast.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setWorkbenchToast(null)}
+                  className="p-0.5 rounded opacity-70 hover:opacity-100 shrink-0"
+                  aria-label="关闭提示"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Scanned PDF Gentle Notice Banner */}
           {showScannedNotice && (
@@ -941,7 +1150,9 @@ export default function App() {
 
               {/* Middle Pane */}
               <div className="flex-1 min-w-[280px] h-full flex flex-col overflow-hidden">
-                {effectiveMeta && <SummaryBanner meta={effectiveMeta} />}
+                {effectiveMeta && (
+                  <SummaryBanner meta={effectiveMeta} paper={activePaperDetail.paper} />
+                )}
 
                 <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
                   <div
@@ -952,6 +1163,7 @@ export default function App() {
                   >
                     <ArchGraph
                       graph={effectiveGraph}
+                      domain={effectiveDomain}
                       innovations={effectiveInnovations}
                       highlightedNodeIds={highlightedNodeIds}
                       selectedNodeId={selectedNodeId}
@@ -1006,6 +1218,7 @@ export default function App() {
                   >
                     <InnovationPanel
                       innovations={effectiveInnovations}
+                      domain={effectiveDomain}
                       collapsed={innovationCollapsed}
                       onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
                       selectedInnovationId={selectedInnovationId}
@@ -1048,6 +1261,7 @@ export default function App() {
               width={termDrawerWidth}
               onClose={() => setTermDrawerOpen(false)}
               items={effectiveGlossary}
+              domain={effectiveDomain}
               activeHighlightKey={activeHighlight?.highlightKey ?? null}
               onLocateTerm={handleLocateTerm}
               onClearHighlight={() => setActiveHighlight(null)}
@@ -1071,6 +1285,7 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         onSave={handleSaveSettings}
+        onClearAllKeys={() => setCachedBalance(null)}
         health={health}
         cachedBalance={cachedBalance}
         onBalanceLoaded={setCachedBalance}
@@ -1095,9 +1310,9 @@ export default function App() {
                   </h3>
                   <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
                     {canResumeCurrentPaper
-                      ? '检测到同一模型已保存 Stage 1 断点（速览与术语表），你可以直接继续完成剩余的架构图与创新点解析，也可以完全重跑或先浏览原文。'
+                      ? '检测到同一模型与学科预设已保存 Stage 1 断点（速览与术语表），你可以直接继续完成剩余的方法图谱与证据核验解析，也可以完全重跑或先浏览原文。'
                       : hasStage1Checkpoint && activePaperDetail.paper.last_model
-                        ? `检测到该论文曾由 ${activePaperDetail.paper.last_model} 完成部分 Stage 1 解析，但当前模型已切换。建议使用当前模型重新完整解析，或暂不解析先浏览原文。`
+                        ? `检测到该论文曾由 ${activePaperDetail.paper.last_model} 完成部分 Stage 1 解析，但当前模型或学科预设已切换。建议使用当前配置重新完整解析，或暂不解析先浏览原文。`
                         : '该论文尚未完成完整结构化解析，为避免意外消耗 Token 额度，请选择是否立即使用当前模型开始解析。'}
                   </p>
                 </div>
@@ -1207,7 +1422,7 @@ export default function App() {
                   确认重新解析当前论文？
                 </h3>
                 <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
-                  重新解析将覆盖当前本地缓存的架构图、创新点与术语结果，并重新调用大模型消耗对应 Token 额度。
+                  重新解析将覆盖当前本地缓存的方法图谱、核心证据核验与术语结果，并重新调用大模型消耗对应 Token 额度。
                 </p>
               </div>
             </div>
@@ -1218,6 +1433,20 @@ export default function App() {
                 <span className="font-mono font-medium text-ink-900 dark:text-slate-100 truncate max-w-[230px]">
                   {formatProviderModelLabel(settings)}
                 </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-500 dark:text-slate-400 shrink-0">解析学科预设</span>
+                <select
+                  value={domainPreset}
+                  onChange={(e) => handleChangeDomainPreset(e.target.value as DomainPreset)}
+                  className="rounded-lg border border-paper-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1 text-xs text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                >
+                  {DOMAIN_PRESET_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-ink-500 dark:text-slate-400">思考强度 / 视觉模式</span>
@@ -1250,7 +1479,7 @@ export default function App() {
                 onClick={() => {
                   const targetId = activePaperDetail.paper.id;
                   setReanalyzeConfirmOpen(false);
-                  startStreamingAnalysis(targetId, true, settings, false);
+                  startStreamingAnalysis(targetId, true, settings, false, domainPreset);
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
               >

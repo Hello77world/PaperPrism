@@ -12,6 +12,7 @@ from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+import backend.config as backend_config
 from backend.config import (
     PROJECT_ROOT,
     ensure_data_dirs,
@@ -30,6 +31,7 @@ from backend.schemas import (
     GraphEditRequest,
     GraphEditResponse,
     HealthResponse,
+    ImportUrlRequest,
     ModelsListResponse,
     PaperDetailResponse,
     PaperListItem,
@@ -46,6 +48,7 @@ from backend.services.diagnostics import (
     AppDiagnosticError,
     diag_arxiv_download_failed,
     diag_arxiv_invalid_id,
+    diag_import_download_failed,
     diag_missing_api_key,
     diag_pdf_corrupted,
     diag_pdf_encrypted,
@@ -59,6 +62,7 @@ from backend.services.llm_client import (
     fetch_available_models,
     resolve_llm_config,
 )
+from backend.services.paper_importer import ImportCancelledError, import_paper_from_url_or_id
 from backend.storage import db
 
 
@@ -84,14 +88,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="PaperLens - Deep Learning Paper Parser API",
+    title="PaperLens - Multi-Disciplinary Academic Paper Workbench API",
     version="1.2.0",
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -114,6 +118,9 @@ async def _ingest_pdf_bytes(
     pdf_bytes: bytes,
     filename: str,
     arxiv_id: str | None = None,
+    source_type: str | None = None,
+    source_id: str | None = None,
+    source_url: str | None = None,
 ) -> dict[str, Any]:
     if not pdf_bytes or not pdf_bytes.lstrip().startswith(b"%PDF"):
         raise diag_pdf_invalid_type(filename)
@@ -121,7 +128,7 @@ async def _ingest_pdf_bytes(
     ensure_data_dirs()
     sha256 = hashlib.sha256(pdf_bytes).hexdigest()
     existing = db.get_paper_by_sha256(sha256)
-    if existing is not None and Path(existing["pdf_path"]).exists():
+    if existing is not None and db.resolve_pdf_path(existing.get("pdf_path"), existing["id"]).exists():
         return existing
 
     paper_id = sha256[:16]
@@ -151,16 +158,24 @@ async def _ingest_pdf_bytes(
     blocks_map = {b.block_id: b.model_dump() for b in parsed.blocks}
     figures_list = [f.model_dump() for f in parsed.figures]
 
+    if arxiv_id and not source_type:
+        source_type = "arxiv"
+        source_id = source_id or arxiv_id
+        source_url = source_url or f"https://arxiv.org/abs/{arxiv_id}"
+
     return db.upsert_paper(
         paper_id=paper_id,
         sha256=sha256,
         title=parsed.title,
         filename=filename,
         arxiv_id=arxiv_id,
+        source_type=source_type,
+        source_id=source_id,
+        source_url=source_url,
         page_count=parsed.page_count,
         status="parsed",
         is_scanned=parsed.is_scanned,
-        pdf_path=str(pdf_path),
+        pdf_path=db.to_relative_pdf_path(paper_id),
         blocks=blocks_map,
         figures=figures_list,
         method_pages=parsed.method_pages,
@@ -174,6 +189,9 @@ def _record_to_upload_response(record: dict[str, Any]) -> PaperUploadResponse:
         title=record["title"],
         filename=record["filename"],
         arxiv_id=record.get("arxiv_id"),
+        source_type=record.get("source_type"),
+        source_id=record.get("source_id"),
+        source_url=record.get("source_url"),
         page_count=record["page_count"],
         status=record["status"],
         cached_analysis=record.get("analysis") is not None,
@@ -187,6 +205,12 @@ def _record_to_list_item(record: dict[str, Any]) -> PaperListItem:
         title=record["title"],
         filename=record["filename"],
         arxiv_id=record.get("arxiv_id"),
+        domain=record.get("domain"),
+        domain_preset=record.get("domain_preset"),
+        paper_type=record.get("paper_type"),
+        source_type=record.get("source_type"),
+        source_id=record.get("source_id"),
+        source_url=record.get("source_url"),
         page_count=record["page_count"],
         status=record["status"],
         is_scanned=bool(record.get("is_scanned", False)),
@@ -208,6 +232,7 @@ def _extract_partial_analysis(record: dict[str, Any]) -> PartialAnalysis | None:
             glossary_and_symbols=raw.get("glossary_and_symbols") or [],
             provider=raw.get("provider") or record.get("last_provider"),
             model=raw.get("model") or record.get("last_model"),
+            domain_preset=raw.get("domain_preset") or record.get("domain_preset"),
         )
     except Exception:
         return None
@@ -289,7 +314,42 @@ async def import_arxiv(payload: ArxivRequest, request: Request) -> PaperUploadRe
     if await request.is_disconnected():
         raise HTTPException(status_code=499, detail="已取消 arXiv 论文抓取。")
 
-    record = await _ingest_pdf_bytes(pdf_bytes=pdf_bytes, filename=filename, arxiv_id=arxiv_id)
+    record = await _ingest_pdf_bytes(
+        pdf_bytes=pdf_bytes,
+        filename=filename,
+        arxiv_id=arxiv_id,
+        source_type="arxiv",
+        source_id=arxiv_id,
+        source_url=f"https://arxiv.org/abs/{arxiv_id}",
+    )
+    return _record_to_upload_response(record)
+
+
+@app.post("/api/papers/import-url", response_model=PaperUploadResponse)
+async def import_paper_url(payload: ImportUrlRequest, request: Request) -> PaperUploadResponse:
+    try:
+        imported = await import_paper_from_url_or_id(
+            payload.url_or_id,
+            cancel_check=request.is_disconnected,
+        )
+    except ImportCancelledError as exc:
+        raise HTTPException(status_code=499, detail=str(exc)) from exc
+    except AppDiagnosticError:
+        raise
+    except Exception as exc:
+        raise diag_import_download_failed(exc, "在线论文链接", payload.url_or_id) from exc
+
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail="已取消在线论文导入。")
+
+    record = await _ingest_pdf_bytes(
+        pdf_bytes=imported.pdf_bytes,
+        filename=imported.filename,
+        arxiv_id=imported.arxiv_id,
+        source_type=imported.source_type,
+        source_id=imported.source_id,
+        source_url=imported.source_url,
+    )
     return _record_to_upload_response(record)
 
 
@@ -318,7 +378,7 @@ async def get_paper_pdf(paper_id: str) -> FileResponse:
     record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
-    pdf_path = Path(record["pdf_path"])
+    pdf_path = db.resolve_pdf_path(record.get("pdf_path"), paper_id)
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF 源文件已丢失。")
     return FileResponse(
@@ -394,6 +454,7 @@ async def analyze_paper(
                 language=body.language,
                 resume=body.resume,
                 force=body.force,
+                domain_preset=body.domain_preset,
                 cancel_check=request.is_disconnected,
             ):
                 yield chunk
@@ -495,9 +556,12 @@ async def delete_paper(paper_id: str) -> dict[str, Any]:
     if deleted is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
 
-    pdf_path = Path(deleted["pdf_path"])
+    pdf_path = db.resolve_pdf_path(deleted.get("pdf_path"), paper_id)
     if pdf_path.exists():
         pdf_path.unlink(missing_ok=True)
+    fallback_pdf = get_pdfs_dir() / f"{paper_id}.pdf"
+    if fallback_pdf != pdf_path and fallback_pdf.exists():
+        fallback_pdf.unlink(missing_ok=True)
 
     fig_dir = get_figures_dir() / paper_id
     if fig_dir.exists():
@@ -507,6 +571,9 @@ async def delete_paper(paper_id: str) -> dict[str, Any]:
 
 
 def _resolve_frontend_dist_dir() -> Path:
+    getter = getattr(backend_config, "get_frontend_dist_dir", None)
+    if callable(getter):
+        return Path(getter())
     return FRONTEND_DIST_DIR
 
 

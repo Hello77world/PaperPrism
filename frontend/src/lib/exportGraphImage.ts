@@ -1,4 +1,5 @@
 import type { ArchEdge, ArchNode, DiffTag, EdgeKind } from '../types';
+import { getDomainProfile } from './domainProfiles';
 
 export interface ExportZoneRect {
   id: string;
@@ -21,12 +22,19 @@ export interface ExportNodeRect {
   height: number;
 }
 
-const DIFF_COLORS: Record<DiffTag, { bar: string; badgeBg: string; badgeText: string; label: string }> = {
-  proposed: { bar: '#4f46e5', badgeBg: '#eef2ff', badgeText: '#4338ca', label: '本文新增' },
-  modified: { bar: '#d97706', badgeBg: '#fffbeb', badgeText: '#b45309', label: '改进已有' },
-  backbone: { bar: '#64748b', badgeBg: '#f1f5f9', badgeText: '#475569', label: '沿用基线' },
-  loss: { bar: '#e11d48', badgeBg: '#fff1f2', badgeText: '#be123c', label: '损失目标' },
-  io: { bar: '#0d9488', badgeBg: '#f0fdfa', badgeText: '#0f766e', label: '输入/输出' },
+export interface GraphExportResult {
+  saved: boolean;
+  cancelled?: boolean;
+  path?: string;
+  method: 'desktop' | 'browser';
+}
+
+const DIFF_COLORS: Record<DiffTag, { bar: string; badgeBg: string; badgeText: string }> = {
+  proposed: { bar: '#4f46e5', badgeBg: '#eef2ff', badgeText: '#4338ca' },
+  modified: { bar: '#d97706', badgeBg: '#fffbeb', badgeText: '#b45309' },
+  backbone: { bar: '#64748b', badgeBg: '#f1f5f9', badgeText: '#475569' },
+  loss: { bar: '#e11d48', badgeBg: '#fff1f2', badgeText: '#be123c' },
+  io: { bar: '#0d9488', badgeBg: '#f0fdfa', badgeText: '#0f766e' },
 };
 
 const EDGE_COLORS: Record<EdgeKind, { stroke: string; dash: string }> = {
@@ -55,9 +63,12 @@ export function buildArchitectureSvgString(params: {
   zones: ExportZoneRect[];
   nodes: ExportNodeRect[];
   edges: ArchEdge[];
+  domain?: string | null;
 }): string {
-  const { title, direction, zones, nodes, edges } = params;
+  const { title, direction, zones, nodes, edges, domain } = params;
   if (nodes.length === 0) return '';
+
+  const profile = getDomainProfile(domain);
 
   let minX = Infinity;
   let minY = Infinity;
@@ -177,6 +188,7 @@ export function buildArchitectureSvgString(params: {
     const nx = item.x + offsetX;
     const ny = item.y + offsetY;
     const c = DIFF_COLORS[node.diff_tag] ?? DIFF_COLORS.backbone;
+    const tagLabel = profile.graph.diffTags[node.diff_tag]?.label ?? node.diff_tag;
 
     lines.push(
       `<g filter="url(#card-shadow)"><rect x="${nx}" y="${ny}" width="${nw}" height="${nh}" rx="12" fill="#FFFFFF" stroke="#E2DCD2" stroke-width="1.2"/></g>`
@@ -186,15 +198,15 @@ export function buildArchitectureSvgString(params: {
       `<path d="M ${nx + 10} ${ny + 1.5} H ${nx + nw - 10}" stroke="${c.bar}" stroke-width="3.5" stroke-linecap="round"/>`
     );
     // Diff badge
-    const badgeW = Math.max(54, c.label.length * 11 + 14);
+    const badgeW = Math.max(54, tagLabel.length * 10.5 + 14);
     lines.push(
       `<rect x="${nx + 12}" y="${ny + 12}" width="${badgeW}" height="18" rx="5" fill="${c.badgeBg}"/>`
     );
     lines.push(
-      `<text x="${nx + 12 + badgeW / 2}" y="${ny + 24.5}" text-anchor="middle" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="10" font-weight="700" fill="${c.badgeText}">${escXml(c.label)}</text>`
+      `<text x="${nx + 12 + badgeW / 2}" y="${ny + 24.5}" text-anchor="middle" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="10" font-weight="700" fill="${c.badgeText}">${escXml(tagLabel)}</text>`
     );
-    // Param state
-    if (node.param_state === 'trainable' || node.param_state === 'frozen') {
+    // Param state (only for ai_cs)
+    if (profile.isAiCs && (node.param_state === 'trainable' || node.param_state === 'frozen')) {
       const pLabel = node.param_state === 'trainable' ? '可训练' : '冻结';
       const pBg = node.param_state === 'trainable' ? '#FFF7ED' : '#F0F9FF';
       const pColor = node.param_state === 'trainable' ? '#C2410C' : '#0369A1';
@@ -211,30 +223,38 @@ export function buildArchitectureSvgString(params: {
     lines.push(
       `<text x="${nx + 12}" y="${ny + 54}" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#1A1C1E">${escXml(titleStr)}</text>`
     );
-    // Tensor shape strip
-    const shapeStr =
-      node.in_shape !== 'N/A' || node.out_shape !== 'N/A'
+    // Tensor / IO shape strip
+    const hasShapes =
+      (node.in_shape && node.in_shape !== 'N/A') || (node.out_shape && node.out_shape !== 'N/A');
+    if (hasShapes || profile.isAiCs) {
+      const shapeStr = hasShapes
         ? truncateChars(`${node.in_shape || 'N/A'} → ${node.out_shape || 'N/A'}`, 32)
         : 'Shape: N/A';
-    lines.push(
-      `<rect x="${nx + 12}" y="${ny + nh - 32}" width="${nw - 24}" height="22" rx="6" fill="#F1F5F9"/>`
-    );
-    lines.push(
-      `<text x="${nx + 18}" y="${ny + nh - 17}" font-family="Cascadia Mono, Consolas, monospace" font-size="10" fill="#334155">${escXml(shapeStr)}</text>`
-    );
+      lines.push(
+        `<rect x="${nx + 12}" y="${ny + nh - 32}" width="${nw - 24}" height="22" rx="6" fill="#F1F5F9"/>`
+      );
+      lines.push(
+        `<text x="${nx + 18}" y="${ny + nh - 17}" font-family="Cascadia Mono, Consolas, monospace" font-size="10" fill="#334155">${escXml(shapeStr)}</text>`
+      );
+    }
   }
 
   lines.push('</svg>');
   return lines.join('\n');
 }
 
-function triggerDownload(url: string, filename: string): void {
+function triggerBrowserDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
+  // Delay revokeObjectURL to avoid race with OS SaveFileDialog in WebView2 / browsers
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 15000);
 }
 
 function safeFilename(title: string, ext: string): string {
@@ -245,34 +265,108 @@ function safeFilename(title: string, ext: string): string {
   return `${base || 'architecture-graph'}.${ext}`;
 }
 
-export function downloadArchitectureSvg(svgString: string, title: string): void {
-  const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  triggerDownload(url, safeFilename(title, 'svg'));
-  URL.revokeObjectURL(url);
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      if (commaIdx === -1) {
+        reject(new Error('编码图片数据失败'));
+        return;
+      }
+      resolve(result.slice(commaIdx + 1));
+    };
+    reader.onerror = () => reject(new Error('读取导出图像数据失败'));
+    reader.readAsDataURL(blob);
+  });
 }
 
-export async function downloadArchitecturePng(svgString: string, title: string): Promise<void> {
+export async function downloadArchitectureSvg(
+  svgString: string,
+  title: string
+): Promise<GraphExportResult> {
+  const filename = safeFilename(title, 'svg');
+  const desktopApi = typeof window !== 'undefined' ? window.pywebview?.api : undefined;
+
+  if (desktopApi?.save_text_file) {
+    const res = await desktopApi.save_text_file(filename, svgString);
+    if (res?.error) throw new Error(res.error);
+    return {
+      saved: Boolean(res?.saved),
+      cancelled: Boolean(res?.cancelled),
+      path: res?.path,
+      method: 'desktop',
+    };
+  }
+
   const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+  if (desktopApi?.save_base64_file) {
+    const b64 = await blobToBase64(blob);
+    const res = await desktopApi.save_base64_file(filename, b64, 'svg');
+    if (res?.error) throw new Error(res.error);
+    return {
+      saved: Boolean(res?.saved),
+      cancelled: Boolean(res?.cancelled),
+      path: res?.path,
+      method: 'desktop',
+    };
+  }
+
+  triggerBrowserDownload(blob, filename);
+  return { saved: true, method: 'browser' };
+}
+
+export async function downloadArchitecturePng(
+  svgString: string,
+  title: string
+): Promise<GraphExportResult> {
+  const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  const svgUrl = URL.createObjectURL(svgBlob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error('SVG 转换 PNG 失败'));
-      el.src = url;
+      el.src = svgUrl;
     });
     const scale = 2;
     const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth * scale;
-    canvas.height = img.naturalHeight * scale;
+    canvas.width = Math.max(1, img.naturalWidth * scale);
+    canvas.height = Math.max(1, img.naturalHeight * scale);
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('浏览器不支持 Canvas 导出');
     ctx.scale(scale, scale);
     ctx.drawImage(img, 0, 0);
-    const pngUrl = canvas.toDataURL('image/png');
-    triggerDownload(pngUrl, safeFilename(title, 'png'));
+
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => {
+          if (b) resolve(b);
+          else reject(new Error('生成 PNG 图像数据失败'));
+        },
+        'image/png',
+        1.0
+      );
+    });
+
+    const filename = safeFilename(title, 'png');
+    const desktopApi = typeof window !== 'undefined' ? window.pywebview?.api : undefined;
+    if (desktopApi?.save_base64_file) {
+      const b64 = await blobToBase64(pngBlob);
+      const res = await desktopApi.save_base64_file(filename, b64, 'png');
+      if (res?.error) throw new Error(res.error);
+      return {
+        saved: Boolean(res?.saved),
+        cancelled: Boolean(res?.cancelled),
+        path: res?.path,
+        method: 'desktop',
+      };
+    }
+
+    triggerBrowserDownload(pngBlob, filename);
+    return { saved: true, method: 'browser' };
   } finally {
-    URL.revokeObjectURL(url);
+    URL.revokeObjectURL(svgUrl);
   }
 }

@@ -60,9 +60,15 @@ import {
   type ExportNodeRect,
   type ExportZoneRect,
 } from '../lib/exportGraphImage';
+import {
+  DIAGRAM_MODE_LABELS,
+  getDomainProfile,
+  type DomainUiProfile,
+} from '../lib/domainProfiles';
 
 interface ArchGraphProps {
   graph: ArchitectureGraph | null;
+  domain?: string | null;
   innovations: InnovationItem[];
   highlightedNodeIds: string[];
   selectedNodeId: string | null;
@@ -111,6 +117,7 @@ interface ArchFlowNodeData extends Record<string, unknown> {
   direction: LayoutDirection;
   isHighlighted: boolean;
   isSelected: boolean;
+  domainProfile: DomainUiProfile;
 }
 
 interface ZoneFlowNodeData extends Record<string, unknown> {
@@ -127,6 +134,7 @@ interface ZoneFlowNodeData extends Record<string, unknown> {
 interface MacroSummaryNodeData extends Record<string, unknown> {
   group: MacroGroup;
   direction: LayoutDirection;
+  domainProfile: DomainUiProfile;
   onExpandGroup: (groupId: string) => void;
 }
 
@@ -243,12 +251,6 @@ const ZONE_PALETTES = [
     badgeText: '#9f1239',
   },
 ];
-
-const DIAGRAM_MODE_LABELS: Record<string, string> = {
-  network_architecture: '网络架构图',
-  training_pipeline: '训练 / 对齐流程图',
-  method_flow: '方法流程图',
-};
 
 const EDGE_KIND_PRIORITY: Record<EdgeKind, number> = {
   loss: 4,
@@ -436,9 +438,12 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
  * - Auxiliary top & bottom handles for clean overhead/underpass edge channels
  */
 function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
-  const { group, direction, onExpandGroup } = data;
+  const { group, direction, domainProfile, onExpandGroup } = data;
   const palette = ZONE_PALETTES[group.paletteIndex % ZONE_PALETTES.length];
-  const hasShapes = group.inShape !== 'N/A' || group.outShape !== 'N/A';
+  const hasShapes =
+    (Boolean(group.inShape) && group.inShape !== 'N/A') ||
+    (Boolean(group.outShape) && group.outShape !== 'N/A');
+  const showShapeBox = hasShapes || domainProfile.isAiCs;
   const shapeHasCjk = containsCjk(group.inShape) || containsCjk(group.outShape);
   const visibleModules = group.nodes.slice(0, 3);
   const extraModules = group.nodes.length - visibleModules.length;
@@ -495,7 +500,7 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
       <div className="p-4 space-y-2.5">
         <div className="flex items-center flex-wrap gap-1.5">
           <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[10.5px] font-medium text-slate-600 dark:text-slate-300">
-            {group.nodes.length} 个子模块
+            {group.nodes.length} 个子{domainProfile.graph.nodeUnitLabel}
           </span>
           {group.novelCount > 0 && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/35 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
@@ -533,26 +538,28 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
           )}
         </div>
 
-        {/* External Tensor Flow (smart CJK sans vs mono) */}
-        <div
-          className={`rounded-lg bg-slate-50/90 dark:bg-slate-800/75 border border-slate-200/75 dark:border-slate-700/80 px-2.5 py-1.5 text-slate-600 dark:text-slate-300 ${
-            shapeHasCjk ? 'font-sans text-[11px]' : 'font-mono text-[10.5px]'
-          }`}
-        >
-          {hasShapes ? (
-            <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5 leading-snug">
-              <span className="break-words">{group.inShape}</span>
-              <span className="text-slate-400 dark:text-slate-500">→</span>
-              <span className="break-words font-medium text-slate-700 dark:text-slate-200">
-                {group.outShape}
+        {/* External Tensor / IO Flow (hidden for non-AI domains when both shapes are N/A) */}
+        {showShapeBox && (
+          <div
+            className={`rounded-lg bg-slate-50/90 dark:bg-slate-800/75 border border-slate-200/75 dark:border-slate-700/80 px-2.5 py-1.5 text-slate-600 dark:text-slate-300 ${
+              shapeHasCjk ? 'font-sans text-[11px]' : 'font-mono text-[10.5px]'
+            }`}
+          >
+            {hasShapes ? (
+              <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5 leading-snug">
+                <span className="break-words">{group.inShape}</span>
+                <span className="text-slate-400 dark:text-slate-500">→</span>
+                <span className="break-words font-medium text-slate-700 dark:text-slate-200">
+                  {group.outShape}
+                </span>
+              </div>
+            ) : (
+              <span className="text-slate-400 dark:text-slate-500 font-sans text-[11px]">
+                对外维度：N/A
               </span>
-            </div>
-          ) : (
-            <span className="text-slate-400 dark:text-slate-500 font-sans text-[11px]">
-              对外维度：N/A
-            </span>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         <div className="pt-2 border-t border-paper-100 dark:border-slate-800 flex items-center justify-between text-[11.5px] font-medium text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300">
           <span>点击展开细节</span>
@@ -564,12 +571,14 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
 }
 
 function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
-  const { archNode, direction, isHighlighted, isSelected } = data;
+  const { archNode, direction, isHighlighted, isSelected, domainProfile } = data;
   const style = DIFF_TAG_STYLE[archNode.diff_tag] ?? DIFF_TAG_STYLE.backbone;
+  const diffLabel = domainProfile.graph.diffTags[archNode.diff_tag]?.label ?? style.label;
   const formulaPill = compactFormulaPill(archNode.formula_ref);
   const hasShapes =
-    (archNode.in_shape && archNode.in_shape !== 'N/A') ||
-    (archNode.out_shape && archNode.out_shape !== 'N/A');
+    (Boolean(archNode.in_shape) && archNode.in_shape !== 'N/A') ||
+    (Boolean(archNode.out_shape) && archNode.out_shape !== 'N/A');
+  const showShapeBox = hasShapes || domainProfile.isAiCs;
   const shapeHasCjk = containsCjk(archNode.in_shape) || containsCjk(archNode.out_shape);
 
   return (
@@ -627,9 +636,9 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
             <span
               className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-semibold whitespace-nowrap shrink-0 ${style.badge}`}
             >
-              {style.label}
+              {diffLabel}
             </span>
-            {archNode.param_state === 'trainable' && (
+            {domainProfile.isAiCs && archNode.param_state === 'trainable' && (
               <span
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-orange-50 dark:bg-orange-500/20 border border-orange-200/80 dark:border-orange-500/35 text-[10px] font-medium text-orange-700 dark:text-orange-300 whitespace-nowrap shrink-0"
                 title="可训练参数模块"
@@ -638,7 +647,7 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
                 可训练
               </span>
             )}
-            {archNode.param_state === 'frozen' && (
+            {domainProfile.isAiCs && archNode.param_state === 'frozen' && (
               <span
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/20 border border-sky-200/80 dark:border-sky-500/35 text-[10px] font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0"
                 title="冻结参数模块"
@@ -663,25 +672,27 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
           <MathText text={archNode.label} />
         </div>
 
-        <div
-          className={`rounded-lg bg-slate-50/95 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/80 px-2 py-1 leading-snug text-slate-600 dark:text-slate-300 break-words ${
-            shapeHasCjk ? 'font-sans text-[11px]' : 'font-mono text-[10.5px]'
-          }`}
-        >
-          {hasShapes ? (
-            <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5">
-              <span className="break-words">{archNode.in_shape || 'N/A'}</span>
-              <span className="text-slate-400 dark:text-slate-500">→</span>
-              <span className="break-words font-medium text-slate-800 dark:text-slate-200">
-                {archNode.out_shape || 'N/A'}
+        {showShapeBox && (
+          <div
+            className={`rounded-lg bg-slate-50/95 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/80 px-2 py-1 leading-snug text-slate-600 dark:text-slate-300 break-words ${
+              shapeHasCjk ? 'font-sans text-[11px]' : 'font-mono text-[10.5px]'
+            }`}
+          >
+            {hasShapes ? (
+              <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5">
+                <span className="break-words">{archNode.in_shape || 'N/A'}</span>
+                <span className="text-slate-400 dark:text-slate-500">→</span>
+                <span className="break-words font-medium text-slate-800 dark:text-slate-200">
+                  {archNode.out_shape || 'N/A'}
+                </span>
+              </div>
+            ) : (
+              <span className="text-slate-400 dark:text-slate-500 font-sans text-[10.5px]">
+                Shape: N/A
               </span>
-            </div>
-          ) : (
-            <span className="text-slate-400 dark:text-slate-500 font-sans text-[10.5px]">
-              Shape: N/A
-            </span>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1003,6 +1014,7 @@ function layoutProgressiveGraph(params: {
   direction: LayoutDirection;
   highlightedSet: Set<string>;
   selectedNodeId: string | null;
+  domainProfile: DomainUiProfile;
   onExpandGroup: (groupId: string) => void;
   onCollapseGroup: (groupId: string) => void;
 }): LayoutResult {
@@ -1013,6 +1025,7 @@ function layoutProgressiveGraph(params: {
     direction,
     highlightedSet,
     selectedNodeId,
+    domainProfile,
     onExpandGroup,
     onCollapseGroup,
   } = params;
@@ -1172,6 +1185,7 @@ function layoutProgressiveGraph(params: {
         data: {
           group: grp,
           direction,
+          domainProfile,
           onExpandGroup,
         },
       });
@@ -1257,6 +1271,7 @@ function layoutProgressiveGraph(params: {
             direction,
             isHighlighted: highlightedSet.has(archNode.id),
             isSelected: selectedNodeId === archNode.id,
+            domainProfile,
           },
         });
 
@@ -1520,6 +1535,7 @@ interface ArchCanvasBodyProps extends ArchGraphProps {
 
 function ArchGraphInner({
   graph,
+  domain,
   innovations,
   highlightedNodeIds,
   selectedNodeId,
@@ -1550,8 +1566,11 @@ function ArchGraphInner({
   focusTrigger,
 }: ArchCanvasBodyProps) {
   const { fitView } = useReactFlow();
+  const domainProfile = useMemo(() => getDomainProfile(domain), [domain]);
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'svg' | 'png' | null>(null);
+  const [exportToast, setExportToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [tagHelpOpen, setTagHelpOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [editInstruction, setEditInstruction] = useState('');
@@ -1560,6 +1579,26 @@ function ArchGraphInner({
     null
   );
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (exportToastTimerRef.current) {
+        window.clearTimeout(exportToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showExportToast = useCallback((type: 'ok' | 'err', text: string) => {
+    setExportToast({ type, text });
+    if (exportToastTimerRef.current) {
+      window.clearTimeout(exportToastTimerRef.current);
+    }
+    exportToastTimerRef.current = window.setTimeout(() => {
+      setExportToast(null);
+      exportToastTimerRef.current = null;
+    }, 4500);
+  }, []);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -1596,6 +1635,7 @@ function ArchGraphInner({
       direction,
       highlightedSet,
       selectedNodeId,
+      domainProfile,
       onExpandGroup,
       onCollapseGroup,
     });
@@ -1606,6 +1646,7 @@ function ArchGraphInner({
     direction,
     highlightedSet,
     selectedNodeId,
+    domainProfile,
     onExpandGroup,
     onCollapseGroup,
   ]);
@@ -1664,20 +1705,43 @@ function ArchGraphInner({
   }, [innovations, selectedNode]);
 
   const handleExport = async (format: 'svg' | 'png') => {
-    if (!graph) return;
+    if (!graph || exportingFormat) return;
     setExportMenuOpen(false);
-    const svgStr = buildArchitectureSvgString({
-      title: graph.diagram_title || 'Architecture Diagram',
-      direction,
-      zones: exportZones,
-      nodes: exportNodes,
-      edges: exportEdges,
-    });
-    if (!svgStr) return;
-    if (format === 'svg') {
-      downloadArchitectureSvg(svgStr, graph.diagram_title || 'architecture');
-    } else {
-      await downloadArchitecturePng(svgStr, graph.diagram_title || 'architecture');
+    setExportingFormat(format);
+    try {
+      const svgStr = buildArchitectureSvgString({
+        title: graph.diagram_title || domainProfile.graph.defaultTitle,
+        direction,
+        zones: exportZones,
+        nodes: exportNodes,
+        edges: exportEdges,
+        domain: domainProfile.id,
+      });
+      if (!svgStr) {
+        showExportToast('err', '当前图谱暂无可导出的节点');
+        return;
+      }
+      const res =
+        format === 'svg'
+          ? await downloadArchitectureSvg(svgStr, graph.diagram_title || 'diagram')
+          : await downloadArchitecturePng(svgStr, graph.diagram_title || 'diagram');
+      if (res.cancelled) return;
+      if (res.saved) {
+        const fmtLabel = format === 'svg' ? 'SVG 矢量图' : '高清 PNG (2x)';
+        showExportToast(
+          'ok',
+          res.path ? `已保存 ${fmtLabel}：${res.path}` : `已导出 ${fmtLabel}`
+        );
+      } else {
+        showExportToast('err', '未能保存导出文件，请重试');
+      }
+    } catch (err) {
+      showExportToast(
+        'err',
+        `导出 ${format.toUpperCase()} 失败：${err instanceof Error ? err.message : '未知错误'}`
+      );
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -1713,10 +1777,10 @@ function ArchGraphInner({
           <div className="space-y-3 max-w-md rounded-2xl border border-paper-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-6 py-5 shadow-sm">
             <Loader2 className="w-6 h-6 animate-spin text-indigo-600 dark:text-indigo-400 mx-auto" />
             <p className="text-sm font-semibold text-ink-900 dark:text-slate-100 leading-snug">
-              {stageMessage || '正在深度抽取网络架构与张量流向...'}
+              {stageMessage || domainProfile.graph.loadingHeadline}
             </p>
             <p className="text-xs text-ink-500 dark:text-slate-400 leading-relaxed">
-              正在实时识别宏观阶段分组、模块差异标签、张量流向与原文公式锚点
+              {domainProfile.graph.loadingSubtext}
             </p>
             {elapsedText && (
               <p className="text-xs font-mono text-indigo-600 dark:text-indigo-300 font-medium">
@@ -1780,10 +1844,12 @@ function ArchGraphInner({
           <div className="space-y-3 max-w-sm">
             <Layers className="w-7 h-7 text-ink-400 dark:text-slate-500 mx-auto" />
             <div className="space-y-1">
-              <p className="text-sm font-medium text-ink-700 dark:text-slate-300">暂无交互架构图</p>
+              <p className="text-sm font-medium text-ink-700 dark:text-slate-300">
+                {domainProfile.graph.emptyTitle}
+              </p>
               <p className="text-xs text-ink-400 dark:text-slate-500">
                 {canResumePartial
-                  ? '该论文已保存 Stage 1 断点，可一键续跑生成完整架构图与创新点证据链。'
+                  ? `该论文已保存 Stage 1 断点，可一键续跑生成完整${domainProfile.graph.sectionTitle}与证据链。`
                   : '你可以先浏览左侧 PDF 原文，或随时点击下方按钮开始 AI 结构化解析。'}
               </p>
             </div>
@@ -1828,7 +1894,7 @@ function ArchGraphInner({
       <div className="shrink-0 px-3.5 py-2 bg-white/95 dark:bg-slate-900/95 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 z-20 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate max-w-[200px]">
-            {graph.diagram_title || 'Method Architecture'}
+            {graph.diagram_title || domainProfile.graph.defaultTitle}
           </span>
           <span className="px-2 py-0.5 rounded-full bg-paper-100 dark:bg-slate-800 border border-paper-200 dark:border-slate-700 text-[10px] font-medium text-ink-600 dark:text-slate-300 shrink-0 whitespace-nowrap hidden sm:inline-flex">
             {DIAGRAM_MODE_LABELS[graph.diagram_mode] || graph.diagram_mode}
@@ -1904,12 +1970,19 @@ function ArchGraphInner({
           <div ref={exportMenuRef} className="relative">
             <button
               type="button"
+              disabled={Boolean(exportingFormat)}
               onClick={() => setExportMenuOpen((v) => !v)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[11px] font-medium text-ink-700 dark:text-slate-200 transition-colors whitespace-nowrap"
-              title="导出高清矢量 SVG 或 2x PNG 架构图"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[11px] font-medium text-ink-700 dark:text-slate-200 disabled:opacity-55 transition-colors whitespace-nowrap"
+              title="导出高清矢量 SVG 或 2x PNG 图谱"
             >
-              <ImageDown className="w-3 h-3" />
-              <span className="hidden xl:inline">导出图</span>
+              {exportingFormat ? (
+                <Loader2 className="w-3 h-3 animate-spin text-indigo-600 dark:text-indigo-400" />
+              ) : (
+                <ImageDown className="w-3 h-3" />
+              )}
+              <span className="hidden xl:inline">
+                {exportingFormat ? '导出中...' : '导出图'}
+              </span>
             </button>
             {exportMenuOpen && (
               <div className="absolute right-0 top-full mt-1.5 w-36 rounded-xl bg-white dark:bg-slate-900 border border-paper-200 dark:border-slate-700 shadow-lg py-1 z-30 text-xs">
@@ -1959,7 +2032,7 @@ function ArchGraphInner({
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
               <line x1="0" y1="4" x2="20" y2="4" stroke="#64748b" strokeWidth="2" />
             </svg>
-            主干数据流
+            {domainProfile.graph.edgeLegends.flow}
           </span>
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
@@ -1973,7 +2046,7 @@ function ArchGraphInner({
                 strokeDasharray="4 3"
               />
             </svg>
-            残差 / 跳跃连接
+            {domainProfile.graph.edgeLegends.skip}
           </span>
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
@@ -1987,7 +2060,7 @@ function ArchGraphInner({
                 strokeDasharray="2.5 2.5"
               />
             </svg>
-            跨分支 / 跨模态
+            {domainProfile.graph.edgeLegends.cross}
           </span>
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
@@ -2001,7 +2074,7 @@ function ArchGraphInner({
                 strokeDasharray="4 3"
               />
             </svg>
-            损失 / 监督信号
+            {domainProfile.graph.edgeLegends.loss}
           </span>
         </div>
 
@@ -2013,7 +2086,7 @@ function ArchGraphInner({
                   className="w-2 h-2 rounded-full"
                   style={{ backgroundColor: DIFF_TAG_STYLE[tag].minimap }}
                 />
-                {DIFF_TAG_STYLE[tag].label}
+                {domainProfile.graph.diffTags[tag].label}
               </span>
             ))}
           </div>
@@ -2026,10 +2099,10 @@ function ArchGraphInner({
                 ? 'bg-indigo-100 dark:bg-indigo-500/25 text-indigo-800 dark:text-indigo-200'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-paper-200/70 dark:hover:bg-slate-800'
             }`}
-            title="点击查看 5 类模块标记的含义说明"
+            title="点击查看 5 类节点标记的含义说明"
           >
             <HelpCircle className="w-3 h-3" />
-            <span>模块标记说明</span>
+            <span>标记说明</span>
           </button>
         </div>
       </div>
@@ -2041,14 +2114,15 @@ function ArchGraphInner({
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-1.5 flex-1">
               {(['proposed', 'modified', 'backbone', 'loss', 'io'] as DiffTag[]).map((tag) => {
                 const cfg = DIFF_TAG_STYLE[tag];
+                const semantic = domainProfile.graph.diffTags[tag];
                 return (
                   <div key={tag} className="flex items-baseline gap-1.5 leading-relaxed">
                     <span
                       className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0 ${cfg.badge}`}
                     >
-                      {cfg.label}
+                      {semantic.label}
                     </span>
-                    <span className="text-slate-600 dark:text-slate-300">{cfg.desc}</span>
+                    <span className="text-slate-600 dark:text-slate-300">{semantic.desc}</span>
                   </div>
                 );
               })}
@@ -2057,7 +2131,7 @@ function ArchGraphInner({
               type="button"
               onClick={() => setTagHelpOpen(false)}
               className="p-0.5 rounded text-ink-400 dark:text-slate-400 hover:text-ink-800 dark:hover:text-slate-100 shrink-0"
-              aria-label="关闭模块标记说明"
+              aria-label="关闭标记说明"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -2075,7 +2149,7 @@ function ArchGraphInner({
               value={editInstruction}
               onChange={(e) => setEditInstruction(e.target.value)}
               disabled={editing}
-              placeholder="例如：把 Encoder 和 Decoder 分成左右两组 / 合并残差节点 / 补充特征融合边"
+              placeholder={domainProfile.graph.editPlaceholder}
               className="flex-1 min-w-0 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
             />
             <button
@@ -2119,6 +2193,26 @@ function ArchGraphInner({
 
       {/* ReactFlow Canvas */}
       <div className="flex-1 relative">
+        {/* Export Feedback Toast */}
+        {exportToast && (
+          <div
+            className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-lg text-xs font-medium backdrop-blur-md ${
+              exportToast.type === 'ok'
+                ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
+                : 'bg-rose-50/95 dark:bg-rose-950/90 border-rose-200 dark:border-rose-500/40 text-rose-900 dark:text-rose-200'
+            }`}
+          >
+            <span className="truncate">{exportToast.text}</span>
+            <button
+              type="button"
+              onClick={() => setExportToast(null)}
+              className="p-0.5 rounded opacity-70 hover:opacity-100 shrink-0"
+              aria-label="关闭导出提示"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
         <ReactFlow
           nodes={flowNodes}
           edges={flowEdges}
@@ -2181,20 +2275,22 @@ function ArchGraphInner({
                       'bg-slate-100 text-slate-700 border-slate-200'
                     }`}
                   >
-                    {DIFF_TAG_STYLE[selectedNode.diff_tag]?.label ?? selectedNode.diff_tag}
+                    {domainProfile.graph.diffTags[selectedNode.diff_tag]?.label ??
+                      DIFF_TAG_STYLE[selectedNode.diff_tag]?.label ??
+                      selectedNode.diff_tag}
                   </span>
                   {selectedNode.group && (
                     <span className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 text-[10px] font-medium text-ink-600 dark:text-slate-300 truncate max-w-[150px]">
                       {selectedNode.group}
                     </span>
                   )}
-                  {selectedNode.param_state === 'trainable' && (
+                  {domainProfile.isAiCs && selectedNode.param_state === 'trainable' && (
                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-orange-50 dark:bg-orange-500/20 border border-orange-200 dark:border-orange-500/35 text-[10px] font-medium text-orange-700 dark:text-orange-300 whitespace-nowrap shrink-0">
                       <Flame className="w-2.5 h-2.5" />
                       可训练
                     </span>
                   )}
-                  {selectedNode.param_state === 'frozen' && (
+                  {domainProfile.isAiCs && selectedNode.param_state === 'frozen' && (
                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/20 border border-sky-200 dark:border-sky-500/35 text-[10px] font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0">
                       <Snowflake className="w-2.5 h-2.5" />
                       冻结
@@ -2227,15 +2323,19 @@ function ArchGraphInner({
                 </div>
               )}
 
-              <div className="rounded-xl bg-paper-50 dark:bg-slate-800/75 border border-paper-200 dark:border-slate-700/80 px-3 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 mb-1">
-                  张量维度流转 (in → out)
+              {(domainProfile.isAiCs ||
+                (Boolean(selectedNode.in_shape) && selectedNode.in_shape !== 'N/A') ||
+                (Boolean(selectedNode.out_shape) && selectedNode.out_shape !== 'N/A')) && (
+                <div className="rounded-xl bg-paper-50 dark:bg-slate-800/75 border border-paper-200 dark:border-slate-700/80 px-3 py-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 mb-1">
+                    {domainProfile.graph.shapeStripTitle}
+                  </div>
+                  <TensorShapeBadge
+                    inShape={selectedNode.in_shape}
+                    outShape={selectedNode.out_shape}
+                  />
                 </div>
-                <TensorShapeBadge
-                  inShape={selectedNode.in_shape}
-                  outShape={selectedNode.out_shape}
-                />
-              </div>
+              )}
 
               <div>
                 <div className="text-[11px] font-semibold text-ink-700 dark:text-slate-300 mb-1">

@@ -1487,3 +1487,641 @@ def test_production_spa_hosting_and_pythonw_logging(
     ico_bytes = ico_path.read_bytes()
     assert len(ico_bytes) > 1000
     assert ico_bytes[:4] == b"\x00\x00\x01\x00"
+
+
+def test_multidomain_routing_banned_terms_and_checkpoint_preset(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf_bytes = _make_sample_pdf_bytes("CRISPR-Cas13 Targeted RNA Knockdown in Primary Human Cells")
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("biomed_study.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert up.status_code == 200
+    paper_id = up.json()["id"]
+    detail = client.get(f"/api/papers/{paper_id}").json()
+    first_bid = next(iter(detail["blocks"].keys()))
+
+    captured_prompts: list[dict[str, Any]] = []
+
+    class BiomedRoutingLLMClient:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            images_b64: Any = None,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            captured_prompts.append({"system": system_prompt, "user": user_prompt})
+            if len(captured_prompts) == 1:
+                return (
+                    {
+                        "paper_meta": {
+                            "title": "CRISPR-Cas13 Targeted RNA Knockdown",
+                            "authors": ["Dr. Li"],
+                            "domain": "biomed",
+                            "paper_type": "experimental_study",
+                            "one_line_summary": "评估新型 Cas13 变体在原代人细胞中的 RNA 敲低特异性。",
+                            "core_problem": "现有 Cas13 存在显著旁切脱靶效应。",
+                            "core_method": "定向进化筛选低旁切活性变体并设立阴性/阳性对照组验证。",
+                        },
+                        "glossary_and_symbols": [
+                            {
+                                "id": "t_pbs",
+                                "term": "PBS",
+                                "kind": "paper_term",
+                                "plain_meaning": "磷酸盐缓冲液（生物医学通识应被过滤）",
+                                "context_meaning": "常规缓冲液",
+                                "first_anchor": first_bid,
+                            },
+                            {
+                                "id": "t_cnn_allowed",
+                                "term": "CNN",
+                                "kind": "paper_term",
+                                "plain_meaning": "非 ai_cs 域不应误杀 DL 词（如钙调蛋白相关缩写）",
+                                "context_meaning": "生物医学特定语境保留",
+                                "first_anchor": first_bid,
+                            },
+                            {
+                                "id": "t_cas13",
+                                "term": "hfCas13d",
+                                "kind": "paper_term",
+                                "plain_meaning": "高保真 Cas13d 核酸酶",
+                                "context_meaning": "本文核心改造效应蛋白。",
+                                "first_anchor": first_bid,
+                            },
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=400, completion_tokens=150, total_tokens=550),
+                )
+            return (
+                {
+                    "architecture_graph": {
+                        "diagram_title": "hfCas13d 体外筛选与体内对照实验流程",
+                        "diagram_mode": "experimental_protocol",
+                        "nodes": [
+                            {"id": f"n{i}", "label": f"实验阶段 {i}", "diff_tag": "proposed" if i == 3 else "backbone", "group": "体外筛选" if i <= 3 else "体内验证", "param_state": "none", "in_shape": "n=24" if i == 1 else "N/A", "out_shape": "N/A", "summary": f"步骤 {i}", "anchor_ids": [first_bid]}
+                            for i in range(1, 7)
+                        ],
+                        "edges": [
+                            {"id": f"e{i}", "source": f"n{i}", "target": f"n{i+1}", "kind": "flow"}
+                            for i in range(1, 6)
+                        ],
+                    },
+                    "innovations": [
+                        {
+                            "id": "inn_bio_1",
+                            "title": "低旁切活性 hfCas13d 显著降低转录组脱靶",
+                            "claim": "在保持 90% 靶基因敲低效率的同时将脱靶数降低 85%。",
+                            "diff_from_baseline": "相较野生型 RfxCas13d 引入两个定点突变。",
+                            "related_node_ids": ["n3"],
+                            "ablation_evidence": "n=6 生物学重复，RNA-seq 对比野生型对照 p<0.001。",
+                            "status": "verified",
+                            "verification_reason": "包含野生型与空白对照、n=6 生物学重复及 p<0.001 显著性检验。",
+                            "claim_anchors": [first_bid],
+                            "ablation_anchors": [first_bid],
+                        }
+                    ],
+                },
+                TokenUsage(prompt_tokens=600, completion_tokens=250, total_tokens=850),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", BiomedRoutingLLMClient())
+    sse = client.post(
+        f"/api/papers/{paper_id}/analyze",
+        json={"force": True, "language": "zh", "domain_preset": "auto"},
+        headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-bio-test"},
+    )
+    assert sse.status_code == 200
+    events = _parse_sse_events(sse.text)
+    assert events[-1][0] == "done"
+
+    # Stage 1 prompt ran in auto mode; Stage 2 prompt routed to biomed!
+    assert len(captured_prompts) == 2
+    assert "paper_meta.domain" in captured_prompts[0]["system"]
+    assert 'domain = "biomed"' in captured_prompts[1]["system"]
+    assert "样本量" in captured_prompts[1]["system"] or "显著性" in captured_prompts[1]["system"]
+
+    analysis = events[-1][1]["analysis"]
+    assert analysis["paper_meta"]["domain"] == "biomed"
+    assert analysis["paper_meta"]["domain_preset"] == "auto"
+    assert analysis["paper_meta"]["paper_type"] == "experimental_study"
+    assert analysis["architecture_graph"]["diagram_mode"] == "experimental_protocol"
+
+    terms = [g["term"] for g in analysis["glossary_and_symbols"]]
+    assert "PBS" not in terms  # biomed banned term filtered
+    assert "CNN" in terms      # DL banned term NOT filtered in biomed!
+    assert "hfCas13d" in terms
+
+    # Verify SQLite list & detail expose domain/paper_type
+    listed = client.get("/api/papers").json()
+    matched = next(p for p in listed if p["id"] == paper_id)
+    assert matched["domain"] == "biomed"
+    assert matched["domain_preset"] == "auto"
+    assert matched["paper_type"] == "experimental_study"
+
+    # Verify Stage 1 checkpoint resume validates domain_preset consistency:
+    # Save partial checkpoint with domain_preset="auto", then request domain_preset="econ_social" -> must NOT reuse!
+    db.save_partial_analysis(
+        paper_id,
+        {
+            "paper_meta": analysis["paper_meta"],
+            "glossary_and_symbols": analysis["glossary_and_symbols"],
+            "key_visual_refs": [],
+            "stage1_usage": {},
+            "provider": "deepseek",
+            "model": "deepseek-chat",
+            "domain_preset": "auto",
+        },
+        provider="deepseek",
+        model="deepseek-chat",
+        status="partial",
+    )
+    with db._connect() as conn:
+        conn.execute("UPDATE papers SET analysis_json = NULL WHERE id = ?", (paper_id,))
+        conn.commit()
+
+    econ_calls: list[str] = []
+
+    class EconPresetClient:
+        async def complete_json_with_usage(self, *, system_prompt: str, **kwargs: Any) -> tuple[dict[str, Any], TokenUsage]:
+            econ_calls.append(system_prompt)
+            if len(econ_calls) == 1:
+                return (
+                    {
+                        "paper_meta": {
+                            "title": "DID Empirical Paper",
+                            "authors": ["Prof. Wang"],
+                            "domain": "ai_cs",  # Intentionally wrong; locked econ_social preset must override!
+                            "paper_type": "empirical_analysis",
+                            "one_line_summary": "政策冲击的因果效应评估。",
+                            "core_problem": "内生性偏差。",
+                            "core_method": "双重差分与稳健性检验。",
+                        },
+                        "glossary_and_symbols": [],
+                    },
+                    TokenUsage(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+                )
+            return (
+                {
+                    "architecture_graph": {
+                        "diagram_title": "因果识别框架",
+                        "diagram_mode": "research_framework",
+                        "nodes": [
+                            {"id": f"n{i}", "label": f"环节 {i}", "diff_tag": "proposed" if i == 2 else "backbone", "group": "识别与检验", "param_state": "none", "summary": "s", "anchor_ids": [first_bid]}
+                            for i in range(1, 7)
+                        ],
+                        "edges": [{"id": f"e{i}", "source": f"n{i}", "target": f"n{i+1}", "kind": "flow"} for i in range(1, 6)],
+                    },
+                    "innovations": [],
+                },
+                TokenUsage(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", EconPresetClient())
+    sse_econ = client.post(
+        f"/api/papers/{paper_id}/analyze",
+        json={"force": False, "resume": True, "language": "zh", "domain_preset": "econ_social"},
+        headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-econ-test", "X-LLM-Model": "deepseek-chat"},
+    )
+    assert sse_econ.status_code == 200
+    events_econ = _parse_sse_events(sse_econ.text)
+    assert events_econ[-1][0] == "done"
+    assert len(econ_calls) == 2  # Did NOT reuse "auto" checkpoint for "econ_social"!
+    assert 'domain = "econ_social"' in econ_calls[0]
+    assert 'domain = "econ_social"' in econ_calls[1]
+    assert "稳健性检验" in econ_calls[1]
+    assert events_econ[-1][1]["analysis"]["paper_meta"]["domain"] == "econ_social"
+    assert events_econ[-1][1]["analysis"]["paper_meta"]["domain_preset"] == "econ_social"
+
+
+def test_legacy_dl_cache_and_sqlite_migration_zero_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    data_dir = tmp_path / "legacy_data"
+    pdfs_dir = data_dir / "pdfs"
+    pdfs_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "papers.db"
+
+    monkeypatch.setenv("PAPER_APP_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    paper_id = "legacy1234567890"
+    real_pdf_path = pdfs_dir / f"{paper_id}.pdf"
+    real_pdf_path.write_bytes(_make_sample_pdf_bytes("Legacy V1 Transformer Paper"))
+
+    legacy_analysis = {
+        "paper_meta": {
+            "id": paper_id,
+            "title": "Legacy V1 Transformer Paper",
+            "authors": ["Vaswani"],
+            "arxiv_id": "1706.03762",
+            "paper_type": "architecture",
+            "one_line_summary": "旧版无 domain 字段缓存。",
+            "core_problem": "RNN 无法并行。",
+            "core_method": "纯自注意力架构。",
+        },
+        "architecture_graph": {
+            "diagram_title": "Transformer Architecture",
+            "diagram_mode": "network_architecture",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "label": "Self-Attention",
+                    "diff_tag": "proposed",
+                    "group": "Encoder",
+                    "param_state": "trainable",
+                    "in_shape": "(B, L, d)",
+                    "out_shape": "(B, L, d)",
+                    "summary": "Core attention",
+                    "anchor_ids": ["p1_b0"],
+                }
+            ],
+            "edges": [],
+        },
+        "innovations": [],
+        "glossary_and_symbols": [],
+    }
+
+    # Build a v1.0 SQLite table WITHOUT the 6 new columns and with a stale non-existent absolute pdf_path
+    with sqlite3.connect(str(db_file)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE papers (
+                id TEXT PRIMARY KEY,
+                sha256 TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                arxiv_id TEXT,
+                page_count INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'parsed',
+                is_scanned INTEGER NOT NULL DEFAULT 0,
+                pdf_path TEXT NOT NULL,
+                blocks_json TEXT NOT NULL,
+                figures_json TEXT NOT NULL,
+                method_pages_json TEXT NOT NULL DEFAULT '[]',
+                analysis_json TEXT,
+                partial_json TEXT,
+                analysis_provider TEXT,
+                analysis_model TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO papers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                paper_id,
+                "legacy-sha256",
+                "Legacy V1 Transformer Paper",
+                "1706.03762.pdf",
+                "1706.03762",
+                1,
+                "analyzed",
+                0,
+                "Z:\\moved_old_machine\\backend\\data\\pdfs\\legacy1234567890.pdf",
+                json.dumps({"p1_b0": {"block_id": "p1_b0", "page": 1, "bbox": [0.1, 0.1, 0.8, 0.2], "text": "Legacy block", "type": "text"}}),
+                "[]",
+                "[1]",
+                json.dumps(legacy_analysis, ensure_ascii=False),
+                None,
+                "deepseek",
+                "deepseek-chat",
+                "2025-01-01T00:00:00+00:00",
+                "2025-01-01T00:00:00+00:00",
+            ),
+        )
+        conn.commit()
+
+    # Migration via init_db + TestClient lifespan must succeed cleanly
+    db.init_db()
+    with TestClient(app) as tc:
+        listed = tc.get("/api/papers").json()
+        assert len(listed) == 1
+        assert listed[0]["id"] == paper_id
+        assert listed[0]["domain"] == "ai_cs"
+        assert listed[0]["paper_type"] == "architecture"
+        assert listed[0]["source_type"] == "arxiv"
+        assert listed[0]["source_id"] == "1706.03762"
+
+        detail_resp = tc.get(f"/api/papers/{paper_id}")
+        assert detail_resp.status_code == 200
+        detail = detail_resp.json()
+        assert detail["analysis"]["paper_meta"]["domain"] == "ai_cs"
+        assert detail["analysis"]["paper_meta"]["domain_preset"] == "auto"
+
+        # Stale moved absolute pdf_path falls back seamlessly to get_pdfs_dir()/{paper_id}.pdf
+        pdf_resp = tc.get(f"/api/papers/{paper_id}/pdf")
+        assert pdf_resp.status_code == 200
+        assert pdf_resp.content.startswith(b"%PDF")
+
+
+def test_unified_import_url_sources_paywall_and_ssrf(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.services import paper_importer
+
+    # Allow mocked external hostnames to resolve to a public IP in offline sandbox
+    monkeypatch.setattr(paper_importer, "_resolve_host_ips", lambda host: ["93.184.216.34"])
+
+    arxiv_pdf = _make_sample_pdf_bytes("Unified Import arXiv Paper")
+    bio_pdf = _make_sample_pdf_bytes("Unified Import bioRxiv Paper")
+    pmc_pdf = _make_sample_pdf_bytes("Unified Import PMC Paper")
+    doi_pdf = _make_sample_pdf_bytes("Unified Import OpenAlex OA DOI Paper")
+    direct_pdf = _make_sample_pdf_bytes("Unified Import Direct URL Paper")
+
+    async def fake_arxiv_dl(url_or_id: str, cancel_check: Any = None) -> tuple[str, bytes, str]:
+        aid = extract_arxiv_id(url_or_id)
+        return aid, arxiv_pdf, f"{aid}.pdf"
+
+    monkeypatch.setattr(paper_importer, "download_arxiv_pdf", fake_arxiv_dl)
+
+    class FakeStreamResp:
+        def __init__(self, status_code: int, body: bytes, headers: dict[str, str] | None = None, url: str = "") -> None:
+            self.status_code = status_code
+            self._body = body
+            self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+            self._url = url
+
+        async def __aenter__(self) -> "FakeStreamResp":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                req = httpx.Request("GET", self._url or "https://example.org")
+                raise httpx.HTTPStatusError(f"HTTP {self.status_code}", request=req, response=httpx.Response(self.status_code, request=req))
+
+        async def aiter_bytes(self, chunk_size: int = 65536) -> Any:
+            for i in range(0, len(self._body), chunk_size):
+                yield self._body[i : i + chunk_size]
+
+    class FakeImporterHttpClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "FakeImporterHttpClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
+            req = httpx.Request("GET", url)
+            if "10.1038/s41586-oa-test" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "display_name": "Open Access Nature Paper",
+                        "doi": "https://doi.org/10.1038/s41586-oa-test",
+                        "open_access": {"is_oa": True, "oa_url": "https://oa.example.org/nature.pdf"},
+                        "best_oa_location": {
+                            "pdf_url": "https://oa.example.org/nature.pdf",
+                            "landing_page_url": "https://www.nature.com/articles/s41586-oa-test",
+                        },
+                    },
+                    request=req,
+                )
+            if "10.1126/science.paywalled" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "display_name": "Closed Access Science Paper",
+                        "doi": "https://doi.org/10.1126/science.paywalled",
+                        "open_access": {"is_oa": False, "oa_url": None},
+                        "best_oa_location": None,
+                        "primary_location": {"landing_page_url": "https://www.science.org/doi/10.1126/science.paywalled"},
+                    },
+                    request=req,
+                )
+            return httpx.Response(404, json={"error": "not found"}, request=req)
+
+        def stream(self, method: str, url: str, headers: dict[str, str] | None = None) -> FakeStreamResp:
+            if "biorxiv.org/content/10.1101/2024.01.01.573800v1.full.pdf" in url:
+                return FakeStreamResp(200, bio_pdf, {"content-type": "application/pdf"}, url)
+            if "pmc.ncbi.nlm.nih.gov/articles/PMC7094941/pdf/" in url:
+                return FakeStreamResp(200, pmc_pdf, {"content-type": "application/pdf"}, url)
+            if "oa.example.org/nature.pdf" in url:
+                return FakeStreamResp(200, doi_pdf, {"content-type": "application/pdf"}, url)
+            if "example.org/files/direct.pdf" in url:
+                return FakeStreamResp(200, direct_pdf, {"content-type": "application/pdf"}, url)
+            if "example.org/files/not_pdf.html" in url:
+                return FakeStreamResp(200, b"<html><body>Login required</body></html>", {"content-type": "text/html"}, url)
+            if "example.org/files/huge.pdf" in url:
+                return FakeStreamResp(200, b"%PDF-1.7", {"content-length": str(90 * 1024 * 1024)}, url)
+            if "example.org/redirect-to-internal" in url:
+                return FakeStreamResp(302, b"", {"location": "http://127.0.0.1:8765/internal.pdf"}, url)
+            return FakeStreamResp(404, b"", {}, url)
+
+    monkeypatch.setattr(paper_importer.httpx, "AsyncClient", FakeImporterHttpClient)
+
+    # 1. arXiv via unified endpoint
+    r_arxiv = client.post("/api/papers/import-url", json={"url_or_id": "1706.03762"})
+    assert r_arxiv.status_code == 200
+    assert r_arxiv.json()["source_type"] == "arxiv"
+    assert r_arxiv.json()["arxiv_id"] == "1706.03762"
+    rec = db.get_paper(r_arxiv.json()["id"])
+    assert rec is not None and rec["pdf_path"] == f"pdfs/{rec['id']}.pdf"
+
+    # 2. bioRxiv via 10.1101 DOI
+    r_bio = client.post("/api/papers/import-url", json={"url_or_id": "10.1101/2024.01.01.573800v1"})
+    assert r_bio.status_code == 200
+    assert r_bio.json()["source_type"] == "biorxiv"
+    assert r_bio.json()["source_id"] == "10.1101/2024.01.01.573800v1"
+
+    # 3. PubMed PMC
+    r_pmc = client.post("/api/papers/import-url", json={"url_or_id": "PMC7094941"})
+    assert r_pmc.status_code == 200
+    assert r_pmc.json()["source_type"] == "pubmed"
+    assert r_pmc.json()["source_id"] == "PMC7094941"
+
+    # 4. DOI with OpenAlex OA PDF
+    r_doi = client.post("/api/papers/import-url", json={"url_or_id": "https://doi.org/10.1038/s41586-oa-test"})
+    assert r_doi.status_code == 200
+    assert r_doi.json()["source_type"] == "doi"
+    assert r_doi.json()["source_id"] == "10.1038/s41586-oa-test"
+
+    # 5. Paywalled DOI -> 422 structured diagnostic guiding local upload (never bypassing paywall)
+    r_paywall = client.post("/api/papers/import-url", json={"url_or_id": "10.1126/science.paywalled"})
+    assert r_paywall.status_code == 422
+    err_pw = r_paywall.json()["error"]
+    assert err_pw["code"] == "doi_paywalled"
+    assert err_pw["action"] == "upload_local"
+    assert "付费墙" in err_pw["title"] or "开放获取" in err_pw["title"]
+
+    # 6. Direct PDF URL (valid, non-PDF HTML rejected, >80MB rejected)
+    r_direct = client.post("/api/papers/import-url", json={"url_or_id": "https://example.org/files/direct.pdf"})
+    assert r_direct.status_code == 200
+    assert r_direct.json()["source_type"] == "pdf_url"
+
+    r_html = client.post("/api/papers/import-url", json={"url_or_id": "https://example.org/files/not_pdf.html"})
+    assert r_html.status_code == 400
+    assert r_html.json()["error"]["code"] == "pdf_invalid_type"
+
+    r_huge = client.post("/api/papers/import-url", json={"url_or_id": "https://example.org/files/huge.pdf"})
+    assert r_huge.status_code == 413
+    assert r_huge.json()["error"]["code"] == "import_file_too_large"
+
+    # 7. SSRF blocking: localhost, loopback, private IPv4/IPv6, link-local metadata, file://, and redirect to loopback
+    for bad_url in (
+        "http://127.0.0.1:8765/paper.pdf",
+        "http://localhost:8000/paper.pdf",
+        "http://10.0.0.5/internal.pdf",
+        "http://192.168.1.100/paper.pdf",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]:8000/paper.pdf",
+        "file:///C:/Windows/win.ini",
+        "https://example.org/redirect-to-internal",
+    ):
+        r_ssrf = client.post("/api/papers/import-url", json={"url_or_id": bad_url})
+        assert r_ssrf.status_code == 400, f"Expected SSRF block for {bad_url}, got {r_ssrf.status_code}"
+        assert r_ssrf.json()["error"]["code"] == "import_ssrf_blocked"
+
+
+def test_security_hardening_gemini_header_cors_scrub_and_relative_pdf_path(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.services.diagnostics import scrub_sensitive_text
+
+    # 1. FastAPI title de-DL-ified
+    assert "Deep Learning" not in app.title
+
+    # 2. Gemini /api/models uses x-goog-api-key header, NEVER ?key= query param
+    captured: list[dict[str, Any]] = []
+
+    class FakeGeminiHeaderClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "FakeGeminiHeaderClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, url: str, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+            captured.append({"url": url, "params": params, "headers": headers})
+            req = httpx.Request("GET", url)
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-2.5-flash",
+                            "displayName": "Gemini 2.5 Flash",
+                            "supportedGenerationMethods": ["generateContent"],
+                        }
+                    ]
+                },
+                request=req,
+            )
+
+    monkeypatch.setattr("backend.services.llm_client.httpx.AsyncClient", FakeGeminiHeaderClient)
+    resp = client.post(
+        "/api/models",
+        headers={"X-LLM-Provider": "gemini", "X-LLM-Api-Key": "AIzaSySecretHeaderTestKey12345"},
+    )
+    assert resp.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]["headers"] == {"x-goog-api-key": "AIzaSySecretHeaderTestKey12345"}
+    assert "key" not in (captured[0]["params"] or {})
+    assert "AIzaSySecretHeaderTestKey12345" not in captured[0]["url"]
+
+    # 3. CORS allows localhost / 127.0.0.1 and rejects arbitrary external origins
+    cors_local = client.get("/api/health", headers={"Origin": "http://127.0.0.1:5173"})
+    assert cors_local.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+
+    cors_localhost = client.get("/api/health", headers={"Origin": "http://localhost:8765"})
+    assert cors_localhost.headers.get("access-control-allow-origin") == "http://localhost:8765"
+
+    cors_evil = client.get("/api/health", headers={"Origin": "https://evil.example.com"})
+    assert cors_evil.headers.get("access-control-allow-origin") is None
+
+    # 4. Sensitive text scrubbing covers all key patterns + user home paths
+    zhipu_key = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4.SecretToken99"
+    win_user_sample = "C:" + "\\Users\\Alice\\Documents\\secret.pdf"
+    raw_log = (
+        f"sk-proj1234567890abcd AIzaSyTestKey1234567890 "
+        f"Authorization: Bearer tok_secret_value_12345 "
+        f"X-LLM-Api-Key: custom-secret-val "
+        f"https://api.example.com/v1?key=query_secret_99 "
+        f"{zhipu_key} "
+        f"{win_user_sample} /home/bob/notes.txt"
+    )
+    scrubbed = scrub_sensitive_text(raw_log)
+    for leaked in (
+        "sk-proj1234567890abcd",
+        "AIzaSyTestKey1234567890",
+        "tok_secret_value_12345",
+        "custom-secret-val",
+        "query_secret_99",
+        zhipu_key,
+        "Alice",
+        "bob",
+    ):
+        assert leaked not in scrubbed, f"Failed to scrub {leaked} from: {scrubbed}"
+
+    # 5. Uploaded PDF stores portable relative pdf_path
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("rel_test.pdf", _make_sample_pdf_bytes("Relative Path Paper"), "application/pdf")},
+    )
+    assert up.status_code == 200
+    pid = up.json()["id"]
+    stored = db.get_paper(pid)
+    assert stored is not None
+    assert stored["pdf_path"] == f"pdfs/{pid}.pdf"
+    assert client.get(f"/api/papers/{pid}/pdf").status_code == 200
+
+
+def test_interdisciplinary_and_chinese_section_caption_parsing() -> None:
+    from backend.parsers.pymupdf_parser import _classify_block
+    from backend.pipeline.extractor import _classify_heading_role
+
+    # Caption detection for Chinese & cross-disciplinary labels
+    assert _classify_block("图1 双重差分平行趋势检验结果", 10.0, 10.0, False) == "caption"
+    assert _classify_block("表2 基准回归与稳健性检验", 10.0, 10.0, False) == "caption"
+    assert _classify_block("Extended Data Fig. 3: Single-cell clustering", 10.0, 10.0, False) == "caption"
+    assert _classify_block("Scheme 1: Synthesis route of catalyst", 10.0, 10.0, False) == "caption"
+
+    # Heading role classification for Chinese & cross-disciplinary sections
+    assert _classify_heading_role("摘要") == "front"
+    assert _classify_heading_role("一、引言") == "intro"
+    assert _classify_heading_role("2 材料与方法") == "method"
+    assert _classify_heading_role("3.1 研究方法与模型设定") == "method"
+    assert _classify_heading_role("Materials and Methods") == "method"
+    assert _classify_heading_role("Experimental Section") == "method"
+    assert _classify_heading_role("4 实证分析") == "experiments"
+    assert _classify_heading_role("4.2 稳健性检验") == "experiments"
+    assert _classify_heading_role("5 结论与政策启示") == "conclusion"
+    assert _classify_heading_role("参考文献") == "references"
+
+    # Visual page resolver supports Chinese 图/表 and Scheme refs
+    blocks = {
+        "p2_b0": {"block_id": "p2_b0", "page": 2, "type": "caption", "text": "图1 研究框架与因果识别路径"},
+        "p4_b0": {"block_id": "p4_b0", "page": 4, "type": "caption", "text": "表1 基准回归与稳健性检验"},
+        "p3_b0": {"block_id": "p3_b0", "page": 3, "type": "caption", "text": "Scheme 1: Catalytic cycle"},
+    }
+    pages = resolve_visual_pages(
+        blocks=blocks,
+        figures=[],
+        key_visual_refs=["图1", "表1", "Scheme 1"],
+        method_pages=[1],
+        max_pages=3,
+    )
+    assert pages == [2, 4, 3]
+

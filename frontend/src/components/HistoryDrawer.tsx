@@ -1,5 +1,7 @@
-import { Clock, FileText, Trash2, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Clock, FileText, Search, Trash2, X } from 'lucide-react';
 import type { PaperListItem } from '../types';
+import { getDomainProfile, resolvePaperSourceDisplay } from '../lib/domainProfiles';
 
 interface HistoryDrawerProps {
   open: boolean;
@@ -33,6 +35,23 @@ export function HistoryDrawer({
   onSelectPaper,
   onDeletePaper,
 }: HistoryDrawerProps) {
+  const [query, setQuery] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return papers;
+    return papers.filter((item) => {
+      const domainLabel = getDomainProfile(item.domain).label.toLowerCase();
+      return (
+        (item.title || '').toLowerCase().includes(q) ||
+        (item.filename || '').toLowerCase().includes(q) ||
+        (item.arxiv_id || '').toLowerCase().includes(q) ||
+        (item.source_id || '').toLowerCase().includes(q) ||
+        domainLabel.includes(q)
+      );
+    });
+  }, [papers, query]);
+
   if (!open) return null;
 
   return (
@@ -61,14 +80,40 @@ export function HistoryDrawer({
           </button>
         </div>
 
+        {/* Search box */}
+        <div className="p-2.5 bg-white/80 dark:bg-slate-900/80 border-b border-paper-200 dark:border-slate-800">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索标题、文件名、DOI / arXiv、学科..."
+              className="w-full rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 pl-8 pr-7 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-400 focus:outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200"
+                aria-label="清空搜索"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="flex-1 overflow-y-auto p-3 space-y-2">
-          {papers.length === 0 ? (
+          {filtered.length === 0 ? (
             <div className="text-center py-12 text-xs text-ink-400 dark:text-slate-500">
-              暂无历史论文记录
+              {query ? '没有匹配的论文' : '暂无历史论文记录'}
             </div>
           ) : (
-            papers.map((item) => {
+            filtered.map((item) => {
               const isActive = item.id === activePaperId;
+              const domainProfile = item.domain ? getDomainProfile(item.domain) : null;
+              const source = resolvePaperSourceDisplay(item);
               return (
                 <div
                   key={item.id}
@@ -96,10 +141,21 @@ export function HistoryDrawer({
                           {item.title || item.filename}
                         </p>
                         <div className="flex items-center flex-wrap gap-1.5 mt-1.5 text-[10px] text-ink-500 dark:text-slate-400">
+                          {domainProfile && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 leading-none rounded border font-medium ${domainProfile.badgeCls}`}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: domainProfile.dotColor }}
+                              />
+                              {domainProfile.shortLabel}
+                            </span>
+                          )}
                           <span>{item.page_count} 页</span>
-                          {item.arxiv_id && (
-                            <span className="font-mono px-1.5 py-0.5 leading-none rounded bg-paper-100 dark:bg-slate-700 text-ink-600 dark:text-slate-300">
-                              arXiv:{item.arxiv_id}
+                          {source && (
+                            <span className="font-mono px-1.5 py-0.5 leading-none rounded bg-paper-100 dark:bg-slate-700 text-ink-600 dark:text-slate-300 max-w-[130px] truncate">
+                              {source.label}
                             </span>
                           )}
                           <span

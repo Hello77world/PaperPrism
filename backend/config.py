@@ -2,39 +2,37 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from dotenv import load_dotenv
+
+from backend.runtime_paths import (
+    ensure_user_data_dirs,
+    get_app_root,
+    get_assets_dir,
+    get_db_path,
+    get_figures_dir,
+    get_frontend_dist_dir,
+    get_logs_dir,
+    get_pdfs_dir,
+    get_user_data_dir,
+    is_frozen,
+    is_portable_mode,
+    load_runtime_dotenv,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = BACKEND_DIR.parent
+PROJECT_ROOT = get_app_root()
 
-# Load .env from backend/.env first, then project root .env (without overriding already set env vars)
-load_dotenv(BACKEND_DIR / ".env", override=False)
-load_dotenv(PROJECT_ROOT / ".env", override=False)
+# Load .env according to runtime mode:
+# - Frozen mode: ONLY <user_data_dir>/.env (never application install directory)
+# - Source dev mode: <user_data_dir>/.env -> backend/.env -> <project_root>/.env
+load_runtime_dotenv()
 
 
 def get_data_dir() -> Path:
-    env_dir = os.getenv("PAPER_APP_DATA_DIR")
-    if env_dir:
-        return Path(env_dir).resolve()
-    return BACKEND_DIR / "data"
-
-
-def get_pdfs_dir() -> Path:
-    return get_data_dir() / "pdfs"
-
-
-def get_figures_dir() -> Path:
-    return get_data_dir() / "figures"
-
-
-def get_db_path() -> Path:
-    return get_data_dir() / "papers.db"
+    return get_user_data_dir()
 
 
 def ensure_data_dirs() -> None:
-    get_data_dir().mkdir(parents=True, exist_ok=True)
-    get_pdfs_dir().mkdir(parents=True, exist_ok=True)
-    get_figures_dir().mkdir(parents=True, exist_ok=True)
+    ensure_user_data_dirs()
 
 
 # Default LLM provider endpoints & models
@@ -72,3 +70,23 @@ def has_env_deepseek() -> bool:
 
 def has_env_gemini() -> bool:
     return bool(os.getenv("GEMINI_API_KEY", "").strip())
+
+
+__all__ = [
+    "BACKEND_DIR",
+    "PROJECT_ROOT",
+    "PROVIDER_DEFAULTS",
+    "ensure_data_dirs",
+    "get_assets_dir",
+    "get_data_dir",
+    "get_db_path",
+    "get_env_api_key",
+    "get_figures_dir",
+    "get_frontend_dist_dir",
+    "get_logs_dir",
+    "get_pdfs_dir",
+    "has_env_deepseek",
+    "has_env_gemini",
+    "is_frozen",
+    "is_portable_mode",
+]

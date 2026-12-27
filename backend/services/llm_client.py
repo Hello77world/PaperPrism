@@ -19,6 +19,7 @@ from backend.schemas import (
     ModelsListResponse,
     UsageStats,
 )
+from backend.services.diagnostics import scrub_sensitive_text
 
 
 logger = logging.getLogger(__name__)
@@ -192,9 +193,7 @@ def _resolve_provider(lower_headers: dict[str, str]) -> str:
 
 
 def _scrub_secret(text: str, secret: str) -> str:
-    if secret and secret in text:
-        return text.replace(secret, "***")
-    return text
+    return scrub_sensitive_text(text, secret)
 
 
 def resolve_llm_config(headers: dict[str, str]) -> LLMConfig:
@@ -365,7 +364,8 @@ async def fetch_available_models(headers: dict[str, str]) -> ModelsListResponse:
             if use_gemini_native:
                 resp = await client.get(
                     "https://generativelanguage.googleapis.com/v1beta/models",
-                    params={"key": api_key, "pageSize": 100},
+                    params={"pageSize": 100},
+                    headers={"x-goog-api-key": api_key},
                 )
             else:
                 models_url = f"{base_url.rstrip('/')}/models"

@@ -1,5 +1,6 @@
 import type {
   AccountBalanceResponse,
+  DomainPreset,
   ErrorAction,
   ErrorDiagnostic,
   FetchModelsResponse,
@@ -277,6 +278,22 @@ export async function fetchArxivPaper(
   return (await res.json()) as PaperUploadResponse;
 }
 
+export async function importPaperByUrl(
+  urlOrId: string,
+  signal?: AbortSignal
+): Promise<PaperUploadResponse> {
+  const res = await safeFetch('/api/papers/import-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url_or_id: urlOrId.trim() }),
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '在线论文导入失败'));
+  }
+  return (await res.json()) as PaperUploadResponse;
+}
+
 export async function createDemoPaper(): Promise<PaperUploadResponse> {
   const res = await safeFetch('/api/papers/demo', {
     method: 'POST',
@@ -386,6 +403,7 @@ export async function analyzePaperStream(
     force: boolean;
     resume?: boolean;
     language?: 'zh' | 'en';
+    domainPreset?: DomainPreset;
     settings: LlmSettings;
     signal?: AbortSignal;
   },
@@ -402,6 +420,7 @@ export async function analyzePaperStream(
       force: options.force,
       resume: options.resume ?? true,
       language: options.language ?? 'zh',
+      domain_preset: options.domainPreset ?? 'auto',
     }),
     signal: options.signal,
   });

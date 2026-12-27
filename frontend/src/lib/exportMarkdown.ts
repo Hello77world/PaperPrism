@@ -1,4 +1,9 @@
-import type { DiffTag, EdgeKind, PaperAnalysisResult } from '../types';
+import type { EdgeKind, PaperAnalysisResult, PaperListItem } from '../types';
+import {
+  getDomainProfile,
+  PAPER_TYPE_LABELS,
+  resolvePaperSourceDisplay,
+} from './domainProfiles';
 
 function escapeMdCell(value: string | null | undefined): string {
   if (!value) return '—';
@@ -14,14 +19,6 @@ function escapeMermaidLabel(text: string): string {
   return text.replace(/"/g, "'").replace(/\r?\n/g, ' ');
 }
 
-const DIFF_TAG_ZH: Record<DiffTag, string> = {
-  proposed: '本文新增',
-  modified: '改进已有',
-  backbone: '沿用基线',
-  loss: '损失目标',
-  io: '输入/输出',
-};
-
 function edgeArrow(kind: EdgeKind): string {
   switch (kind) {
     case 'skip':
@@ -36,8 +33,19 @@ function edgeArrow(kind: EdgeKind): string {
   }
 }
 
-export function generatePaperMarkdown(analysis: PaperAnalysisResult): string {
+export interface ExportSaveResult {
+  saved: boolean;
+  cancelled?: boolean;
+  path?: string;
+  method: 'desktop' | 'browser';
+}
+
+export function generatePaperMarkdown(
+  analysis: PaperAnalysisResult,
+  paper?: Pick<PaperListItem, 'arxiv_id' | 'source_type' | 'source_id' | 'source_url' | 'domain'> | null
+): string {
   const { paper_meta, architecture_graph, innovations, glossary_and_symbols } = analysis;
+  const profile = getDomainProfile(paper_meta.domain ?? paper?.domain);
   const lines: string[] = [];
 
   lines.push(`# ${paper_meta.title}`);
@@ -45,10 +53,24 @@ export function generatePaperMarkdown(analysis: PaperAnalysisResult): string {
   if (paper_meta.authors?.length) {
     lines.push(`- **作者**：${paper_meta.authors.join(', ')}`);
   }
-  if (paper_meta.arxiv_id) {
-    lines.push(`- **arXiv**：[${paper_meta.arxiv_id}](https://arxiv.org/abs/${paper_meta.arxiv_id})`);
+
+  const source = resolvePaperSourceDisplay({
+    arxiv_id: paper_meta.arxiv_id ?? paper?.arxiv_id,
+    source_type: paper_meta.source_type ?? paper?.source_type,
+    source_id: paper_meta.source_id ?? paper?.source_id,
+    source_url: paper_meta.source_url ?? paper?.source_url,
+  });
+  if (source) {
+    lines.push(
+      source.href
+        ? `- **来源**：[${source.label}](${source.href})`
+        : `- **来源**：\`${source.label}\``
+    );
   }
-  lines.push(`- **论文类型**：\`${paper_meta.paper_type}\``);
+
+  const typeLabel = PAPER_TYPE_LABELS[paper_meta.paper_type]?.label || paper_meta.paper_type;
+  lines.push(`- **学科领域**：${profile.label} (\`${profile.id}\`)`);
+  lines.push(`- **论文类型**：${typeLabel} (\`${paper_meta.paper_type}\`)`);
   lines.push('');
 
   lines.push('## 一、论文速览');
@@ -59,15 +81,19 @@ export function generatePaperMarkdown(analysis: PaperAnalysisResult): string {
   lines.push(`- **核心方法**：${paper_meta.core_method}`);
   lines.push('');
 
-  lines.push(`## 二、交互架构简图（${architecture_graph.diagram_title || 'Method Overview'}）`);
+  lines.push(
+    `## 二、${profile.graph.sectionTitle}（${architecture_graph.diagram_title || profile.graph.defaultTitle}）`
+  );
   lines.push('');
   lines.push('```mermaid');
   lines.push('flowchart TD');
   for (const node of architecture_graph.nodes) {
     const mid = sanitizeMermaidId(node.id);
-    const tag = DIFF_TAG_ZH[node.diff_tag] ?? node.diff_tag;
+    const tag = profile.graph.diffTags[node.diff_tag]?.label ?? node.diff_tag;
+    const hasShapes =
+      (node.in_shape && node.in_shape !== 'N/A') || (node.out_shape && node.out_shape !== 'N/A');
     const shapeInfo =
-      node.in_shape || node.out_shape
+      hasShapes || profile.isAiCs
         ? `<br/>${escapeMermaidLabel(node.in_shape || 'N/A')} → ${escapeMermaidLabel(node.out_shape || 'N/A')}`
         : '';
     const formula = node.formula_ref ? ` (${escapeMermaidLabel(node.formula_ref)})` : '';
@@ -88,23 +114,35 @@ export function generatePaperMarkdown(analysis: PaperAnalysisResult): string {
   lines.push('```');
   lines.push('');
 
-  lines.push('### 模块明细');
+  lines.push(`### ${profile.graph.nodeUnitLabel}明细`);
   lines.push('');
-  lines.push('| 模块 | 标签 | 输入 → 输出 Shape | 公式 | 核心说明 |');
+  const shapeColTitle = profile.isAiCs ? '输入 → 输出 Shape' : '输入 → 输出';
+  lines.push(`| ${profile.graph.nodeUnitLabel} | 标签 | ${shapeColTitle} | 公式/依据 | 核心说明 |`);
   lines.push('| --- | --- | --- | --- | --- |');
   for (const node of architecture_graph.nodes) {
+    const tagLabel = profile.graph.diffTags[node.diff_tag]?.label ?? node.diff_tag;
+    const hasShapes =
+      (node.in_shape && node.in_shape !== 'N/A') || (node.out_shape && node.out_shape !== 'N/A');
+    const shapeCell = hasShapes
+      ? `\`${escapeMdCell(node.in_shape)} → ${escapeMdCell(node.out_shape)}\``
+      : '—';
     lines.push(
-      `| ${escapeMdCell(node.label)} | \`${node.diff_tag}\` | \`${escapeMdCell(node.in_shape)} → ${escapeMdCell(node.out_shape)}\` | ${escapeMdCell(node.formula_ref)} | ${escapeMdCell(node.summary)} |`
+      `| ${escapeMdCell(node.label)} | ${tagLabel} | ${shapeCell} | ${escapeMdCell(node.formula_ref)} | ${escapeMdCell(node.summary)} |`
     );
   }
   lines.push('');
 
-  lines.push('## 三、核心创新点与审稿核验证据');
+  lines.push(`## 三、${profile.innovation.panelTitle}`);
   lines.push('');
-  lines.push('| 创新点 | 核验状态 | 相对 Baseline 改动 | 消融/实验证据 | 代价/局限 |');
+  lines.push(
+    `| 创新/核心点 | 核验状态 | ${profile.innovation.diffLabel} | ${profile.innovation.evidenceLabel} | 代价/局限 |`
+  );
   lines.push('| --- | --- | --- | --- | --- |');
   for (const item of innovations) {
-    const statusText = item.status === 'verified' ? '✅ 已实证 (verified)' : '⚠️ 待核验 (unverified)';
+    const statusText =
+      item.status === 'verified'
+        ? `✅ ${profile.innovation.verifiedBadgeShort} (verified)`
+        : `⚠️ ${profile.innovation.unverifiedBadgeShort} (unverified)`;
     lines.push(
       `| **${escapeMdCell(item.title)}**<br/>${escapeMdCell(item.claim)} | ${statusText} | ${escapeMdCell(item.diff_from_baseline)} | ${escapeMdCell(item.ablation_evidence)} | ${escapeMdCell(item.limitations_or_cost)} |`
     );
@@ -114,7 +152,7 @@ export function generatePaperMarkdown(analysis: PaperAnalysisResult): string {
   const terms = glossary_and_symbols.filter((g) => g.kind === 'paper_term');
   const symbols = glossary_and_symbols.filter((g) => g.kind === 'symbol');
 
-  lines.push('## 四、关键术语与数学符号表');
+  lines.push(`## 四、${profile.glossary.drawerTitle}`);
   lines.push('');
   if (terms.length > 0) {
     lines.push('### 4.1 关键术语');
@@ -130,9 +168,9 @@ export function generatePaperMarkdown(analysis: PaperAnalysisResult): string {
   }
 
   if (symbols.length > 0) {
-    lines.push('### 4.2 数学符号');
+    lines.push(`### 4.2 ${profile.glossary.symbolTabLabel}`);
     lines.push('');
-    lines.push('| 符号 | 通俗含义 | 本文语境作用 | 首次出处锚点 |');
+    lines.push(`| ${profile.glossary.symbolUnitLabel} | 通俗含义 | 本文语境作用 | 首次出处锚点 |`);
     lines.push('| --- | --- | --- | --- |');
     for (const s of symbols) {
       lines.push(
@@ -143,23 +181,46 @@ export function generatePaperMarkdown(analysis: PaperAnalysisResult): string {
   }
 
   lines.push('---');
-  lines.push('*由 PaperLens 深度学习论文精读工作台自动导出*');
+  lines.push('*由 PaperLens 多学科论文精读工作台自动导出*');
   return lines.join('\n');
 }
 
-export function downloadPaperMarkdown(analysis: PaperAnalysisResult): void {
-  const md = generatePaperMarkdown(analysis);
-  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+export async function downloadPaperMarkdown(
+  analysis: PaperAnalysisResult,
+  paper?: Pick<PaperListItem, 'arxiv_id' | 'source_type' | 'source_id' | 'source_url' | 'domain'> | null
+): Promise<ExportSaveResult> {
+  const md = generatePaperMarkdown(analysis, paper);
   const safeName = (analysis.paper_meta.title || 'paper-notes')
     .replace(/[\\/:*?"<>|]+/g, '_')
     .slice(0, 72)
     .trim();
+  const filename = `${safeName || 'paper-notes'}.md`;
+
+  const desktopApi = typeof window !== 'undefined' ? window.pywebview?.api : undefined;
+  if (desktopApi?.save_text_file) {
+    const res = await desktopApi.save_text_file(filename, md);
+    if (res?.error) {
+      throw new Error(res.error);
+    }
+    return {
+      saved: Boolean(res?.saved),
+      cancelled: Boolean(res?.cancelled),
+      path: res?.path,
+      method: 'desktop',
+    };
+  }
+
+  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${safeName || 'paper-notes'}.md`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 15000);
+
+  return { saved: true, method: 'browser' };
 }

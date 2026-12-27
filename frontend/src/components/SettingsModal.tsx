@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   ExternalLink,
+  FolderOpen,
   Info,
   KeyRound,
   Loader2,
@@ -15,6 +16,7 @@ import {
   Server,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -23,10 +25,12 @@ import type {
   HealthResponse,
   LlmProvider,
   LlmSettings,
+  PyWebViewRuntimeInfo,
   ReasoningEffort,
   RemoteModelItem,
 } from '../types';
 import {
+  clearAllApiKeys,
   loadAllProviderProfiles,
   profileToLlmSettings,
   PROVIDER_PRESETS,
@@ -44,6 +48,7 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: LlmSettings;
   onSave: (next: LlmSettings) => void;
+  onClearAllKeys?: () => void;
   health: HealthResponse | null;
   cachedBalance: AccountBalanceResponse | null;
   onBalanceLoaded: (balance: AccountBalanceResponse | null) => void;
@@ -136,6 +141,7 @@ export function SettingsModal({
   onClose,
   settings,
   onSave,
+  onClearAllKeys,
   health,
   cachedBalance,
   onBalanceLoaded,
@@ -145,6 +151,11 @@ export function SettingsModal({
   const [configDraft, setConfigDraft] = useState<StoredLlmConfig>(() => loadAllProviderProfiles());
   const [initialSnapshotStr, setInitialSnapshotStr] = useState<string>('');
   const [unsavedPromptOpen, setUnsavedPromptOpen] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [utilityFeedback, setUtilityFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const [desktopInfo, setDesktopInfo] = useState<PyWebViewRuntimeInfo | null>(null);
   const [showKey, setShowKey] = useState(false);
 
   const [remoteModels, setRemoteModels] = useState<RemoteModelItem[]>([]);
@@ -205,7 +216,19 @@ export function SettingsModal({
       setConfigDraft(loaded);
       setInitialSnapshotStr(normalizeConfigForCompare(loaded));
       setUnsavedPromptOpen(false);
+      setClearConfirmOpen(false);
+      setUtilityFeedback(null);
       setShowKey(false);
+      if (window.pywebview?.api?.get_runtime_info) {
+        window.pywebview.api
+          .get_runtime_info()
+          .then((info) => setDesktopInfo(info))
+          .catch(() => setDesktopInfo(null));
+      } else if (window.pywebview?.api?.open_data_dir) {
+        setDesktopInfo({ is_desktop: true, portable_mode: false, version: '1.2' });
+      } else {
+        setDesktopInfo(null);
+      }
       setFetchError(null);
       setRemoteModels([]);
       setManualModelMode(false);
@@ -248,7 +271,9 @@ export function SettingsModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (unsavedPromptOpen) {
+        if (clearConfirmOpen) {
+          setClearConfirmOpen(false);
+        } else if (unsavedPromptOpen) {
           setUnsavedPromptOpen(false);
         } else {
           handleRequestClose();
@@ -257,7 +282,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, unsavedPromptOpen, handleRequestClose]);
+  }, [open, clearConfirmOpen, unsavedPromptOpen, handleRequestClose]);
 
   const loadModels = useCallback(
     async (
@@ -469,6 +494,60 @@ export function SettingsModal({
     e.preventDefault();
     saveAndClose();
   };
+
+  const handleConfirmClearAllKeys = () => {
+    const cleared = clearAllApiKeys();
+    setConfigDraft((prev) => {
+      const next: StoredLlmConfig = {
+        activeProvider: prev.activeProvider,
+        profiles: {
+          gemini: { ...prev.profiles.gemini, apiKey: '' },
+          deepseek: { ...prev.profiles.deepseek, apiKey: '' },
+          openai_compatible: { ...prev.profiles.openai_compatible, apiKey: '' },
+        },
+      };
+      setInitialSnapshotStr(normalizeConfigForCompare(next));
+      return next;
+    });
+    setClearConfirmOpen(false);
+    setRemoteModels([]);
+    setBalanceData(null);
+    onBalanceLoaded(null);
+    onSave(
+      profileToLlmSettings(cleared.activeProvider, cleared.profiles[cleared.activeProvider])
+    );
+    onClearAllKeys?.();
+    setUtilityFeedback({ type: 'ok', text: '已清空本地保存的所有 API Key。' });
+  };
+
+  const handleOpenDataDir = async () => {
+    const fn = window.pywebview?.api?.open_data_dir;
+    if (!fn) return;
+    try {
+      const res = await fn();
+      if (res?.ok) {
+        setUtilityFeedback({
+          type: 'ok',
+          text: res.path ? `已打开本地数据目录：${res.path}` : '已打开本地数据目录。',
+        });
+      } else {
+        setUtilityFeedback({
+          type: 'err',
+          text: res?.error || '无法打开本地数据目录。',
+        });
+      }
+    } catch (err) {
+      setUtilityFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : '打开本地数据目录失败。',
+      });
+    }
+  };
+
+  const hasAnySavedKey = PROVIDER_ORDER.some((p) => Boolean(configDraft.profiles[p].apiKey.trim()));
+  const canOpenDesktopDataDir = Boolean(
+    typeof window !== 'undefined' && window.pywebview?.api?.open_data_dir
+  );
 
   const canQueryRemote = Boolean(draft.apiKey.trim()) || hasMatchingEnvKey;
 
@@ -1000,12 +1079,66 @@ export function SettingsModal({
             <ThemeToggle mode={themeMode} onChange={onChangeTheme} showLabels />
           </div>
 
-          {/* Privacy Notice */}
-          <div className="flex items-center gap-2 text-xs text-ink-500 dark:text-slate-400 bg-paper-100/80 dark:bg-slate-800/60 border border-paper-200 dark:border-slate-700/70 rounded-xl px-3.5 py-2.5">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>
-              安全说明：API Key 仅保存在当前浏览器的 <code className="font-mono">localStorage</code> 中，仅随请求头临时透传，绝不会存入服务端数据库。
-            </span>
+          {/* Desktop Local Data Directory & Privacy Controls */}
+          <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3 space-y-2.5">
+            <div className="flex items-start justify-between flex-wrap gap-3">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-ink-600 dark:text-slate-300 leading-relaxed">
+                  <span>
+                    安全说明：API Key 仅保存在本机用户数据隔离区的 <code className="font-mono">localStorage</code> 中，仅随请求头临时透传，绝不会写入服务端数据库。
+                  </span>
+                  {desktopInfo?.is_desktop && (
+                    <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-700 text-[10px] font-mono text-ink-600 dark:text-slate-300">
+                      Desktop v{desktopInfo.version}
+                      {desktopInfo.portable_mode ? ' · 便携隔离模式' : ''}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center flex-wrap gap-2 pt-1 border-t border-paper-100 dark:border-slate-700/70">
+              {canOpenDesktopDataDir && (
+                <button
+                  type="button"
+                  onClick={handleOpenDataDir}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>打开本地数据目录</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!hasAnySavedKey}
+                onClick={() => setClearConfirmOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200/80 dark:border-rose-500/35 bg-rose-50/70 dark:bg-rose-500/10 hover:bg-rose-100/80 dark:hover:bg-rose-500/20 text-xs font-medium text-rose-700 dark:text-rose-300 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>清空已保存的 API Key</span>
+              </button>
+            </div>
+
+            {utilityFeedback && (
+              <div
+                className={`text-[11px] flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ${
+                  utilityFeedback.type === 'ok'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30'
+                    : 'bg-rose-50 dark:bg-rose-500/15 text-rose-800 dark:text-rose-300 border border-rose-200/70 dark:border-rose-500/30'
+                }`}
+              >
+                <span className="truncate">{utilityFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setUtilityFeedback(null)}
+                  className="opacity-70 hover:opacity-100 shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Footer actions */}
@@ -1025,6 +1158,44 @@ export function SettingsModal({
             </button>
           </div>
         </form>
+
+        {/* Clear All API Keys Secondary Confirmation Dialog */}
+        {clearConfirmOpen && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-ink-900/35 dark:bg-black/60 backdrop-blur-[2px] p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-paper-200 dark:border-slate-700 shadow-2xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-ink-900 dark:text-slate-100">
+                    确认清空所有已保存的 API Key？
+                  </h3>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
+                    将立即清除 Gemini、DeepSeek 及自定义接口在本地保存的全部 API Key（模型名与主题偏好不受影响）。此操作不可撤销。
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setClearConfirmOpen(false)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmClearAllKeys}
+                  className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors"
+                >
+                  确认清空 Key
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Centered Unsaved Changes Confirmation Dialog */}
         {unsavedPromptOpen && (

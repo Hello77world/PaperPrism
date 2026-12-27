@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import type { GlossaryTerm } from '../types';
+import { getDomainProfile } from '../lib/domainProfiles';
 import { MathFormula, MathText } from './MathText';
 
 interface TermDrawerProps {
@@ -16,6 +17,7 @@ interface TermDrawerProps {
   width: number;
   onClose: () => void;
   items: GlossaryTerm[];
+  domain?: string | null;
   activeHighlightKey: string | null;
   onLocateTerm: (term: GlossaryTerm) => void;
   onClearHighlight: () => void;
@@ -27,11 +29,13 @@ export function TermDrawer({
   width,
   onClose,
   items,
+  domain,
   activeHighlightKey,
   onLocateTerm,
   onClearHighlight,
   isStreaming,
 }: TermDrawerProps) {
+  const profile = getDomainProfile(domain);
   const [activeTab, setActiveTab] = useState<'paper_term' | 'symbol'>('paper_term');
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -84,7 +88,9 @@ export function TermDrawer({
       <div className="px-3.5 py-2.5 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between bg-paper-50/80 dark:bg-slate-900">
         <div className="flex items-center gap-1.5">
           <BookOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-          <h3 className="text-xs font-semibold text-ink-900 dark:text-slate-100">术语 & 数学符号</h3>
+          <h3 className="text-xs font-semibold text-ink-900 dark:text-slate-100">
+            {profile.glossary.drawerTitle}
+          </h3>
         </div>
         <button
           type="button"
@@ -147,7 +153,7 @@ export function TermDrawer({
           }`}
         >
           <Sigma className="w-3.5 h-3.5" />
-          <span>数学符号</span>
+          <span>{profile.glossary.symbolTabLabel}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 leading-none rounded-full bg-paper-100 dark:bg-slate-700 text-ink-600 dark:text-slate-300">
             {symbolCount}
           </span>

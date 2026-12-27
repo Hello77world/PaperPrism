@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -17,16 +18,45 @@ class AppDiagnosticError(Exception):
         self.diagnostic = diagnostic
 
 
-def scrub_secrets(text: str, *secrets: str) -> str:
+_RE_SK_KEY = re.compile(r"sk-[A-Za-z0-9_\-]{10,}")
+_RE_AIZA_KEY = re.compile(r"AIza[A-Za-z0-9_\-]{12,}")
+_RE_BEARER = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-:/+=]{8,}")
+_RE_HEADER_API_KEY = re.compile(r"(?i)(X-LLM-Api-Key\s*[:=]\s*['\"]?)[^\s\"',;}{]+")
+_RE_GOOG_API_KEY = re.compile(r"(?i)(x-goog-api-key\s*[:=]\s*['\"]?)[^\s\"',;}{]+")
+_RE_QUERY_KEY = re.compile(r"([?&]key=)[^&\s\"']+")
+_RE_ZHIPU_KEY = re.compile(r"\b[0-9a-fA-F]{32}\.[A-Za-z0-9_\-]{8,}\b")
+_RE_WIN_USER_HOME = re.compile(r"(?i)[A-Z]:[/\\]Users[/\\][^/\\\s\"'<>|]+")
+_RE_UNIX_USER_HOME = re.compile(r"(?:/home|/Users)/[^/\s\"'<>|]+")
+
+
+def scrub_sensitive_text(text: str, *secrets: str) -> str:
+    """Redact API keys, bearer tokens, query keys, Zhipu keys, and user home directory paths."""
     cleaned = text or ""
     for sec in secrets:
         if sec and len(sec) >= 4 and sec in cleaned:
             cleaned = cleaned.replace(sec, "***")
-    # Also mask common API key patterns (sk-..., AIza...) if accidentally echoed by upstream
-    cleaned = re.sub(r"sk-[A-Za-z0-9_\-]{10,}", "sk-***", cleaned)
-    cleaned = re.sub(r"AIza[A-Za-z0-9_\-]{12,}", "AIza***", cleaned)
-    cleaned = re.sub(r"([?&]key=)[^&\s\"']+", r"\1***", cleaned)
+
+    home_dir = os.path.expanduser("~")
+    if home_dir and home_dir not in ("~", "/", "\\"):
+        for variant in {home_dir, home_dir.replace("\\", "/"), home_dir.replace("/", "\\")}:
+            if variant and variant in cleaned:
+                cleaned = cleaned.replace(variant, "<USER_HOME>")
+
+    cleaned = _RE_SK_KEY.sub("sk-***", cleaned)
+    cleaned = _RE_AIZA_KEY.sub("AIza***", cleaned)
+    cleaned = _RE_BEARER.sub(r"\1***", cleaned)
+    cleaned = _RE_HEADER_API_KEY.sub(r"\1***", cleaned)
+    cleaned = _RE_GOOG_API_KEY.sub(r"\1***", cleaned)
+    cleaned = _RE_QUERY_KEY.sub(r"\1***", cleaned)
+    cleaned = _RE_ZHIPU_KEY.sub("***zhipu-key***", cleaned)
+    cleaned = _RE_WIN_USER_HOME.sub("<USER_HOME>", cleaned)
+    cleaned = _RE_UNIX_USER_HOME.sub("<USER_HOME>", cleaned)
     return cleaned
+
+
+def scrub_secrets(text: str, *secrets: str) -> str:
+    """Backward-compatible alias for scrub_sensitive_text."""
+    return scrub_sensitive_text(text, *secrets)
 
 
 def diag_arxiv_invalid_id(url_or_id: str) -> AppDiagnosticError:
@@ -38,11 +68,11 @@ def diag_arxiv_invalid_id(url_or_id: str) -> AppDiagnosticError:
             message=f"无法识别有效的 arXiv ID 或链接：「{url_or_id}」。",
             causes=[
                 "输入的内容缺少标准 arXiv 编号（如 1706.03762 或 2305.18290v2）。",
-                "误粘贴了非 arXiv 网站链接（如 OpenReview、ACL Anthology 或网页标题）。",
+                "误粘贴了非 arXiv 网站链接（如期刊网页、DOI 或网页标题）。",
             ],
             solutions=[
                 "请输入纯编号（例如 1706.03762）或完整 arXiv 链接（https://arxiv.org/abs/1706.03762）。",
-                "若论文来自其他站点，请先在浏览器下载 PDF 后直接拖入首页上传区。",
+                "若论文为 DOI、PubMed、bioRxiv 或直接 PDF 链接，请使用统一在线导入入口或直接拖入本地 PDF。",
             ],
             retryable=False,
             action="upload_local",
@@ -51,7 +81,7 @@ def diag_arxiv_invalid_id(url_or_id: str) -> AppDiagnosticError:
 
 
 def diag_arxiv_download_failed(exc: Exception, url_or_id: str) -> AppDiagnosticError:
-    raw = scrub_secrets(str(exc))
+    raw = scrub_sensitive_text(str(exc))
     low = raw.lower()
     if isinstance(exc, httpx.HTTPStatusError):
         code_num = exc.response.status_code
@@ -133,20 +163,221 @@ def diag_arxiv_download_failed(exc: Exception, url_or_id: str) -> AppDiagnosticE
     )
 
 
+def diag_import_invalid_input(url_or_id: str) -> AppDiagnosticError:
+    safe_input = scrub_sensitive_text(url_or_id)
+    return AppDiagnosticError(
+        status_code=400,
+        diagnostic=ErrorDiagnostic(
+            code="import_invalid_input",
+            title="无法识别的论文链接或标识符",
+            message=f"暂无法识别输入内容：「{safe_input}」。",
+            causes=[
+                "输入既不是 arXiv / bioRxiv / medRxiv / PubMed PMC / DOI 标识符，也不是有效的 http(s) PDF 链接。",
+                "粘贴的文本中可能混入了多余标题文字或非 http 协议地址。",
+            ],
+            solutions=[
+                "支持格式示例：1706.03762、10.1038/s41586-021-03819-2、PMC7094941、https://www.biorxiv.org/content/10.1101/... 或直接 PDF 链接。",
+                "您也可以在浏览器下载 PDF 后直接拖入首页上传区。",
+            ],
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_doi_not_found(doi: str) -> AppDiagnosticError:
+    safe_doi = scrub_sensitive_text(doi)
+    return AppDiagnosticError(
+        status_code=404,
+        diagnostic=ErrorDiagnostic(
+            code="doi_not_found",
+            title="未在学术索引中检索到该 DOI",
+            message=f"通过 OpenAlex 开放元数据未找到 DOI「{safe_doi}」对应的文献记录。",
+            causes=[
+                "DOI 编号可能存在拼写错误、多余标点或尚未同步至开放索引库。",
+                "该文献属于刚上线或仅限局部出版商收录的条目。",
+            ],
+            solutions=[
+                "核对 DOI 编号是否正确（格式通常为 10.xxxx/...）。",
+                "直接通过期刊页面下载 PDF 后拖入首页本地上传区。",
+            ],
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_doi_paywalled(
+    doi_or_id: str,
+    *,
+    title: str | None = None,
+    landing_url: str | None = None,
+) -> AppDiagnosticError:
+    safe_id = scrub_sensitive_text(doi_or_id)
+    title_part = f"《{scrub_sensitive_text(title)}》" if title else ""
+    msg = (
+        f"论文 {title_part}（{safe_id}）当前无免费开放获取（Open Access）PDF，"
+        "受出版商访问权限/付费墙限制，PaperLens 不会绕过付费墙自动抓取。"
+    )
+    solutions = [
+        "请通过高校图书馆、机构订阅权限或个人合法渠道在浏览器中下载 PDF，然后直接拖入 PaperLens 首页上传精读。",
+    ]
+    if landing_url:
+        solutions.append(f"您可先访问官方出版商页面确认获取权限：{scrub_sensitive_text(landing_url)}")
+    return AppDiagnosticError(
+        status_code=422,
+        diagnostic=ErrorDiagnostic(
+            code="doi_paywalled",
+            title="该文献受付费墙保护，暂无免费开放获取 PDF",
+            message=msg,
+            causes=[
+                "出版商未向 OpenAlex / PMC 开放该论文的免费全文 PDF 下载链接。",
+                "即便存在机构订阅权限，也需要在浏览器中通过校园网/VPN 登录后手动下载。",
+            ],
+            solutions=solutions,
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_import_ssrf_blocked(url: str) -> AppDiagnosticError:
+    safe_url = scrub_sensitive_text(url)
+    return AppDiagnosticError(
+        status_code=400,
+        diagnostic=ErrorDiagnostic(
+            code="import_ssrf_blocked",
+            title="已拦截不安全的内网或本地地址",
+            message=f"出于安全保护，禁止抓取指向本机、局域网或私有网段的链接：「{safe_url}」。",
+            causes=[
+                "输入的链接指向 localhost、127.0.0.1、内网 IP（如 10.x/172.16.x/192.168.x）、云元数据地址或非 http(s) 协议。",
+                "目标链接发生了指向私有地址的异常重定向。",
+            ],
+            solutions=[
+                "请仅输入公网学术站点或公开 PDF 的 https:// 链接。",
+                "如果 PDF 保存在本机或内网目录中，请直接使用左侧本地拖拽上传功能。",
+            ],
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_import_file_too_large(url: str, max_mb: int = 80) -> AppDiagnosticError:
+    safe_url = scrub_sensitive_text(url)
+    return AppDiagnosticError(
+        status_code=413,
+        diagnostic=ErrorDiagnostic(
+            code="import_file_too_large",
+            title=f"在线 PDF 体积超过 {max_mb} MB 上限",
+            message=f"目标文件超过单篇在线导入最大限制（{max_mb} MB），已中止下载：「{safe_url}」。",
+            causes=[
+                "目标链接指向超高分辨率扫描书籍、合集文档或超大补充材料包。",
+            ],
+            solutions=[
+                "建议先在浏览器下载并在本地压缩/拆分核心正文页后，通过本地拖拽上传解析。",
+            ],
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_import_download_failed(exc: Exception, source_label: str, url_or_id: str) -> AppDiagnosticError:
+    raw = scrub_sensitive_text(str(exc))
+    low = raw.lower()
+    safe_target = scrub_sensitive_text(url_or_id)
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        code_num = exc.response.status_code
+        if code_num in (401, 403):
+            return AppDiagnosticError(
+                status_code=422,
+                diagnostic=ErrorDiagnostic(
+                    code="import_download_failed",
+                    title=f"{source_label} 拒绝访问（HTTP {code_num}）",
+                    message=f"无法直接下载「{safe_target}」，目标站点返回 HTTP {code_num}（可能需要登录、订阅权限或人机验证）。",
+                    causes=[
+                        "目标期刊或预印本站点开启了反爬/人机校验，或要求机构订阅登录。",
+                    ],
+                    solutions=[
+                        "在浏览器中打开原链接手动下载 PDF 后，直接拖入首页上传区解析。",
+                    ],
+                    retryable=False,
+                    action="upload_local",
+                ),
+            )
+        if code_num == 404:
+            return AppDiagnosticError(
+                status_code=502,
+                diagnostic=ErrorDiagnostic(
+                    code="import_download_failed",
+                    title=f"未找到 {source_label} 对应的 PDF 资源",
+                    message=f"目标站点返回 HTTP 404，未找到「{safe_target}」的 PDF 文件。",
+                    causes=[
+                        "链接或论文编号拼写有误、版本号不存在或资源已迁移。",
+                    ],
+                    solutions=[
+                        "核对链接是否可在浏览器中直接打开。",
+                        "手动下载本地 PDF 后拖入首页上传区。",
+                    ],
+                    retryable=False,
+                    action="upload_local",
+                ),
+            )
+
+    if isinstance(exc, httpx.TimeoutException) or "timeout" in low or "timed out" in low:
+        return AppDiagnosticError(
+            status_code=502,
+            diagnostic=ErrorDiagnostic(
+                code="import_download_failed",
+                title=f"{source_label} 下载超时",
+                message=f"连接 {source_label} 下载论文超时（{safe_target}）。",
+                causes=[
+                    "当前网络访问目标学术站点较慢，或需要配置系统代理。",
+                ],
+                solutions=[
+                    "检查网络或代理后重试，或在浏览器手动下载 PDF 后直接拖入本地上传区。",
+                ],
+                retryable=True,
+                action="upload_local",
+            ),
+        )
+
+    return AppDiagnosticError(
+        status_code=502,
+        diagnostic=ErrorDiagnostic(
+            code="import_download_failed",
+            title=f"从 {source_label} 导入论文失败",
+            message=f"无法获取有效 PDF（{safe_target}）：{raw}",
+            causes=[
+                "目标链接返回的是 HTML 网页、跳转登录页或人机验证页，而非直接 PDF 文件。",
+                "当前网络环境无法稳定连接该学术站点。",
+            ],
+            solutions=[
+                "确认链接是否指向开放可下载的 PDF 直链后重试。",
+                "在浏览器下载该论文 PDF 后，直接拖入首页上传区即可快速解析。",
+            ],
+            retryable=True,
+            action="upload_local",
+        ),
+    )
+
+
 def diag_pdf_invalid_type(filename: str) -> AppDiagnosticError:
     return AppDiagnosticError(
         status_code=400,
         diagnostic=ErrorDiagnostic(
             code="pdf_invalid_type",
             title="文件格式不是有效的 PDF",
-            message=f"文件「{filename}」不是有效的 PDF 文档（缺少 %PDF 文件头）。",
+            message=f"文件「{scrub_sensitive_text(filename)}」不是有效的 PDF 文档（缺少 %PDF 文件头）。",
             causes=[
                 "上传了非 PDF 格式文件（如 .docx、.html、图片或网页另存为文件）。",
-                "下载的 PDF 文件为空文件或下载未完成。",
+                "下载的 PDF 文件为空文件、下载未完成，或目标链接返回了 HTML 登录/验证页。",
             ],
             solutions=[
                 "请确认文件为完整的 .pdf 论文文档后重新拖入上传。",
-                "如果是从 arXiv 链接另存为，请确保下载的是 /pdf/ 链接而非网页 HTML。",
+                "如果是从网页保存，请确保下载的是真实 PDF 文件而非网页 HTML。",
             ],
             retryable=False,
             action="upload_local",
@@ -160,7 +391,7 @@ def diag_pdf_encrypted(filename: str) -> AppDiagnosticError:
         diagnostic=ErrorDiagnostic(
             code="pdf_encrypted",
             title="PDF 文件已加密受保护",
-            message=f"文件「{filename}」设置了打开密码或受 DRM 权限加密，无法自动提取文本与坐标。",
+            message=f"文件「{scrub_sensitive_text(filename)}」设置了打开密码或受 DRM 权限加密，无法自动提取文本与坐标。",
             causes=[
                 "该 PDF 来自受加密保护的期刊库或设置了阅读密码。",
             ],
@@ -175,8 +406,8 @@ def diag_pdf_encrypted(filename: str) -> AppDiagnosticError:
 
 
 def diag_pdf_corrupted(filename: str, detail: str = "") -> AppDiagnosticError:
-    safe_detail = scrub_secrets(detail)
-    msg = f"PDF 文件「{filename}」解析失败，文件可能已损坏。"
+    safe_detail = scrub_sensitive_text(detail)
+    msg = f"PDF 文件「{scrub_sensitive_text(filename)}」解析失败，文件可能已损坏。"
     if safe_detail:
         msg += f"（{safe_detail}）"
     return AppDiagnosticError(
@@ -203,13 +434,13 @@ def diag_pdf_empty_text() -> ErrorDiagnostic:
     return ErrorDiagnostic(
         code="pdf_empty_text",
         title="未提取到有效论文文本（疑似纯图片扫描版）",
-        message="该 PDF 几乎不包含可提取的文本层，纯文本模式下无法生成可靠的架构图与坐标溯源。",
+        message="该 PDF 几乎不包含可提取的文本层，纯文本模式下无法生成可靠的结构图谱与坐标溯源。",
         causes=[
             "这是一份扫描版或纯图片转成的 PDF，未包含内嵌文字层。",
             "当前未开启多模态视觉解析模式（或使用了纯文本模型如 DeepSeek）。",
         ],
         solutions=[
-            "点击右上角「模型设置」，切换到 Google Gemini 并开启「多模态视觉增强」后重试。",
+            "点击右上角「模型设置」，切换到支持视觉的模型（如 Google Gemini）并开启「多模态视觉增强」后重试。",
             "或先使用 OCR 工具（如 MinerU / Acrobat OCR）为 PDF 添加文本层后再上传。",
         ],
         retryable=True,
@@ -222,13 +453,13 @@ def diag_missing_api_key(provider: str, message: str | None = None) -> ErrorDiag
     return ErrorDiagnostic(
         code="missing_api_key",
         title=f"尚未配置 {prov_label} API Key",
-        message=message or f"未检测到 {prov_label} API Key，请先填写 API Key 后再继续。",
+        message=scrub_sensitive_text(message) if message else f"未检测到 {prov_label} API Key，请先填写 API Key 后再继续。",
         causes=[
             "浏览器模型设置中尚未填入对应厂商的 API Key。",
-            "服务端 backend/.env 中也未配置对应的兜底环境变量 Key。",
+            "本地数据目录或环境配置中也未提供对应的环境变量 Key。",
         ],
         solutions=[
-            "点击「打开模型设置」，填入您的 Gemini（Google AI Studio）或 DeepSeek API Key 并保存。",
+            "点击「打开模型设置」，填入您的 Gemini（Google AI Studio）、DeepSeek 或其他兼容接口 API Key 并保存。",
             "如仅想先体验完整功能，可在首页点击「体验内置示例论文（免 API Key）」。",
         ],
         retryable=False,
@@ -244,7 +475,7 @@ def diagnose_llm_exception(
     api_key: str = "",
 ) -> tuple[int, ErrorDiagnostic]:
     """Classify any LLM/network/parse exception into an HTTP status code + structured ErrorDiagnostic."""
-    raw_msg = scrub_secrets(str(exc), api_key)
+    raw_msg = scrub_sensitive_text(str(exc), api_key)
     low = raw_msg.lower()
     status_code: int | None = getattr(exc, "status_code", None)
     if status_code is None and isinstance(exc, httpx.HTTPStatusError):
@@ -340,7 +571,7 @@ def diagnose_llm_exception(
             title="触发模型服务频率限制 (429)",
             message=f"请求过于频繁或触发免费层每分钟并发/TPM 限制。（{raw_msg}）",
             causes=[
-                "短时间内连续发起了多次论文解析或架构图微调请求。",
+                "短时间内连续发起了多次论文解析或图谱微调请求。",
                 "Google AI Studio 免费层级对每分钟 Token/请求数有严格配额限制。",
             ],
             solutions=[

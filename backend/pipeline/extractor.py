@@ -9,17 +9,26 @@ from typing import Any, AsyncIterator
 
 from backend.config import get_figures_dir
 from backend.parsers.pymupdf_parser import load_figure_images_base64, render_pages_to_base64
+from backend.pipeline.domain_profiles import (
+    default_diagram_mode_for_paper_type,
+    get_domain_profile,
+    infer_domain_from_paper_type,
+    normalize_concrete_domain,
+    normalize_domain_preset,
+)
 from backend.pipeline.prompts import (
-    CRITIC_GRAPH_SYSTEM_PROMPT,
-    GRAPH_EDIT_SYSTEM_PROMPT,
-    STAGE1_SYSTEM_PROMPT,
-    STAGE2_SYSTEM_PROMPT,
+    build_critic_graph_system_prompt,
     build_critic_graph_user_prompt,
+    build_graph_edit_system_prompt,
     build_graph_edit_user_prompt,
+    build_stage1_system_prompt,
     build_stage1_user_prompt,
+    build_stage2_system_prompt,
     build_stage2_user_prompt,
 )
 from backend.schemas import (
+    VALID_DIAGRAM_MODES,
+    VALID_PAPER_TYPES,
     ArchEdge,
     ArchNode,
     ArchitectureGraph,
@@ -28,6 +37,8 @@ from backend.schemas import (
     PaperAnalysisResult,
     PaperMeta,
     UsageStats,
+    normalize_diagram_mode_value,
+    normalize_paper_type_value,
 )
 from backend.services.diagnostics import diag_pdf_empty_text
 from backend.services.llm_client import (
@@ -69,32 +80,76 @@ _GENERIC_BANNED_TERMS = {
     "cross entropy",
 }
 
-_VALID_PAPER_TYPES = {"architecture", "multimodal", "training_method", "theory_or_survey"}
-_VALID_DIAGRAM_MODES = {"network_architecture", "training_pipeline", "method_flow"}
+_VALID_PAPER_TYPES = set(VALID_PAPER_TYPES)
+_VALID_DIAGRAM_MODES = set(VALID_DIAGRAM_MODES)
 _VALID_DIFF_TAGS = {"backbone", "proposed", "modified", "loss", "io"}
 _VALID_PARAM_STATES = {"trainable", "frozen", "none"}
 _VALID_EDGE_KINDS = {"flow", "skip", "cross", "loss"}
 _VALID_INNOVATION_STATUS = {"verified", "unverified"}
 _VALID_GLOSSARY_KINDS = {"paper_term", "symbol"}
 
-_SEC_RE_ABSTRACT = re.compile(r"^(?:\d+\.?\s+)?abstract\b", re.IGNORECASE)
-_SEC_RE_INTRO = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?introduction\b", re.IGNORECASE)
-_SEC_RE_RELATED = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:related\s+work|prior\s+work|literature|background)\b", re.IGNORECASE)
+_HEADING_PREFIX_RE = (
+    r"^(?:"
+    r"(?:\d+(?:\.\d+)*|[IVX]+)\.?\s+"
+    r"|[一二三四五六七八九十]+[、.．]\s*"
+    r"|[（(][一二三四五六七八九十\d]+[)）]\s*"
+    r"|第[一二三四五六七八九十\d]+[章节部分]\s*"
+    r")?"
+)
+
+_SEC_RE_ABSTRACT = re.compile(_HEADING_PREFIX_RE + r"(?:abstract\b|摘\s*要)", re.IGNORECASE)
+_SEC_RE_INTRO = re.compile(
+    _HEADING_PREFIX_RE + r"(?:introduction\b|引\s*言|绪\s*论|问题提出|研究背景)",
+    re.IGNORECASE,
+)
+_SEC_RE_RELATED = re.compile(
+    _HEADING_PREFIX_RE
+    + r"(?:(?:related\s+work|prior\s+work|literature(?:\s+review)?|background|institutional\s+background|theoretical\s+background)\b|"
+    r"文献综述|相关研究|研究综述|理论基础)",
+    re.IGNORECASE,
+)
+_SEC_RE_METHOD_STRICT = re.compile(
+    _HEADING_PREFIX_RE
+    + r"(?:(?:materials?\s+and\s+methods?|methods?\s+and\s+materials?|patients?\s+and\s+methods?|"
+    r"experimental\s+(?:section|procedures?|protocol|methods?|design)|study\s+design|star\s+methods?|"
+    r"data\s+and\s+(?:methodology|variables|sample)|empirical\s+(?:strategy|framework)|"
+    r"identification(?:\s+strategy)?|research\s+(?:design|methods?|framework)|"
+    r"computational\s+(?:details?|methods?)|system\s+(?:design|architecture|model))\b|"
+    r"研究方法|材料与方法|实验方法|实验材料|研究设计|模型构建|模型设定|识别策略|数据与方法|变量说明|系统设计|制备方法)",
+    re.IGNORECASE,
+)
 _SEC_RE_METHOD = re.compile(
-    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:method|methodology|approach|architecture|model|framework|"
-    r"proposed|algorithm|formulation|preliminaries|design|pipeline|training|overview)\b",
+    _HEADING_PREFIX_RE
+    + r"(?:(?:method|methods|methodology|approach|architecture|model|framework|"
+    r"proposed|algorithm|formulation|preliminaries|design|pipeline|training|overview|"
+    r"synthesis|characterization|fabrication|implementation|econometric\s+model|hypotheses?|statistical\s+analysis)\b|"
+    r"理论分析|研究假设|模型|方法|合成|制备|机理)",
     re.IGNORECASE,
 )
 _SEC_RE_EXPERIMENTS = re.compile(
-    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:experiments?|experimental|evaluation|results?|ablation|analysis|benchmarks?|empirical)\b",
+    _HEADING_PREFIX_RE
+    + r"(?:(?:experiments?|experimental\s+(?:results?|setup|evaluation)|evaluation|results?(?:\s+and\s+discussion)?|"
+    r"ablation|analysis|benchmarks?|empirical(?:\s+(?:results?|analysis))?|"
+    r"robustness(?:\s+(?:checks?|tests?))?|heterogeneity|mechanism(?:\s+analysis)?|"
+    r"clinical\s+outcomes?|validation|case\s+stud(?:y|ies)|simulation|performance|findings)\b|"
+    r"实证分析|实证结果|基准回归|稳健性检验|异质性分析|机制检验|机制分析|实验结果|结果与分析|结果与讨论|结果|性能评估|仿真分析)",
     re.IGNORECASE,
 )
 _SEC_RE_CONCLUSION = re.compile(
-    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:conclusion|concluding|limitations?|discussion|broader\s+impact|future\s+work)\b",
+    _HEADING_PREFIX_RE
+    + r"(?:(?:conclusion|conclusions|concluding|limitations?|discussion|broader\s+impact|future\s+work|"
+    r"policy\s+implications?|clinical\s+implications?)\b|"
+    r"结\s*论|结论与展望|结论与启示|政策建议|研究局限|讨\s*论|总结)",
     re.IGNORECASE,
 )
-_SEC_RE_REFERENCES = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:references|bibliography|acknowledg(?:e)?ments?)\b", re.IGNORECASE)
-_SEC_RE_APPENDIX = re.compile(r"^(?:appendix|supplementary)\b", re.IGNORECASE)
+_SEC_RE_REFERENCES = re.compile(
+    _HEADING_PREFIX_RE + r"(?:(?:references|bibliography|acknowledg(?:e)?ments?)\b|参考文献|致\s*谢)",
+    re.IGNORECASE,
+)
+_SEC_RE_APPENDIX = re.compile(
+    _HEADING_PREFIX_RE + r"(?:(?:appendix|supplementary)\b|附\s*录|补充材料)",
+    re.IGNORECASE,
+)
 
 
 def format_sse(event: str, data: dict[str, Any]) -> str:
@@ -122,6 +177,8 @@ def _classify_heading_role(heading_text: str) -> str:
         return "intro"
     if _SEC_RE_RELATED.match(txt):
         return "related"
+    if _SEC_RE_METHOD_STRICT.match(txt):
+        return "method"
     if _SEC_RE_EXPERIMENTS.match(txt):
         return "experiments"
     if _SEC_RE_CONCLUSION.match(txt):
@@ -351,19 +408,33 @@ def resolve_visual_pages(
             selected.append(p)
 
     for ref in key_visual_refs:
-        # Match both "Figure 1" and "Fig. 1" / "Table 2" / "Tab. 2"
-        m = re.match(r"^(fig(?:ure)?|tab(?:le)?|alg(?:orithm)?)\.?\s*(\d+)", ref.strip(), re.IGNORECASE)
-        if m:
-            prefix_kind = m.group(1).lower()
-            num = m.group(2)
+        cleaned_ref = ref.strip()
+        # Match English ("Figure 1", "Fig. 1", "Table 2", "Scheme 1", "Extended Data Fig. 2") and Chinese ("图1", "表2", "附图1", "算法1")
+        m_en = re.match(
+            r"^(?:(?:extended\s+data|supplementary)\s+)?(fig(?:ure)?|tab(?:le)?|alg(?:orithm)?|scheme|chart)\.?\s*([sS]?\d+(?:[\.\-]\d+)*)",
+            cleaned_ref,
+            re.IGNORECASE,
+        )
+        m_zh = re.match(r"^(附?图|附?表|算法)\s*([sS]?\d+(?:[\.\-]\d+)*)", cleaned_ref)
+        if m_en:
+            prefix_kind = m_en.group(1).lower()
+            num = re.escape(m_en.group(2))
             if prefix_kind.startswith("fig"):
                 pat = re.compile(rf"\bfig(?:ure)?\.?\s*{num}\b", re.IGNORECASE)
             elif prefix_kind.startswith("tab"):
                 pat = re.compile(rf"\btab(?:le)?\.?\s*{num}\b", re.IGNORECASE)
+            elif prefix_kind.startswith("scheme"):
+                pat = re.compile(rf"\bscheme\.?\s*{num}\b", re.IGNORECASE)
+            elif prefix_kind.startswith("chart"):
+                pat = re.compile(rf"\bchart\.?\s*{num}\b", re.IGNORECASE)
             else:
                 pat = re.compile(rf"\balg(?:orithm)?\.?\s*{num}\b", re.IGNORECASE)
+        elif m_zh:
+            zh_kind = m_zh.group(1)
+            num = re.escape(m_zh.group(2))
+            pat = re.compile(rf"{re.escape(zh_kind)}\s*{num}", re.IGNORECASE)
         else:
-            pat = re.compile(re.escape(ref.strip()), re.IGNORECASE)
+            pat = re.compile(re.escape(cleaned_ref), re.IGNORECASE)
 
         # 1. Check extracted figure captions first
         matched = False
@@ -404,14 +475,34 @@ def sanitize_stage1(
     fallback_title: str,
     arxiv_id: str | None,
     blocks: dict[str, dict[str, Any]],
+    domain_preset: str = "auto",
+    source_type: str | None = None,
+    source_id: str | None = None,
+    source_url: str | None = None,
 ) -> tuple[PaperMeta, list[GlossaryItem]]:
     valid_ids = set(blocks.keys())
     default_anchor = next(iter(blocks.keys()), "p1_b0")
 
     raw_meta = raw.get("paper_meta") if isinstance(raw.get("paper_meta"), dict) else {}
-    paper_type = str(raw_meta.get("paper_type", "architecture")).strip()
-    if paper_type not in _VALID_PAPER_TYPES:
-        paper_type = "architecture"
+    normalized_preset = normalize_domain_preset(domain_preset)
+
+    if normalized_preset != "auto":
+        resolved_domain = normalized_preset
+    else:
+        raw_domain = str(raw_meta.get("domain") or "").strip()
+        if raw_domain and raw_domain.lower() != "auto":
+            resolved_domain = normalize_concrete_domain(raw_domain, fallback="general")
+        else:
+            resolved_domain = infer_domain_from_paper_type(
+                str(raw_meta.get("paper_type") or ""),
+                fallback="general",
+            )
+
+    profile = get_domain_profile(resolved_domain)
+    paper_type = normalize_paper_type_value(
+        raw_meta.get("paper_type"),
+        fallback=profile.default_paper_type,
+    )
 
     authors_raw = raw_meta.get("authors")
     if isinstance(authors_raw, list):
@@ -421,12 +512,23 @@ def sanitize_stage1(
     else:
         authors = []
 
+    resolved_arxiv_id = raw_meta.get("arxiv_id") or arxiv_id
+    if resolved_arxiv_id and not source_type:
+        source_type = "arxiv"
+        source_id = source_id or str(resolved_arxiv_id)
+        source_url = source_url or f"https://arxiv.org/abs/{resolved_arxiv_id}"
+
     meta = PaperMeta(
         id=paper_id,
         title=str(raw_meta.get("title") or fallback_title).strip() or fallback_title,
         authors=authors,
-        arxiv_id=raw_meta.get("arxiv_id") or arxiv_id,
-        paper_type=paper_type,  # type: ignore[arg-type]
+        arxiv_id=resolved_arxiv_id,
+        paper_type=paper_type,
+        domain=resolved_domain,
+        domain_preset=normalized_preset,
+        source_type=source_type,
+        source_id=source_id,
+        source_url=source_url,
         one_line_summary=str(raw_meta.get("one_line_summary") or "未提取到一句话总结").strip(),
         core_problem=str(raw_meta.get("core_problem") or "未提取到核心问题").strip(),
         core_method=str(raw_meta.get("core_method") or "未提取到核心方法").strip(),
@@ -436,6 +538,7 @@ def sanitize_stage1(
     if not isinstance(raw_glossary, list):
         raw_glossary = []
 
+    banned_terms = profile.banned_terms
     glossary: list[GlossaryItem] = []
     seen_ids: set[str] = set()
     seen_terms: set[str] = set()
@@ -447,7 +550,7 @@ def sanitize_stage1(
         if not term:
             continue
         term_norm = term.lower()
-        if term_norm in _GENERIC_BANNED_TERMS or term_norm in seen_terms:
+        if term_norm in banned_terms or term_norm in seen_terms:
             continue
         seen_terms.add(term_norm)
 
@@ -484,9 +587,11 @@ def sanitize_graph_only(
     *,
     paper_type: str,
     blocks: dict[str, dict[str, Any]],
+    domain: str = "ai_cs",
 ) -> ArchitectureGraph:
     valid_ids = set(blocks.keys())
     default_anchor = next(iter(blocks.keys()), "p1_b0")
+    profile = get_domain_profile(domain)
 
     raw_graph = (
         raw_graph_container.get("architecture_graph")
@@ -496,14 +601,8 @@ def sanitize_graph_only(
     if not isinstance(raw_graph, dict):
         raw_graph = {}
 
-    diagram_mode = str(raw_graph.get("diagram_mode") or "").strip()
-    if diagram_mode not in _VALID_DIAGRAM_MODES:
-        if paper_type == "training_method":
-            diagram_mode = "training_pipeline"
-        elif paper_type == "theory_or_survey":
-            diagram_mode = "method_flow"
-        else:
-            diagram_mode = "network_architecture"
+    fallback_mode = default_diagram_mode_for_paper_type(profile.id, paper_type)
+    diagram_mode = normalize_diagram_mode_value(raw_graph.get("diagram_mode"), fallback=fallback_mode)
 
     raw_nodes = raw_graph.get("nodes") if isinstance(raw_graph.get("nodes"), list) else []
     nodes: list[ArchNode] = []
@@ -580,8 +679,8 @@ def sanitize_graph_only(
         )
 
     return ArchitectureGraph(
-        diagram_title=str(raw_graph.get("diagram_title") or "核心架构与方法流程图").strip(),
-        diagram_mode=diagram_mode,  # type: ignore[arg-type]
+        diagram_title=str(raw_graph.get("diagram_title") or profile.graph_title_fallback).strip(),
+        diagram_mode=diagram_mode,
         nodes=nodes,
         edges=edges,
     )
@@ -592,11 +691,13 @@ def sanitize_stage2(
     *,
     paper_type: str,
     blocks: dict[str, dict[str, Any]],
+    domain: str = "ai_cs",
 ) -> tuple[ArchitectureGraph, list[InnovationItem]]:
     valid_ids = set(blocks.keys())
     default_anchor = next(iter(blocks.keys()), "p1_b0")
+    profile = get_domain_profile(domain)
 
-    graph = sanitize_graph_only(raw, paper_type=paper_type, blocks=blocks)
+    graph = sanitize_graph_only(raw, paper_type=paper_type, blocks=blocks, domain=profile.id)
     valid_node_ids = {n.id for n in graph.nodes}
 
     raw_innovs = raw.get("innovations") if isinstance(raw.get("innovations"), list) else []
@@ -615,7 +716,7 @@ def sanitize_stage2(
         if status not in _VALID_INNOVATION_STATUS:
             status = "unverified"
 
-        title = str(item.get("title") or f"创新点 {idx + 1}").strip()
+        title = str(item.get("title") or f"核心发现 {idx + 1}").strip()
         claim_anchors = _filter_anchors(item.get("claim_anchors"), valid_ids)
         if not claim_anchors and valid_ids:
             claim_anchors = [_find_fallback_anchor([title, str(item.get("quote") or "")], blocks, default_anchor)]
@@ -627,20 +728,20 @@ def sanitize_stage2(
         else:
             rel_nodes = []
 
-        ablation_evidence = str(item.get("ablation_evidence") or "原文未提供独立消融实验数据").strip()
+        ablation_evidence = str(item.get("ablation_evidence") or profile.unverified_evidence_fallback).strip()
         verification_reason = str(item.get("verification_reason") or "").strip()
         if not verification_reason:
             if status == "verified":
-                verification_reason = "原文实验或消融表格提供了针对该创新点的定量对照数据，证据充分。"
+                verification_reason = profile.verified_reason_fallback
             else:
-                verification_reason = "原文未提供针对该创新点的独立消融对照实验，建议精读时重点核查证据充分性。"
+                verification_reason = profile.unverified_reason_fallback
 
         innovations.append(
             InnovationItem(
                 id=iid,
                 title=title,
                 claim=str(item.get("claim") or title).strip(),
-                diff_from_baseline=str(item.get("diff_from_baseline") or "未说明与基线的差异").strip(),
+                diff_from_baseline=str(item.get("diff_from_baseline") or profile.diff_from_baseline_fallback).strip(),
                 related_node_ids=rel_nodes,
                 ablation_evidence=ablation_evidence,
                 limitations_or_cost=(str(item["limitations_or_cost"]).strip() if item.get("limitations_or_cost") else None),
@@ -834,17 +935,19 @@ async def analyze_paper_stream(
     language: str = "zh",
     resume: bool = True,
     force: bool = False,
+    domain_preset: str = "auto",
     cancel_check: Any = None,
     llm_client: UnifiedLLMClient | None = None,
 ) -> AsyncIterator[str]:
-    """Run two-stage structured extraction (+ Stage 1 checkpoint resume, heartbeats, cancellation & Critic repair)."""
+    """Run two-stage structured extraction (+ Stage 1 checkpoint resume, domain routing, heartbeats, cancellation & Critic repair)."""
     client = llm_client or default_llm_client
     paper_id = paper_record["id"]
     blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
     figures: list[dict[str, Any]] = paper_record.get("figures") or []
     method_pages: list[int] = paper_record.get("method_pages") or [1]
-    pdf_path = Path(paper_record["pdf_path"])
+    pdf_path = db.resolve_pdf_path(paper_record.get("pdf_path"), paper_id)
     had_full_analysis = paper_record.get("analysis") is not None
+    normalized_preset = normalize_domain_preset(domain_preset)
 
     if not blocks and not llm_config.use_vision:
         db.update_status(paper_id, "error")
@@ -857,6 +960,14 @@ async def analyze_paper_stream(
     stage1_saved = False
 
     existing_partial = paper_record.get("partial")
+    partial_preset = normalize_domain_preset(
+        (existing_partial.get("domain_preset") if isinstance(existing_partial, dict) else None)
+        or (
+            existing_partial.get("paper_meta", {}).get("domain_preset")
+            if isinstance(existing_partial, dict) and isinstance(existing_partial.get("paper_meta"), dict)
+            else None
+        )
+    )
     can_resume_stage1 = (
         (not force)
         and resume
@@ -864,6 +975,7 @@ async def analyze_paper_stream(
         and isinstance(existing_partial.get("paper_meta"), dict)
         and existing_partial.get("provider") == llm_config.provider
         and existing_partial.get("model") == llm_config.model
+        and partial_preset == normalized_preset
     )
 
     try:
@@ -879,7 +991,7 @@ async def analyze_paper_stream(
         stage1_context = build_stage1_context(blocks)
         stage2_context = build_stage2_context(blocks)
 
-        # --- Stage 1: Paper Meta + Glossary & Symbols + Key Visual Refs (or Resume from Checkpoint) ---
+        # --- Stage 1: Paper Meta + Domain + Glossary & Symbols + Key Visual Refs (or Resume from Checkpoint) ---
         if can_resume_stage1:
             assert isinstance(existing_partial, dict)
             stage1_saved = True
@@ -887,7 +999,7 @@ async def analyze_paper_stream(
                 "stage",
                 {
                     "stage": "stage1",
-                    "message": "检测到同模型 Stage 1 断点，已恢复速览与术语，跳过 Stage 1 直接续跑 Stage 2...",
+                    "message": "检测到同模型同预设 Stage 1 断点，已恢复速览与术语，跳过 Stage 1 直接续跑 Stage 2...",
                     "progress": 48,
                 },
             )
@@ -899,11 +1011,16 @@ async def analyze_paper_stream(
             if existing_partial is not None:
                 db.clear_partial_analysis(paper_id)
 
+            stage1_msg = (
+                "Stage 1/2：正在自动识别学科领域并提炼论文速览与核心术语/符号..."
+                if normalized_preset == "auto"
+                else get_domain_profile(normalized_preset).sse_stage1_msg
+            )
             yield format_sse(
                 "stage",
                 {
                     "stage": "stage1",
-                    "message": "Stage 1/2：正在提炼论文速览与专有术语/数学符号...",
+                    "message": stage1_msg,
                     "progress": 25,
                 },
             )
@@ -913,8 +1030,12 @@ async def analyze_paper_stream(
             async for kind, payload in _run_stage_streaming(
                 client,
                 config=llm_config,
-                system_prompt=STAGE1_SYSTEM_PROMPT,
-                user_prompt=build_stage1_user_prompt(stage1_context, language=language),
+                system_prompt=build_stage1_system_prompt(normalized_preset),
+                user_prompt=build_stage1_user_prompt(
+                    stage1_context,
+                    language=language,
+                    domain_preset=normalized_preset,
+                ),
                 stage_name="stage1",
                 stage_label="Stage 1/2",
                 base_progress=35,
@@ -947,6 +1068,10 @@ async def analyze_paper_stream(
                 fallback_title=paper_record.get("title") or paper_record.get("filename") or "Untitled Paper",
                 arxiv_id=paper_record.get("arxiv_id"),
                 blocks=blocks,
+                domain_preset=normalized_preset,
+                source_type=paper_record.get("source_type"),
+                source_id=paper_record.get("source_id"),
+                source_url=paper_record.get("source_url"),
             )
 
             # Persist Stage 1 checkpoint immediately so user can pause/resume without paying twice
@@ -959,13 +1084,20 @@ async def analyze_paper_stream(
                     "stage1_usage": _token_usage_to_dict(stage1_usage),
                     "provider": llm_config.provider,
                     "model": llm_config.model,
+                    "domain_preset": normalized_preset,
                 },
                 provider=llm_config.provider,
                 model=llm_config.model,
                 title=paper_meta.title,
                 status="partial",
+                domain=paper_meta.domain,
+                domain_preset=normalized_preset,
+                paper_type=paper_meta.paper_type,
             )
             stage1_saved = True
+
+        resolved_domain = normalize_concrete_domain(paper_meta.domain, fallback="ai_cs")
+        domain_profile = get_domain_profile(resolved_domain)
 
         yield format_sse(
             "partial",
@@ -979,7 +1111,7 @@ async def analyze_paper_stream(
         if await _check_disconnected(cancel_check):
             raise AnalysisCancelledError("用户已手动停止解析")
 
-        # --- Stage 2: Architecture Graph + Innovations (with targeted Vision images via to_thread) ---
+        # --- Stage 2: Domain-routed Graph + Innovations (with targeted Vision images via to_thread) ---
         images_b64: list[tuple[str, str]] = []
         if llm_config.use_vision:
             fig_dir = get_figures_dir() / paper_id
@@ -1002,7 +1134,7 @@ async def analyze_paper_stream(
             "stage",
             {
                 "stage": "stage2",
-                "message": f"Stage 2/2：正在构建分组交互架构图与审稿级创新点核验{vision_msg}...",
+                "message": f"{domain_profile.sse_stage2_msg}（{domain_profile.name_zh}）{vision_msg}...",
                 "progress": 60,
             },
         )
@@ -1012,12 +1144,13 @@ async def analyze_paper_stream(
         async for kind, payload in _run_stage_streaming(
             client,
             config=llm_config,
-            system_prompt=STAGE2_SYSTEM_PROMPT,
+            system_prompt=build_stage2_system_prompt(resolved_domain),
             user_prompt=build_stage2_user_prompt(
                 stage2_context,
                 stage1_meta=paper_meta.model_dump(),
                 language=language,
                 has_vision_images=bool(images_b64),
+                domain=resolved_domain,
             ),
             images_b64=images_b64 if images_b64 else None,
             stage_name="stage2",
@@ -1055,6 +1188,7 @@ async def analyze_paper_stream(
             stage2_raw,
             paper_type=paper_meta.paper_type,
             blocks=blocks,
+            domain=resolved_domain,
         )
         dropped_edges = max(0, raw_edges_count - len(arch_graph.edges))
 
@@ -1067,7 +1201,7 @@ async def analyze_paper_stream(
                 "stage",
                 {
                     "stage": "stage2",
-                    "message": "正在执行架构图拓扑自检与结构优化...",
+                    "message": domain_profile.sse_critic_msg,
                     "progress": 84,
                 },
             )
@@ -1077,11 +1211,12 @@ async def analyze_paper_stream(
                 async for kind, payload in _run_stage_streaming(
                     client,
                     config=llm_config,
-                    system_prompt=CRITIC_GRAPH_SYSTEM_PROMPT,
+                    system_prompt=build_critic_graph_system_prompt(resolved_domain),
                     user_prompt=build_critic_graph_user_prompt(
                         arch_graph.model_dump(),
                         issues=issues,
                         language=language,
+                        domain=resolved_domain,
                     ),
                     stage_name="stage2",
                     stage_label="拓扑自检",
@@ -1098,6 +1233,7 @@ async def analyze_paper_stream(
                     critic_raw,
                     paper_type=paper_meta.paper_type,
                     blocks=blocks,
+                    domain=resolved_domain,
                 )
                 revised_issues = inspect_graph_topology_issues(revised_graph)
                 if (
@@ -1157,6 +1293,9 @@ async def analyze_paper_stream(
             status="analyzed",
             provider=llm_config.provider,
             model=llm_config.model,
+            domain=paper_meta.domain,
+            domain_preset=paper_meta.domain_preset,
+            paper_type=paper_meta.paper_type,
         )
 
         yield format_sse(
@@ -1186,10 +1325,12 @@ async def edit_architecture_graph(
     paper_id = paper_record["id"]
     analysis = paper_record.get("analysis")
     if not isinstance(analysis, dict) or not analysis.get("architecture_graph"):
-        raise ValueError("该论文尚未完成架构图解析，无法执行局部微调。")
+        raise ValueError("该论文尚未完成图谱解析，无法执行局部微调。")
 
     blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
-    paper_type = str(analysis.get("paper_meta", {}).get("paper_type") or "architecture")
+    meta_dict = analysis.get("paper_meta") if isinstance(analysis.get("paper_meta"), dict) else {}
+    paper_type = str(meta_dict.get("paper_type") or "architecture")
+    domain = normalize_concrete_domain(meta_dict.get("domain"), fallback="ai_cs")
     current_graph = analysis["architecture_graph"]
 
     start_ts = time.perf_counter()
@@ -1198,17 +1339,18 @@ async def edit_architecture_graph(
     edited_raw, usage = await _call_client_with_usage(
         client,
         config=llm_config,
-        system_prompt=GRAPH_EDIT_SYSTEM_PROMPT,
+        system_prompt=build_graph_edit_system_prompt(domain),
         user_prompt=build_graph_edit_user_prompt(
             current_graph=current_graph,
             instruction=instruction.strip(),
             paper_context=compact_context,
+            domain=domain,
         ),
     )
 
-    revised_graph = sanitize_graph_only(edited_raw, paper_type=paper_type, blocks=blocks)
+    revised_graph = sanitize_graph_only(edited_raw, paper_type=paper_type, blocks=blocks, domain=domain)
     if not revised_graph.nodes:
-        raise ValueError("模型未返回有效的修订节点列表，已保留原架构图。")
+        raise ValueError("模型未返回有效的修订节点列表，已保留原结构图。")
 
     duration_sec = time.perf_counter() - start_ts
     usage_stats = estimate_usage_stats(

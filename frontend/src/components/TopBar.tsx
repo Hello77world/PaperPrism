@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Check,
+  ChevronDown,
   Coins,
   Download,
   Home,
@@ -15,11 +17,17 @@ import {
 import type {
   ActualSpentInfo,
   AnalysisStageState,
+  DomainPreset,
   LlmSettings,
   PaperAnalysisResult,
   PaperListItem,
   UsageStats,
 } from '../types';
+import {
+  DOMAIN_PRESET_OPTIONS,
+  getDomainProfile,
+  PAPER_TYPE_LABELS,
+} from '../lib/domainProfiles';
 import { formatProviderModelLabel, PROVIDER_PRESETS } from '../lib/settings';
 import type { ThemeMode } from '../lib/theme';
 import { ThemeToggle } from './ThemeToggle';
@@ -27,6 +35,9 @@ import { ThemeToggle } from './ThemeToggle';
 interface TopBarProps {
   paper: PaperListItem | null;
   analysis: PaperAnalysisResult | null;
+  domain?: string | null;
+  domainPreset: DomainPreset;
+  onChangeDomainPreset: (preset: DomainPreset) => void;
   actualSpent?: ActualSpentInfo | null;
   partialMetaTitle?: string;
   partialPaperType?: string;
@@ -44,25 +55,6 @@ interface TopBarProps {
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
 }
-
-const PAPER_TYPE_LABELS: Record<string, { label: string; cls: string }> = {
-  architecture: {
-    label: '网络架构',
-    cls: 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30',
-  },
-  multimodal: {
-    label: '多模态 / VLM',
-    cls: 'bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-500/30',
-  },
-  training_method: {
-    label: '训练 / 对齐方法',
-    cls: 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/30',
-  },
-  theory_or_survey: {
-    label: '理论 / 综述',
-    cls: 'bg-teal-50 dark:bg-teal-500/15 text-teal-800 dark:text-teal-300 border-teal-200 dark:border-teal-500/30',
-  },
-};
 
 export function formatElapsedTime(seconds?: number): string {
   const s = Math.max(0, Math.floor(seconds ?? 0));
@@ -124,6 +116,9 @@ function formatUsageShort(stats: UsageStats): string {
 export function TopBar({
   paper,
   analysis,
+  domain,
+  domainPreset,
+  onChangeDomainPreset,
   actualSpent,
   partialMetaTitle,
   partialPaperType,
@@ -142,22 +137,29 @@ export function TopBar({
   onChangeTheme,
 }: TopBarProps) {
   const [usageOpen, setUsageOpen] = useState(false);
+  const [domainMenuOpen, setDomainMenuOpen] = useState(false);
   const usageRef = useRef<HTMLDivElement | null>(null);
+  const domainMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!usageOpen) return;
+    if (!usageOpen && !domainMenuOpen) return;
     const onDocClick = (e: MouseEvent) => {
-      if (usageRef.current && !usageRef.current.contains(e.target as globalThis.Node)) {
+      const target = e.target as globalThis.Node;
+      if (usageOpen && usageRef.current && !usageRef.current.contains(target)) {
         setUsageOpen(false);
+      }
+      if (domainMenuOpen && domainMenuRef.current && !domainMenuRef.current.contains(target)) {
+        setDomainMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
-  }, [usageOpen]);
+  }, [usageOpen, domainMenuOpen]);
 
+  const domainProfile = getDomainProfile(domain ?? analysis?.paper_meta.domain ?? paper?.domain);
   const displayTitle =
     analysis?.paper_meta.title || partialMetaTitle || paper?.title || paper?.filename || '';
-  const paperType = analysis?.paper_meta.paper_type || partialPaperType;
+  const paperType = analysis?.paper_meta.paper_type || partialPaperType || paper?.paper_type || undefined;
   const typeBadge = paperType
     ? PAPER_TYPE_LABELS[paperType] || {
         label: paperType,
@@ -209,6 +211,72 @@ export function TopBar({
           >
             {displayTitle}
           </h1>
+
+          {/* Domain Badge + Re-analyze Preset Switcher */}
+          <div ref={domainMenuRef} className="relative shrink-0 hidden lg:block">
+            <button
+              type="button"
+              onClick={() => setDomainMenuOpen((v) => !v)}
+              disabled={stageState.running}
+              title={`当前学科：${domainProfile.label}（点击切换重解析学科预设）`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap disabled:opacity-60 ${domainProfile.badgeCls}`}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: domainProfile.dotColor }}
+              />
+              <span>{domainProfile.shortLabel}</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {domainMenuOpen && (
+              <div className="absolute left-0 top-full mt-2 w-64 rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl p-2 z-40 space-y-1">
+                <div className="px-2 py-1 text-[10.5px] font-semibold text-ink-500 dark:text-slate-400 flex items-center justify-between">
+                  <span>切换重解析学科预设</span>
+                  <span className="font-mono text-[10px] text-ink-400 dark:text-slate-500">
+                    {domainPreset}
+                  </span>
+                </div>
+                <div className="space-y-0.5">
+                  {DOMAIN_PRESET_OPTIONS.map((opt) => {
+                    const selected = domainPreset === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeDomainPreset(opt.id);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors ${
+                          selected
+                            ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-semibold'
+                            : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="pt-1.5 mt-1 border-t border-paper-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    disabled={stageState.running || !paper}
+                    onClick={() => {
+                      setDomainMenuOpen(false);
+                      onReanalyze();
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>以此预设重新解析</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {typeBadge && (
             <span
               className={`hidden xl:inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full border shrink-0 whitespace-nowrap ${typeBadge.cls}`}
@@ -424,7 +492,7 @@ export function TopBar({
           title="展开/折叠术语与数学符号抽屉"
         >
           <BookOpen className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">术语/符号</span>
+          <span className="hidden md:inline">{domainProfile.glossary.topBarBtnLabel}</span>
           {termCount > 0 && (
             <span
               className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none ${

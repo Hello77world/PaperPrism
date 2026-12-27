@@ -14,10 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import type { InnovationItem } from '../types';
+import { getDomainProfile, type DomainUiProfile } from '../lib/domainProfiles';
 import { MathText } from './MathText';
 
 interface InnovationPanelProps {
   innovations: InnovationItem[];
+  domain?: string | null;
   collapsed: boolean;
   onToggleCollapse: () => void;
   selectedInnovationId: string | null;
@@ -29,17 +31,18 @@ interface InnovationPanelProps {
   isStreaming: boolean;
 }
 
-function getFallbackVerificationReason(item: InnovationItem): string {
+function getFallbackVerificationReason(item: InnovationItem, profile: DomainUiProfile): string {
   if (item.status === 'verified') {
     return item.ablation_evidence
-      ? `论文实验或消融表格中提供了定量对照证据（${item.ablation_evidence.slice(0, 60)}${item.ablation_evidence.length > 60 ? '…' : ''}），可点击下方「定位消融证据」核对。`
-      : '论文实验章节或消融表格给出了针对该创新点的独立对照数据。';
+      ? `论文给出了定量或独立对照证据（${item.ablation_evidence.slice(0, 60)}${item.ablation_evidence.length > 60 ? '…' : ''}），可点击下方「${profile.innovation.locateEvidenceBtn}」核对。`
+      : profile.innovation.fallbackVerifiedDesc;
   }
-  return '原文未在实验或消融表格中提供针对该创新点的独立对照数据（并非判定该观点错误，而是提醒精读时重点审视证据是否充分）。';
+  return profile.innovation.fallbackUnverifiedDesc;
 }
 
 export function InnovationPanel({
   innovations,
+  domain,
   collapsed,
   onToggleCollapse,
   selectedInnovationId,
@@ -50,6 +53,7 @@ export function InnovationPanel({
   onHighlightNodes,
   isStreaming,
 }: InnovationPanelProps) {
+  const profile = getDomainProfile(domain);
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const [helpOpen, setHelpOpen] = useState(false);
   // Default: ALL innovation items collapsed into compact single-line rows!
@@ -102,7 +106,7 @@ export function InnovationPanel({
         <div className="flex items-center gap-2 min-w-0">
           <FlaskConical className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <span className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate">
-            创新点与审稿核验
+            {profile.innovation.panelTitle}
           </span>
           <span className="text-[11px] font-mono text-ink-400 dark:text-slate-500 shrink-0">
             ({innovations.length})
@@ -110,13 +114,13 @@ export function InnovationPanel({
           {verifiedCount > 0 && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
               <CheckCircle2 className="w-2.5 h-2.5" />
-              {verifiedCount} 有实证
+              {verifiedCount} {profile.innovation.verifiedBadgeShort}
             </span>
           )}
           {unverifiedCount > 0 && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[10px] font-medium text-amber-800 dark:text-amber-300 whitespace-nowrap shrink-0">
               <AlertTriangle className="w-2.5 h-2.5" />
-              {unverifiedCount} 缺验证
+              {unverifiedCount} {profile.innovation.unverifiedBadgeShort}
             </span>
           )}
 
@@ -131,7 +135,7 @@ export function InnovationPanel({
                 ? 'bg-indigo-100 dark:bg-indigo-500/25 text-indigo-800 dark:text-indigo-200'
                 : 'text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200 hover:bg-paper-200/70 dark:hover:bg-slate-800'
             }`}
-            title="点击查看「有消融实证 / 缺少消融验证」的判定含义"
+            title={`点击查看「${profile.innovation.verifiedBadge} / ${profile.innovation.unverifiedBadge}」的判定含义`}
           >
             <HelpCircle className="w-3 h-3" />
             <span>什么是实证/待核验</span>
@@ -158,7 +162,7 @@ export function InnovationPanel({
           <button
             type="button"
             className="p-1 rounded text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 shrink-0"
-            aria-label={collapsed ? '展开创新点面板' : '折叠创新点面板'}
+            aria-label={collapsed ? '展开核验面板' : '折叠核验面板'}
           >
             {collapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
@@ -175,15 +179,15 @@ export function InnovationPanel({
             <div className="space-y-1 leading-relaxed">
               <p>
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-100/90 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 font-semibold text-[10.5px] mr-1.5">
-                  ✓ 有消融实证
+                  {profile.innovation.verifiedBadge}
                 </span>
-                论文实验章节或消融表格中给出了针对该创新点的独立对照数据，可点击下方「定位消融证据」直接核对。
+                {profile.innovation.verifiedHelpDesc}
               </p>
               <p>
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-100/90 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 font-semibold text-[10.5px] mr-1.5">
-                  ⚠ 缺少消融验证
+                  {profile.innovation.unverifiedBadge}
                 </span>
-                作者虽提出了该观点或方法，但文中未找到对应的独立消融对照数据（并非判定错误，而是提醒精读时重点审视证据是否充分）。
+                {profile.innovation.unverifiedHelpDesc}
               </p>
             </div>
             <button
@@ -206,10 +210,10 @@ export function InnovationPanel({
               {isStreaming ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400" />
-                  <span>正在核验作者创新声明与消融实验证据...</span>
+                  <span>{profile.innovation.streamingMsg}</span>
                 </>
               ) : (
-                <span>暂无创新点数据</span>
+                <span>暂无创新点 / 核验数据</span>
               )}
             </div>
           ) : (
@@ -221,7 +225,7 @@ export function InnovationPanel({
               const isAblationActive = activeHighlightKey === `ablation:${item.id}`;
               const isNodesActive = activeNodeGroupKey === `inn-nodes:${item.id}`;
               const reasonText =
-                item.verification_reason?.trim() || getFallbackVerificationReason(item);
+                item.verification_reason?.trim() || getFallbackVerificationReason(item, profile);
 
               return (
                 <div
@@ -262,12 +266,12 @@ export function InnovationPanel({
                         {isVerified ? (
                           <>
                             <CheckCircle2 className="w-3 h-3" />
-                            ✓ 有消融实证
+                            {profile.innovation.verifiedBadge}
                           </>
                         ) : (
                           <>
                             <AlertTriangle className="w-3 h-3" />
-                            ⚠ 缺少消融验证
+                            {profile.innovation.unverifiedBadge}
                           </>
                         )}
                       </span>
@@ -316,7 +320,7 @@ export function InnovationPanel({
                         </div>
                         <div className="min-w-0 rounded-lg bg-paper-50 dark:bg-slate-800/70 px-2.5 py-2 border border-paper-200/60 dark:border-slate-700/70 overflow-hidden">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-0.5">
-                            相对 Baseline 改动
+                            {profile.innovation.diffLabel}
                           </span>
                           <p className="text-ink-800 dark:text-slate-200 leading-relaxed break-words">
                             <MathText text={item.diff_from_baseline} />
@@ -333,7 +337,7 @@ export function InnovationPanel({
                           }`}
                         >
                           <span className="text-[10px] font-semibold uppercase tracking-wider opacity-75 block mb-0.5">
-                            消融 / 实验证据
+                            {profile.innovation.evidenceLabel}
                           </span>
                           <p className="leading-relaxed break-words">
                             <MathText text={item.ablation_evidence} />
@@ -372,7 +376,11 @@ export function InnovationPanel({
                           type="button"
                           onClick={() => onLocateAblation(item)}
                           disabled={item.ablation_anchors.length === 0}
-                          title={isAblationActive ? '再次点击取消高亮' : '定位并高亮消融实验证据'}
+                          title={
+                            isAblationActive
+                              ? '再次点击取消高亮'
+                              : profile.innovation.locateEvidenceTooltip
+                          }
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                             isAblationActive
                               ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-400/40'
@@ -380,7 +388,7 @@ export function InnovationPanel({
                           }`}
                         >
                           <FlaskConical className="w-3 h-3" />
-                          <span>定位消融证据</span>
+                          <span>{profile.innovation.locateEvidenceBtn}</span>
                           {isAblationActive && <X className="w-3 h-3 ml-0.5 opacity-90" />}
                         </button>
 
@@ -388,7 +396,11 @@ export function InnovationPanel({
                           type="button"
                           onClick={() => onHighlightNodes(item)}
                           disabled={item.related_node_ids.length === 0}
-                          title={isNodesActive ? '再次点击取消模块高亮' : '在上方架构图中高亮关联模块'}
+                          title={
+                            isNodesActive
+                              ? `再次点击取消${profile.graph.nodeUnitLabel}高亮`
+                              : `在上方图谱中高亮关联${profile.graph.nodeUnitLabel}`
+                          }
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                             isNodesActive
                               ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-400/40'
@@ -396,7 +408,7 @@ export function InnovationPanel({
                           }`}
                         >
                           <GitBranch className="w-3 h-3" />
-                          <span>高亮关联模块</span>
+                          <span>高亮关联{profile.graph.nodeUnitLabel}</span>
                           {item.related_node_ids.length > 0 && !isNodesActive && (
                             <span className="font-mono text-[10px] opacity-75">
                               ({item.related_node_ids.length})

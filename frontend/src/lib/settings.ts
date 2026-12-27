@@ -1,7 +1,9 @@
-import type { LlmProvider, LlmSettings, ReasoningEffort } from '../types';
+import type { DomainPreset, LlmProvider, LlmSettings, ReasoningEffort } from '../types';
+import { isValidDomainPreset } from './domainProfiles';
 
 const LEGACY_STORAGE_KEY = 'paperlens_llm_settings_v1';
 const PROFILES_STORAGE_KEY = 'paperlens_llm_profiles_v2';
+const DOMAIN_PRESET_STORAGE_KEY = 'paperlens_domain_preset_v1';
 
 export interface ProviderPreset {
   provider: LlmProvider;
@@ -209,6 +211,43 @@ export function saveLlmSettings(settings: LlmSettings): void {
     reasoningEffort: settings.reasoningEffort,
   });
   saveAllProviderProfiles(all);
+}
+
+export function clearAllApiKeys(): StoredLlmConfig {
+  const all = loadAllProviderProfiles();
+  const cleared: StoredLlmConfig = {
+    activeProvider: all.activeProvider,
+    profiles: {
+      gemini: { ...all.profiles.gemini, apiKey: '' },
+      deepseek: { ...all.profiles.deepseek, apiKey: '' },
+      openai_compatible: { ...all.profiles.openai_compatible, apiKey: '' },
+    },
+  };
+  saveAllProviderProfiles(cleared);
+  try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  return cleared;
+}
+
+export function loadDefaultDomainPreset(): DomainPreset {
+  try {
+    const raw = window.localStorage.getItem(DOMAIN_PRESET_STORAGE_KEY);
+    if (isValidDomainPreset(raw)) return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'auto';
+}
+
+export function saveDefaultDomainPreset(preset: DomainPreset): void {
+  try {
+    window.localStorage.setItem(DOMAIN_PRESET_STORAGE_KEY, preset);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function buildLlmHeaders(settings: LlmSettings): Record<string, string> {

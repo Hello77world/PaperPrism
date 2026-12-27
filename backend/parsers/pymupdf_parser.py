@@ -21,17 +21,55 @@ class PDFCorruptedError(ValueError):
     """Raised when a PDF is damaged or unreadable by PyMuPDF."""
 
 
-_CAPTION_RE = re.compile(r"^(?:figure|fig\.?|table|tab\.?|algorithm)\s*\d+", re.IGNORECASE)
-_SECTION_NUM_RE = re.compile(r"^(?:\d+(?:\.\d+)*|[IVX]+)\s+[A-Za-z]")
+_CAPTION_RE = re.compile(
+    r"^(?:"
+    r"(?:extended\s+data\s+|supplementary\s+)?(?:figure|fig\.?|table|tab\.?|scheme|chart|plate|algorithm|box)\s*[sS]?\d+(?:[\.\-]\d+)*"
+    r"|(?:附?图|附?表|算法)\s*[sS\d]+(?:[\.\-]\d+)*"
+    r")",
+    re.IGNORECASE,
+)
+_SECTION_NUM_RE = re.compile(
+    r"^(?:"
+    r"(?:\d+(?:\.\d+)*|[IVX]+)\.?\s+"
+    r"|[一二三四五六七八九十]+[、.．]\s*"
+    r"|[（(][一二三四五六七八九十\d]+[)）]\s*"
+    r"|第[一二三四五六七八九十\d]+[章节部分]\s*"
+    r")[A-Za-z\u4e00-\u9fff]"
+)
 _SECTION_WORD_RE = re.compile(
-    r"^(?:abstract|introduction|related\s+work|background|preliminaries|method|methodology|"
-    r"approach|architecture|model|framework|experiments?|experimental\s+setup|results?|"
-    r"ablation(?:\s+study)?|analysis|discussion|limitations?|conclusion|references|appendix)\b",
+    r"^(?:"
+    # English AI/CS + general
+    r"abstract|introduction|related\s+work|literature\s+review|background|institutional\s+background|"
+    r"preliminaries|method|methods|methodology|approach|architecture|model|framework|"
+    r"experiments?|experimental\s+(?:setup|section|procedures?|methods?|design)|"
+    r"results?(?:\s+and\s+discussion)?|ablation(?:\s+study)?|analysis|discussion|limitations?|"
+    r"conclusion|conclusions|references|bibliography|appendix|supplementary|"
+    # Biomed / Life sciences
+    r"materials?\s+and\s+methods?|methods?\s+and\s+materials?|patients?\s+and\s+methods?|"
+    r"study\s+design|clinical\s+(?:trial|methods?)|cohort|participants?|subjects?|statistical\s+analysis|star\s+methods?|"
+    # Physics / Chemistry / Materials
+    r"synthesis|characterization|computational\s+(?:details?|methods?)|fabrication|theoretical\s+model(?:ing)?|"
+    # Engineering
+    r"system\s+(?:design|architecture|model|overview)|implementation|simulation|prototype|performance\s+evaluation|problem\s+formulation|"
+    # Economics / Finance / Social sciences
+    r"data(?:\s+and\s+(?:methodology|sample|variables))?|empirical\s+(?:strategy|analysis|results?|framework)|"
+    r"identification(?:\s+strategy)?|robustness(?:\s+checks?|\s+tests?)?|heterogeneity|mechanism(?:\s+analysis)?|"
+    r"hypotheses?|econometric\s+model|baseline\s+results?|"
+    # Chinese academic sections
+    r"摘\s*要|引\s*言|绪\s*论|问题提出|研究背景|文献综述|相关研究|理论基础|理论分析|研究假设|"
+    r"研究方法|材料与方法|实验材料|实验方法|研究设计|模型构建|模型设定|识别策略|数据来源|数据与方法|变量说明|"
+    r"实证分析|实证结果|基准回归|稳健性检验|异质性分析|机制检验|机制分析|实验结果|结果与分析|结果与讨论|"
+    r"讨\s*论|结\s*论|结论与展望|结论与启示|政策建议|研究局限|参考文献|致\s*谢|附\s*录"
+    r")(?:\b|[\s:：]|$)",
     re.IGNORECASE,
 )
 _METHOD_HEADING_RE = re.compile(
     r"(?:method|methodology|architecture|model|approach|framework|overview|"
-    r"algorithm|formulation|pipeline|training|design|proposed)",
+    r"algorithm|formulation|pipeline|training|design|proposed|"
+    r"materials?\s+and\s+methods?|patients?\s+and\s+methods?|study\s+design|star\s+methods?|"
+    r"experimental\s+(?:section|procedure|protocol|methods?)|synthesis|characterization|computational\s+details?|"
+    r"identification(?:\s+strategy)?|empirical\s+strategy|econometric|system\s+design|implementation|mechanism|"
+    r"研究方法|材料与方法|实验方法|实验材料|研究设计|模型构建|模型设定|识别策略|系统设计|制备|合成|机理|机制)",
     re.IGNORECASE,
 )
 _EQUATION_NUM_RE = re.compile(r"\(\d+\)\s*$")
@@ -325,7 +363,9 @@ class PyMuPDFParser(BaseParser):
                     if b_type == "caption":
                         caption_rects.append((b_rect, text))
                         if re.search(
-                            r"(?:architecture|overview|framework|pipeline|diagram|model|method)",
+                            r"(?:architecture|overview|framework|pipeline|diagram|model|method|"
+                            r"scheme|pathway|workflow|protocol|mechanism|synthesis|study\s+design|"
+                            r"流程|架构|框架|机理|通路|示意图|实验设计|结构图)",
                             text,
                             re.IGNORECASE,
                         ):
@@ -511,7 +551,7 @@ class PyMuPDFParser(BaseParser):
 
             caption = self._match_caption(c_rect, caption_rects)
             # If the page has captions, skip table captions captured as vector boxes
-            if caption and re.match(r"^(?:table|tab\.?)\s*\d+", caption, re.IGNORECASE):
+            if caption and re.match(r"^(?:table|tab\.?|附?表)\s*[sS\d]+", caption, re.IGNORECASE):
                 continue
 
             clip = fitz.Rect(

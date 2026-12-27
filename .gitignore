@@ -5,19 +5,52 @@ __pycache__/
 backend/.venv/
 .venv/
 .pytest_cache/
-backend/.env
-.env
 
-# Runtime data (uploaded PDFs, figures, SQLite DB)
+# Environment & Secrets (keep .env.example templates tracked)
+.env
+backend/.env
+.env.*
+*.env
+!.env.example
+!backend/.env.example
+*.pem
+*.key
+*secret*.json
+
+# Build / Packaging / Release Artifacts (keep paperlens.spec tracked)
+dist/
+build/
+release/
+out/
+*.exe
+*.msi
+*.zip
+*.7z
+*.lnk
+!paperlens.spec
+
+# Runtime data, SQLite databases, WebView & portable profiles
 backend/data/
 logs/
 _github_refs/
+*.db
+*.db*
+*.sqlite*
+webview_storage/
+edge_app_profile/
+EBWebView/
+.paperlens_user_data/
+portable.flag
+
+# Backups & Temp files
+*.bak
+*.tmp
+*.log
 
 # Frontend / Node
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
-*.log
 
 # OS / Editor
 .DS_Store

@@ -1,3 +1,51 @@
+export type DomainId =
+  | 'ai_cs'
+  | 'biomed'
+  | 'phys_chem_mat'
+  | 'engineering'
+  | 'econ_social'
+  | 'general';
+
+export type DomainPreset = 'auto' | DomainId;
+
+export interface PyWebViewSaveResult {
+  saved: boolean;
+  cancelled?: boolean;
+  path?: string;
+  error?: string;
+}
+
+export interface PyWebViewOpenDirResult {
+  ok: boolean;
+  path?: string;
+  error?: string;
+}
+
+export interface PyWebViewRuntimeInfo {
+  is_desktop: boolean;
+  portable_mode: boolean;
+  version: string;
+}
+
+export interface PyWebViewApi {
+  save_text_file?: (filename: string, content: string) => Promise<PyWebViewSaveResult>;
+  save_base64_file?: (
+    filename: string,
+    dataB64: string,
+    fileType: string
+  ) => Promise<PyWebViewSaveResult>;
+  open_data_dir?: () => Promise<PyWebViewOpenDirResult>;
+  get_runtime_info?: () => Promise<PyWebViewRuntimeInfo>;
+}
+
+declare global {
+  interface Window {
+    pywebview?: {
+      api?: PyWebViewApi;
+    };
+  }
+}
+
 export interface HealthResponse {
   status: string;
   has_env_deepseek: boolean;
@@ -9,6 +57,12 @@ export interface PaperListItem {
   title: string;
   filename: string;
   arxiv_id?: string | null;
+  domain?: string | null;
+  domain_preset?: string | null;
+  paper_type?: string | null;
+  source_type?: string | null;
+  source_id?: string | null;
+  source_url?: string | null;
   page_count: number;
   status: string;
   is_scanned?: boolean;
@@ -24,6 +78,10 @@ export interface PaperUploadResponse {
   title: string;
   filename: string;
   arxiv_id?: string | null;
+  domain?: string | null;
+  source_type?: string | null;
+  source_id?: string | null;
+  source_url?: string | null;
   page_count: number;
   status: string;
   is_scanned?: boolean;
@@ -53,6 +111,13 @@ export type PaperType =
   | 'multimodal'
   | 'training_method'
   | 'theory_or_survey'
+  | 'experimental_study'
+  | 'clinical_study'
+  | 'mechanism_study'
+  | 'empirical_analysis'
+  | 'engineering_design'
+  | 'theoretical_modeling'
+  | 'review_survey'
   | string;
 
 export interface PaperMeta {
@@ -60,6 +125,11 @@ export interface PaperMeta {
   title: string;
   authors: string[];
   arxiv_id?: string | null;
+  domain?: string;
+  domain_preset?: string;
+  source_type?: string | null;
+  source_id?: string | null;
+  source_url?: string | null;
   paper_type: PaperType;
   one_line_summary: string;
   core_problem: string;
@@ -73,6 +143,10 @@ export type DiagramMode =
   | 'network_architecture'
   | 'training_pipeline'
   | 'method_flow'
+  | 'experimental_protocol'
+  | 'mechanism_pathway'
+  | 'research_framework'
+  | 'system_workflow'
   | string;
 
 export interface ArchNode {

@@ -1,0 +1,211 @@
+﻿param(
+    [switch]$SkipFrontendBuild,
+    [switch]$SkipSmokeTest,
+    [string]$Version = "1.2"
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$VenvPython = Join-Path $RootDir "backend\.venv\Scripts\python.exe"
+if (-not (Test-Path $VenvPython)) {
+    $VenvPython = "python"
+}
+$FrontendDir = Join-Path $RootDir "frontend"
+$FrontendIndex = Join-Path $RootDir "frontend\dist\index.html"
+$PrivacyGate = Join-Path $RootDir "scripts\privacy_gate.py"
+$BuildDir = Join-Path $RootDir "build"
+$StageRoot = Join-Path $BuildDir "portable_source_stage"
+$BundleFolderName = "PaperLens-v$Version-source"
+$StageDir = Join-Path $StageRoot $BundleFolderName
+$ReleaseDir = Join-Path $RootDir "release"
+$ZipName = "PaperLens-v$Version-source-bundle.zip"
+$ZipPath = Join-Path $ReleaseDir $ZipName
+$ChecksumsPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
+
+function Update-ReleaseChecksums {
+    param([string]$Dir, [string]$OutFile)
+    $zips = Get-ChildItem -Path $Dir -Filter "PaperLens-*.zip" -File | Sort-Object Name
+    $lines = @()
+    foreach ($z in $zips) {
+        $hash = (Get-FileHash -Path $z.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $lines += "$hash  $($z.Name)"
+    }
+    Set-Content -Path $OutFile -Value ($lines -join "`n") -Encoding UTF8
+}
+
+function Remove-IfExists {
+    param([string]$PathToRemove)
+    if (Test-Path $PathToRemove) {
+        Remove-Item -Path $PathToRemove -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Copy-WhitelistedFile {
+    param([string]$RelPath)
+    $src = Join-Path $RootDir $RelPath
+    if (-not (Test-Path $src -PathType Leaf)) {
+        throw "白名单必需文件缺失: $RelPath"
+    }
+    $dst = Join-Path $StageDir $RelPath
+    $dstParent = Split-Path -Parent $dst
+    if (-not (Test-Path $dstParent)) {
+        New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+    }
+    Copy-Item -Path $src -Destination $dst -Force
+}
+
+function Copy-WhitelistedPythonDir {
+    param([string]$RelDir)
+    $srcDir = Join-Path $RootDir $RelDir
+    if (-not (Test-Path $srcDir -PathType Container)) {
+        return
+    }
+    $pyFiles = Get-ChildItem -Path $srcDir -Filter "*.py" -File -Recurse | Where-Object {
+        $_.FullName -notmatch "[\\/]__pycache__[\\/]"
+    }
+    foreach ($file in $pyFiles) {
+        $rel = $file.FullName.Substring($RootDir.Length).TrimStart("\", "/")
+        Copy-WhitelistedFile -RelPath $rel
+    }
+}
+
+Write-Host "[PaperLens] === Clean Portable Source Bundle Builder (v$Version) ===" -ForegroundColor Cyan
+
+# 1. Frontend build
+if (-not $SkipFrontendBuild) {
+    Write-Host "[1/5] Building production frontend (npm run build)..." -ForegroundColor Cyan
+    Push-Location $FrontendDir
+    try {
+        npm run build
+        if ($LASTEXITCODE -ne 0) {
+            throw "前端构建失败 (exit=$LASTEXITCODE)。"
+        }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Host "[1/5] Skipping frontend build (-SkipFrontendBuild)." -ForegroundColor Yellow
+}
+
+if (-not (Test-Path $FrontendIndex)) {
+    throw "未找到前端生产构建产物: $FrontendIndex。请先在 frontend 目录执行 npm run build。"
+}
+
+# 2. Strict whitelist copy into staging folder
+Write-Host "[2/5] Copying strictly whitelisted clean source + frontend/dist + assets..." -ForegroundColor Cyan
+Remove-IfExists $StageRoot
+New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+
+# Root files
+foreach ($rootFile in @(
+    "desktop_app.py",
+    "create_shortcut.ps1",
+    "README.md",
+    "start.ps1",
+    ".gitignore",
+    "paperlens.spec"
+)) {
+    Copy-WhitelistedFile -RelPath $rootFile
+}
+
+# Backend root files (NEVER .env, .venv, data, tests)
+foreach ($backendFile in @(
+    "backend\__init__.py",
+    "backend\config.py",
+    "backend\runtime_paths.py",
+    "backend\main.py",
+    "backend\schemas.py",
+    "backend\requirements.txt",
+    "backend\.env.example"
+)) {
+    Copy-WhitelistedFile -RelPath $backendFile
+}
+
+# Backend source packages (strictly *.py, excluding __pycache__)
+foreach ($pkgDir in @(
+    "backend\parsers",
+    "backend\pipeline",
+    "backend\services",
+    "backend\storage",
+    "backend\scripts"
+)) {
+    Copy-WhitelistedPythonDir -RelDir $pkgDir
+}
+
+# Scripts for recipient setup & privacy verification
+foreach ($scriptFile in @(
+    "scripts\install_and_run.ps1",
+    "scripts\privacy_gate.py"
+)) {
+    Copy-WhitelistedFile -RelPath $scriptFile
+}
+
+# Assets (icon)
+$AssetsSrc = Join-Path $RootDir "assets"
+$AssetsDst = Join-Path $StageDir "assets"
+New-Item -ItemType Directory -Path $AssetsDst -Force | Out-Null
+Get-ChildItem -Path $AssetsSrc -File | Where-Object { $_.Extension -in @(".ico", ".png", ".svg") } | ForEach-Object {
+    Copy-Item -Path $_.FullName -Destination (Join-Path $AssetsDst $_.Name) -Force
+}
+
+# Built frontend/dist (zero node_modules, zero .vite cache)
+$DistSrc = Join-Path $RootDir "frontend\dist"
+$DistDst = Join-Path $StageDir "frontend\dist"
+New-Item -ItemType Directory -Path $DistDst -Force | Out-Null
+Copy-Item -Path (Join-Path $DistSrc "*") -Destination $DistDst -Recurse -Force
+
+# 3. Fail-closed privacy gate on staging directory
+Write-Host "[3/5] Running fail-closed privacy gate (--mode release)..." -ForegroundColor Cyan
+& $VenvPython $PrivacyGate --mode release $StageDir
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[PaperLens] 隐私门禁失败！立即删除临时产物并中止。" -ForegroundColor Red
+    Remove-IfExists $StageRoot
+    exit 1
+}
+
+# 4. Isolated smoke test on staged source bundle
+if (-not $SkipSmokeTest) {
+    Write-Host "[4/5] Running isolated startup smoke test (--smoke-test)..." -ForegroundColor Cyan
+    & $VenvPython $PrivacyGate --smoke-test $StageDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[PaperLens] 隔离冒烟校验失败！立即删除临时产物并中止。" -ForegroundColor Red
+        Remove-IfExists $StageRoot
+        exit 1
+    }
+} else {
+    Write-Host "[4/5] Skipping smoke test (-SkipSmokeTest)." -ForegroundColor Yellow
+}
+
+# 5. Compress ZIP, re-verify ZIP with privacy gate, update SHA256SUMS.txt
+Write-Host "[5/5] Creating source bundle ZIP archive & SHA256SUMS.txt..." -ForegroundColor Cyan
+New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
+Remove-IfExists $ZipPath
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $StageDir,
+    $ZipPath,
+    [System.IO.Compression.CompressionLevel]::Optimal,
+    $true
+)
+
+& $VenvPython $PrivacyGate --mode release $ZipPath
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[PaperLens] ZIP 压缩包隐私复检失败！立即删除产物并中止。" -ForegroundColor Red
+    Remove-IfExists $ZipPath
+    Remove-IfExists $StageRoot
+    exit 1
+}
+
+Update-ReleaseChecksums -Dir $ReleaseDir -OutFile $ChecksumsPath
+Remove-IfExists $StageRoot
+
+$ZipSizeMB = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
+$ZipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+Write-Host ""
+Write-Host "[PaperLens] Clean source bundle built & verified successfully!" -ForegroundColor Green
+Write-Host "  Archive  : $ZipPath ($ZipSizeMB MB)" -ForegroundColor White
+Write-Host "  SHA256   : $ZipHash" -ForegroundColor Gray
+Write-Host "  Checksum : $ChecksumsPath" -ForegroundColor Gray

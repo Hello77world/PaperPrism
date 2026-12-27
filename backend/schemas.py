@@ -5,14 +5,135 @@ from pydantic import BaseModel, Field, field_validator
 
 
 BlockType = Literal["text", "heading", "equation", "caption", "table"]
-PaperType = Literal["architecture", "multimodal", "training_method", "theory_or_survey"]
-DiagramMode = Literal["network_architecture", "training_pipeline", "method_flow"]
+
+VALID_DOMAIN_PRESETS: tuple[str, ...] = (
+    "auto",
+    "ai_cs",
+    "biomed",
+    "phys_chem_mat",
+    "engineering",
+    "econ_social",
+    "general",
+)
+
+VALID_CONCRETE_DOMAINS: tuple[str, ...] = (
+    "ai_cs",
+    "biomed",
+    "phys_chem_mat",
+    "engineering",
+    "econ_social",
+    "general",
+)
+
+VALID_PAPER_TYPES: tuple[str, ...] = (
+    "architecture",
+    "multimodal",
+    "training_method",
+    "theory_or_survey",
+    "experimental_study",
+    "clinical_study",
+    "mechanism_study",
+    "empirical_analysis",
+    "engineering_design",
+    "theoretical_modeling",
+    "review_survey",
+)
+
+VALID_DIAGRAM_MODES: tuple[str, ...] = (
+    "network_architecture",
+    "training_pipeline",
+    "method_flow",
+    "experimental_protocol",
+    "mechanism_pathway",
+    "research_framework",
+    "system_workflow",
+)
+
+# Relaxed string types paired with normalization whitelists for multi-domain + legacy compatibility
+PaperType = str
+DiagramMode = str
 DiffTag = Literal["backbone", "proposed", "modified", "loss", "io"]
 ParamState = Literal["trainable", "frozen", "none"]
 EdgeKind = Literal["flow", "skip", "cross", "loss"]
 InnovationStatus = Literal["verified", "unverified"]
 GlossaryKind = Literal["paper_term", "symbol"]
 DiagnosticAction = Literal["open_settings", "retry", "upload_local", "none"]
+
+
+def normalize_domain_preset_value(value: object) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in VALID_DOMAIN_PRESETS:
+        return raw
+    return "auto"
+
+
+def normalize_concrete_domain_value(value: object, *, fallback: str = "ai_cs") -> str:
+    raw = str(value or "").strip().lower()
+    if raw in VALID_CONCRETE_DOMAINS:
+        return raw
+    aliases = {
+        "ai": "ai_cs",
+        "cs": "ai_cs",
+        "ml": "ai_cs",
+        "dl": "ai_cs",
+        "deep_learning": "ai_cs",
+        "computer_science": "ai_cs",
+        "bio": "biomed",
+        "biology": "biomed",
+        "medicine": "biomed",
+        "medical": "biomed",
+        "biomedical": "biomed",
+        "life_science": "biomed",
+        "life_sciences": "biomed",
+        "clinical": "biomed",
+        "physics": "phys_chem_mat",
+        "chemistry": "phys_chem_mat",
+        "materials": "phys_chem_mat",
+        "material_science": "phys_chem_mat",
+        "phys_chem": "phys_chem_mat",
+        "eng": "engineering",
+        "mechanical": "engineering",
+        "electrical": "engineering",
+        "manufacturing": "engineering",
+        "systems": "engineering",
+        "econ": "econ_social",
+        "economics": "econ_social",
+        "finance": "econ_social",
+        "social": "econ_social",
+        "social_science": "econ_social",
+        "management": "econ_social",
+        "interdisciplinary": "general",
+        "other": "general",
+    }
+    if raw in aliases:
+        return aliases[raw]
+    return fallback if fallback in VALID_CONCRETE_DOMAINS else "ai_cs"
+
+
+def normalize_paper_type_value(value: object, *, fallback: str = "architecture") -> str:
+    raw = str(value or "").strip().lower()
+    if raw in VALID_PAPER_TYPES:
+        return raw
+    aliases = {
+        "survey": "review_survey",
+        "review": "review_survey",
+        "theory": "theoretical_modeling",
+        "empirical": "empirical_analysis",
+        "experimental": "experimental_study",
+        "clinical": "clinical_study",
+        "mechanism": "mechanism_study",
+        "engineering": "engineering_design",
+    }
+    if raw in aliases:
+        return aliases[raw]
+    return fallback
+
+
+def normalize_diagram_mode_value(value: object, *, fallback: str = "method_flow") -> str:
+    raw = str(value or "").strip().lower()
+    if raw in VALID_DIAGRAM_MODES:
+        return raw
+    return fallback
 
 
 class PdfBlock(BaseModel):
@@ -49,9 +170,35 @@ class PaperMeta(BaseModel):
     authors: list[str] = Field(default_factory=list)
     arxiv_id: str | None = None
     paper_type: PaperType = "architecture"
+    domain: str = "ai_cs"
+    domain_preset: str = "auto"
+    source_type: str | None = None
+    source_id: str | None = None
+    source_url: str | None = None
     one_line_summary: str
     core_problem: str
     core_method: str
+
+    @field_validator("domain", mode="before")
+    @classmethod
+    def validate_domain(cls, value: object) -> str:
+        if value is None or not str(value).strip():
+            return "ai_cs"
+        return normalize_concrete_domain_value(value, fallback="ai_cs")
+
+    @field_validator("domain_preset", mode="before")
+    @classmethod
+    def validate_domain_preset(cls, value: object) -> str:
+        return normalize_domain_preset_value(value)
+
+    @field_validator("paper_type", mode="before")
+    @classmethod
+    def validate_paper_type(cls, value: object) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return "architecture"
+        norm = normalize_paper_type_value(raw, fallback=raw)
+        return norm
 
 
 class ArchNode(BaseModel):
@@ -90,6 +237,14 @@ class ArchitectureGraph(BaseModel):
     diagram_mode: DiagramMode = "network_architecture"
     nodes: list[ArchNode] = Field(default_factory=list)
     edges: list[ArchEdge] = Field(default_factory=list)
+
+    @field_validator("diagram_mode", mode="before")
+    @classmethod
+    def validate_diagram_mode(cls, value: object) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return "network_architecture"
+        return normalize_diagram_mode_value(raw, fallback=raw)
 
 
 class InnovationItem(BaseModel):
@@ -155,6 +310,12 @@ class PaperListItem(BaseModel):
     title: str
     filename: str
     arxiv_id: str | None = None
+    domain: str | None = None
+    domain_preset: str | None = None
+    paper_type: str | None = None
+    source_type: str | None = None
+    source_id: str | None = None
+    source_url: str | None = None
     page_count: int
     status: str
     is_scanned: bool = False
@@ -170,6 +331,9 @@ class PaperUploadResponse(BaseModel):
     title: str
     filename: str
     arxiv_id: str | None = None
+    source_type: str | None = None
+    source_id: str | None = None
+    source_url: str | None = None
     page_count: int
     status: str
     cached_analysis: bool
@@ -181,6 +345,7 @@ class PartialAnalysis(BaseModel):
     glossary_and_symbols: list[GlossaryItem] = Field(default_factory=list)
     provider: str | None = None
     model: str | None = None
+    domain_preset: str | None = None
 
 
 class PaperDetailResponse(BaseModel):
@@ -195,10 +360,20 @@ class ArxivRequest(BaseModel):
     url_or_id: str = Field(..., min_length=3)
 
 
+class ImportUrlRequest(BaseModel):
+    url_or_id: str = Field(..., min_length=3)
+
+
 class AnalyzeRequest(BaseModel):
     force: bool = False
     resume: bool = True
     language: str = "zh"
+    domain_preset: str = "auto"
+
+    @field_validator("domain_preset", mode="before")
+    @classmethod
+    def validate_domain_preset(cls, value: object) -> str:
+        return normalize_domain_preset_value(value)
 
 
 class ModelOption(BaseModel):
