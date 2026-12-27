@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+backend/.venv/
+.venv/
+.pytest_cache/
+backend/.env
+.env
+
+# Runtime data (uploaded PDFs, figures, SQLite DB)
+backend/data/
+logs/
+_github_refs/
+
+# Frontend / Node
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

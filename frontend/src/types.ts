@@ -1,0 +1,255 @@
+export interface HealthResponse {
+  status: string;
+  has_env_deepseek: boolean;
+  has_env_gemini: boolean;
+}
+
+export interface PaperListItem {
+  id: string;
+  title: string;
+  filename: string;
+  arxiv_id?: string | null;
+  page_count: number;
+  status: string;
+  is_scanned?: boolean;
+  has_partial?: boolean;
+  last_provider?: string | null;
+  last_model?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaperUploadResponse {
+  id: string;
+  title: string;
+  filename: string;
+  arxiv_id?: string | null;
+  page_count: number;
+  status: string;
+  is_scanned?: boolean;
+  cached_analysis: boolean;
+}
+
+export interface PdfBlock {
+  block_id: string;
+  page: number; // 1-indexed
+  bbox: [number, number, number, number]; // normalized [x0, y0, x1, y1] in [0, 1]
+  text: string;
+  type: 'text' | 'heading' | 'equation' | 'caption' | 'table' | string;
+}
+
+export interface PdfFigure {
+  figure_id: string;
+  page: number;
+  bbox: [number, number, number, number];
+  width: number;
+  height: number;
+  image_url: string;
+  caption?: string | null;
+}
+
+export type PaperType =
+  | 'architecture'
+  | 'multimodal'
+  | 'training_method'
+  | 'theory_or_survey'
+  | string;
+
+export interface PaperMeta {
+  id: string;
+  title: string;
+  authors: string[];
+  arxiv_id?: string | null;
+  paper_type: PaperType;
+  one_line_summary: string;
+  core_problem: string;
+  core_method: string;
+}
+
+export type DiffTag = 'backbone' | 'proposed' | 'modified' | 'loss' | 'io';
+export type EdgeKind = 'flow' | 'skip' | 'cross' | 'loss';
+export type ParamState = 'trainable' | 'frozen' | 'none';
+export type DiagramMode =
+  | 'network_architecture'
+  | 'training_pipeline'
+  | 'method_flow'
+  | string;
+
+export interface ArchNode {
+  id: string;
+  label: string;
+  diff_tag: DiffTag;
+  in_shape: string;
+  out_shape: string;
+  formula_ref?: string | null;
+  summary: string;
+  details?: string | null;
+  anchor_ids: string[];
+  quote?: string | null;
+  group?: string;
+  param_state?: ParamState;
+}
+
+export interface ArchEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: EdgeKind;
+  label?: string | null;
+}
+
+export interface ArchitectureGraph {
+  diagram_title: string;
+  diagram_mode: DiagramMode;
+  nodes: ArchNode[];
+  edges: ArchEdge[];
+}
+
+export interface InnovationItem {
+  id: string;
+  title: string;
+  claim: string;
+  diff_from_baseline: string;
+  related_node_ids: string[];
+  ablation_evidence: string;
+  limitations_or_cost?: string | null;
+  status: 'verified' | 'unverified';
+  verification_reason?: string;
+  claim_anchors: string[];
+  ablation_anchors: string[];
+  quote?: string | null;
+}
+
+export interface GlossaryTerm {
+  id: string;
+  term: string;
+  kind: 'paper_term' | 'symbol';
+  plain_meaning: string;
+  context_meaning: string;
+  first_anchor: string;
+  quote?: string | null;
+}
+
+export interface UsageStats {
+  provider: string;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  estimated_cost_cny?: number | null;
+  estimated_cost_usd?: number | null;
+  pricing_note: string;
+  duration_sec: number;
+  requested_reasoning_effort?: string;
+  actual_reasoning_effort?: string;
+  reasoning_fallback_reason?: string | null;
+}
+
+export interface PaperAnalysisResult {
+  paper_meta: PaperMeta;
+  architecture_graph: ArchitectureGraph;
+  innovations: InnovationItem[];
+  glossary_and_symbols: GlossaryTerm[];
+  usage_stats?: UsageStats | null;
+}
+
+export interface PartialPaperAnalysis {
+  paper_meta?: PaperMeta;
+  architecture_graph?: ArchitectureGraph;
+  innovations?: InnovationItem[];
+  glossary_and_symbols?: GlossaryTerm[];
+  usage_stats?: UsageStats | null;
+}
+
+export interface PaperDetailResponse {
+  paper: PaperListItem;
+  blocks: Record<string, PdfBlock>;
+  figures: PdfFigure[];
+  analysis: PaperAnalysisResult | null;
+  partial_analysis?: PartialPaperAnalysis | null;
+}
+
+export interface ActiveHighlight {
+  highlightKey: string;
+  anchorIds: string[];
+  quote?: string;
+  label?: string;
+  triggerId: number;
+}
+
+export type LlmProvider = 'gemini' | 'deepseek' | 'openai_compatible';
+export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high';
+
+export interface LlmSettings {
+  provider: LlmProvider;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  useVision: boolean;
+  reasoningEffort: ReasoningEffort;
+}
+
+export interface RemoteModelItem {
+  id: string;
+  display_name: string;
+  description: string;
+  supports_vision: boolean;
+  supports_thinking: boolean;
+}
+
+export interface FetchModelsResponse {
+  provider: string;
+  models: RemoteModelItem[];
+  source: string;
+}
+
+export interface BalanceInfo {
+  currency: string;
+  total_balance: string;
+  granted_balance: string;
+  topped_up_balance: string;
+}
+
+export interface AccountBalanceResponse {
+  supported: boolean;
+  provider: string;
+  is_available?: boolean | null;
+  balances: BalanceInfo[];
+  message: string;
+}
+
+export interface ActualSpentInfo {
+  paperId: string;
+  currency: string;
+  amount: number;
+}
+
+export interface GraphEditResponse {
+  architecture_graph: ArchitectureGraph;
+  usage_stats?: UsageStats | null;
+}
+
+export type ErrorAction = 'open_settings' | 'retry' | 'upload_local' | 'none';
+
+export interface ErrorDiagnostic {
+  code: string;
+  title: string;
+  message: string;
+  causes: string[];
+  solutions: string[];
+  retryable?: boolean;
+  action?: ErrorAction;
+}
+
+export interface AnalysisStageState {
+  running: boolean;
+  stage: string;
+  message: string;
+  progress?: number;
+  startedAt?: number | null;
+  elapsedSec?: number;
+  stoppedManually?: boolean;
+  error?: ErrorDiagnostic | null;
+}

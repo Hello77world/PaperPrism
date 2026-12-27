@@ -1,0 +1,552 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import mimetypes
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+
+from backend.config import (
+    PROJECT_ROOT,
+    ensure_data_dirs,
+    get_figures_dir,
+    get_pdfs_dir,
+    has_env_deepseek,
+    has_env_gemini,
+)
+from backend.parsers.pymupdf_parser import PDFCorruptedError, PDFEncryptedError, PyMuPDFParser
+from backend.pipeline.extractor import analyze_paper_stream, edit_architecture_graph, format_sse
+from backend.schemas import (
+    AccountBalanceResponse,
+    AnalyzeRequest,
+    ArxivRequest,
+    ErrorDiagnostic,
+    GraphEditRequest,
+    GraphEditResponse,
+    HealthResponse,
+    ModelsListResponse,
+    PaperDetailResponse,
+    PaperListItem,
+    PaperUploadResponse,
+    PartialAnalysis,
+)
+from backend.services.arxiv_service import (
+    ArxivDownloadCancelledError,
+    ArxivInvalidIdError,
+    download_arxiv_pdf,
+)
+from backend.services.demo_paper import create_or_get_demo_paper, ensure_fresh_demo_if_exists
+from backend.services.diagnostics import (
+    AppDiagnosticError,
+    diag_arxiv_download_failed,
+    diag_arxiv_invalid_id,
+    diag_missing_api_key,
+    diag_pdf_corrupted,
+    diag_pdf_encrypted,
+    diag_pdf_invalid_type,
+    diagnose_llm_exception,
+)
+from backend.services.llm_client import (
+    AnalysisCancelledError,
+    LLMConfigurationError,
+    fetch_account_balance,
+    fetch_available_models,
+    resolve_llm_config,
+)
+from backend.storage import db
+
+
+parser = PyMuPDFParser()
+
+# Ensure Windows MIME registry never serves ES modules (.mjs) or fonts with wrong Content-Type
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("font/woff", ".woff")
+mimetypes.add_type("font/ttf", ".ttf")
+
+FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    ensure_data_dirs()
+    db.init_db()
+    yield
+
+
+app = FastAPI(
+    title="PaperLens - Deep Learning Paper Parser API",
+    version="1.2.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(AppDiagnosticError)
+async def diagnostic_exception_handler(_request: Request, exc: AppDiagnosticError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.diagnostic.message,
+            "error": exc.diagnostic.model_dump(),
+        },
+    )
+
+
+async def _ingest_pdf_bytes(
+    *,
+    pdf_bytes: bytes,
+    filename: str,
+    arxiv_id: str | None = None,
+) -> dict[str, Any]:
+    if not pdf_bytes or not pdf_bytes.lstrip().startswith(b"%PDF"):
+        raise diag_pdf_invalid_type(filename)
+
+    ensure_data_dirs()
+    sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    existing = db.get_paper_by_sha256(sha256)
+    if existing is not None and Path(existing["pdf_path"]).exists():
+        return existing
+
+    paper_id = sha256[:16]
+    pdf_path = get_pdfs_dir() / f"{paper_id}.pdf"
+    pdf_path.write_bytes(pdf_bytes)
+
+    def _safe_unlink(path: Path) -> None:
+        try:
+            if path.exists():
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    fig_dir = get_figures_dir() / paper_id
+    try:
+        parsed = await asyncio.to_thread(parser.parse, pdf_path, paper_id=paper_id, figures_dir=fig_dir)
+    except PDFEncryptedError as exc:
+        _safe_unlink(pdf_path)
+        raise diag_pdf_encrypted(filename) from exc
+    except PDFCorruptedError as exc:
+        _safe_unlink(pdf_path)
+        raise diag_pdf_corrupted(filename, str(exc)) from exc
+    except Exception as exc:
+        _safe_unlink(pdf_path)
+        raise diag_pdf_corrupted(filename, str(exc)) from exc
+
+    blocks_map = {b.block_id: b.model_dump() for b in parsed.blocks}
+    figures_list = [f.model_dump() for f in parsed.figures]
+
+    return db.upsert_paper(
+        paper_id=paper_id,
+        sha256=sha256,
+        title=parsed.title,
+        filename=filename,
+        arxiv_id=arxiv_id,
+        page_count=parsed.page_count,
+        status="parsed",
+        is_scanned=parsed.is_scanned,
+        pdf_path=str(pdf_path),
+        blocks=blocks_map,
+        figures=figures_list,
+        method_pages=parsed.method_pages,
+        analysis=None,
+    )
+
+
+def _record_to_upload_response(record: dict[str, Any]) -> PaperUploadResponse:
+    return PaperUploadResponse(
+        id=record["id"],
+        title=record["title"],
+        filename=record["filename"],
+        arxiv_id=record.get("arxiv_id"),
+        page_count=record["page_count"],
+        status=record["status"],
+        cached_analysis=record.get("analysis") is not None,
+        is_scanned=bool(record.get("is_scanned", False)),
+    )
+
+
+def _record_to_list_item(record: dict[str, Any]) -> PaperListItem:
+    return PaperListItem(
+        id=record["id"],
+        title=record["title"],
+        filename=record["filename"],
+        arxiv_id=record.get("arxiv_id"),
+        page_count=record["page_count"],
+        status=record["status"],
+        is_scanned=bool(record.get("is_scanned", False)),
+        has_partial=bool(record.get("has_partial", False)),
+        last_provider=record.get("last_provider"),
+        last_model=record.get("last_model"),
+        created_at=record["created_at"],
+        updated_at=record["updated_at"],
+    )
+
+
+def _extract_partial_analysis(record: dict[str, Any]) -> PartialAnalysis | None:
+    raw = record.get("partial")
+    if not isinstance(raw, dict) or not isinstance(raw.get("paper_meta"), dict):
+        return None
+    try:
+        return PartialAnalysis(
+            paper_meta=raw["paper_meta"],
+            glossary_and_symbols=raw.get("glossary_and_symbols") or [],
+            provider=raw.get("provider") or record.get("last_provider"),
+            model=raw.get("model") or record.get("last_model"),
+        )
+    except Exception:
+        return None
+
+
+@app.get("/api/health", response_model=HealthResponse)
+async def health() -> HealthResponse:
+    return HealthResponse(
+        status="ok",
+        has_env_deepseek=has_env_deepseek(),
+        has_env_gemini=has_env_gemini(),
+    )
+
+
+@app.post("/api/models", response_model=ModelsListResponse)
+async def list_available_models(request: Request) -> ModelsListResponse:
+    headers = dict(request.headers)
+    try:
+        return await fetch_available_models(headers)
+    except Exception as exc:
+        status_code, diagnostic = diagnose_llm_exception(
+            exc,
+            provider=headers.get("x-llm-provider", ""),
+            model=headers.get("x-llm-model", ""),
+            api_key=headers.get("x-llm-api-key", ""),
+        )
+        raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
+
+
+@app.post("/api/account/balance", response_model=AccountBalanceResponse)
+async def get_account_balance(request: Request) -> AccountBalanceResponse:
+    headers = dict(request.headers)
+    try:
+        return await fetch_account_balance(headers)
+    except Exception as exc:
+        status_code, diagnostic = diagnose_llm_exception(
+            exc,
+            provider=headers.get("x-llm-provider", ""),
+            model=headers.get("x-llm-model", ""),
+            api_key=headers.get("x-llm-api-key", ""),
+        )
+        raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
+
+
+@app.get("/api/papers", response_model=list[PaperListItem])
+async def list_papers() -> list[PaperListItem]:
+    rows = db.list_papers()
+    return [PaperListItem(**row) for row in rows]
+
+
+@app.post("/api/papers/upload", response_model=PaperUploadResponse)
+async def upload_paper(file: UploadFile = File(...)) -> PaperUploadResponse:
+    filename = file.filename or "uploaded_paper.pdf"
+    pdf_bytes = await file.read()
+    record = await _ingest_pdf_bytes(pdf_bytes=pdf_bytes, filename=filename)
+    return _record_to_upload_response(record)
+
+
+@app.post("/api/papers/arxiv", response_model=PaperUploadResponse)
+async def import_arxiv(payload: ArxivRequest, request: Request) -> PaperUploadResponse:
+    import inspect
+
+    sig = inspect.signature(download_arxiv_pdf)
+    try:
+        if "cancel_check" in sig.parameters:
+            arxiv_id, pdf_bytes, filename = await download_arxiv_pdf(
+                payload.url_or_id,
+                cancel_check=request.is_disconnected,
+            )
+        else:
+            arxiv_id, pdf_bytes, filename = await download_arxiv_pdf(payload.url_or_id)
+    except ArxivDownloadCancelledError as exc:
+        raise HTTPException(status_code=499, detail=str(exc)) from exc
+    except ArxivInvalidIdError as exc:
+        raise diag_arxiv_invalid_id(payload.url_or_id) from exc
+    except Exception as exc:
+        raise diag_arxiv_download_failed(exc, payload.url_or_id) from exc
+
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail="已取消 arXiv 论文抓取。")
+
+    record = await _ingest_pdf_bytes(pdf_bytes=pdf_bytes, filename=filename, arxiv_id=arxiv_id)
+    return _record_to_upload_response(record)
+
+
+@app.post("/api/papers/demo", response_model=PaperUploadResponse)
+async def load_demo_paper() -> PaperUploadResponse:
+    record = await asyncio.to_thread(create_or_get_demo_paper, parser)
+    return _record_to_upload_response(record)
+
+
+@app.get("/api/papers/{paper_id}", response_model=PaperDetailResponse)
+async def get_paper_detail(paper_id: str) -> PaperDetailResponse:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    return PaperDetailResponse(
+        paper=_record_to_list_item(record),
+        blocks=record["blocks"],
+        figures=record["figures"],
+        analysis=record.get("analysis"),
+        partial_analysis=_extract_partial_analysis(record),
+    )
+
+
+@app.get("/api/papers/{paper_id}/pdf")
+async def get_paper_pdf(paper_id: str) -> FileResponse:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    pdf_path = Path(record["pdf_path"])
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="PDF 源文件已丢失。")
+    return FileResponse(
+        path=str(pdf_path),
+        media_type="application/pdf",
+        filename=record["filename"],
+    )
+
+
+@app.get("/api/papers/{paper_id}/figures/{figure_id}")
+async def get_paper_figure(paper_id: str, figure_id: str) -> FileResponse:
+    record = db.get_paper(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    safe_fig_id = Path(figure_id).name
+    if safe_fig_id != figure_id or not safe_fig_id:
+        raise HTTPException(status_code=400, detail="非法的图像 ID。")
+    fig_path = get_figures_dir() / paper_id / f"{safe_fig_id}.png"
+    if not fig_path.exists():
+        raise HTTPException(status_code=404, detail="图像文件不存在。")
+    return FileResponse(path=str(fig_path), media_type="image/png")
+
+
+@app.post("/api/papers/{paper_id}/analyze")
+async def analyze_paper(
+    paper_id: str,
+    request: Request,
+    payload: AnalyzeRequest | None = Body(default=None),
+) -> StreamingResponse:
+    body = payload or AnalyzeRequest()
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+
+    # Fast path: cached analysis returned directly via SSE `done` event
+    if not body.force and record.get("analysis") is not None:
+        cached_analysis = record["analysis"]
+
+        async def cached_stream() -> AsyncIterator[str]:
+            yield format_sse(
+                "done",
+                {
+                    "cached": True,
+                    "analysis": cached_analysis,
+                },
+            )
+
+        return StreamingResponse(
+            cached_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    headers_dict = dict(request.headers)
+
+    async def live_stream() -> AsyncIterator[str]:
+        try:
+            llm_config = resolve_llm_config(headers_dict)
+        except LLMConfigurationError as exc:
+            diag = diag_missing_api_key(headers_dict.get("x-llm-provider", "大模型"), message=str(exc))
+            yield format_sse("error", diag.model_dump())
+            return
+
+        db.update_status(paper_id, "analyzing")
+        try:
+            async for chunk in analyze_paper_stream(
+                paper_record=record,
+                llm_config=llm_config,
+                language=body.language,
+                resume=body.resume,
+                force=body.force,
+                cancel_check=request.is_disconnected,
+            ):
+                yield chunk
+        except (AnalysisCancelledError, asyncio.CancelledError):
+            # Cancellation already restored clean status ('partial' or 'parsed') inside analyze_paper_stream
+            return
+        except Exception as exc:
+            # Keep 'partial' checkpoint status if Stage 1 already succeeded
+            latest = db.get_paper(paper_id)
+            if latest is None or not latest.get("has_partial"):
+                db.update_status(paper_id, "error")
+            else:
+                db.update_status(paper_id, "partial")
+            _status, diagnostic = diagnose_llm_exception(
+                exc,
+                provider=llm_config.provider,
+                model=llm_config.model,
+                api_key=llm_config.api_key,
+            )
+            yield format_sse("error", diagnostic.model_dump())
+
+    return StreamingResponse(
+        live_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/papers/{paper_id}/graph/edit", response_model=GraphEditResponse)
+async def edit_paper_graph(
+    paper_id: str,
+    request: Request,
+    payload: GraphEditRequest,
+) -> GraphEditResponse:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    if record.get("analysis") is None:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=ErrorDiagnostic(
+                code="analysis_failed",
+                title="尚未生成初始架构图",
+                message="该论文尚未完成架构图解析，请先执行一次完整解析再进行局部微调。",
+                causes=["论文仅完成 PDF 入库，尚未运行 AI 解析。"],
+                solutions=["点击顶部「重新解析」按钮完成首次解析。"],
+                retryable=False,
+                action="retry",
+            ),
+        )
+
+    headers = dict(request.headers)
+    try:
+        llm_config = resolve_llm_config(headers)
+    except LLMConfigurationError as exc:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=diag_missing_api_key(headers.get("x-llm-provider", "大模型"), message=str(exc)),
+        ) from exc
+
+    try:
+        revised_graph, usage_stats = await edit_architecture_graph(
+            paper_record=record,
+            instruction=payload.instruction,
+            llm_config=llm_config,
+        )
+    except ValueError as exc:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=ErrorDiagnostic(
+                code="llm_json_parse_failed",
+                title="局部微调未能生成有效架构图",
+                message=str(exc),
+                causes=["模型返回的修订结果为空或格式不符合架构图约束。"],
+                solutions=["尝试将修改指令描述得更具体一些后重试。"],
+                retryable=True,
+                action="retry",
+            ),
+        ) from exc
+    except Exception as exc:
+        status_code, diagnostic = diagnose_llm_exception(
+            exc,
+            provider=llm_config.provider,
+            model=llm_config.model,
+            api_key=llm_config.api_key,
+        )
+        raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
+
+    return GraphEditResponse(architecture_graph=revised_graph, usage_stats=usage_stats)
+
+
+@app.delete("/api/papers/{paper_id}")
+async def delete_paper(paper_id: str) -> dict[str, Any]:
+    deleted = db.delete_paper(paper_id)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+
+    pdf_path = Path(deleted["pdf_path"])
+    if pdf_path.exists():
+        pdf_path.unlink(missing_ok=True)
+
+    fig_dir = get_figures_dir() / paper_id
+    if fig_dir.exists():
+        shutil.rmtree(fig_dir, ignore_errors=True)
+
+    return {"deleted": True, "id": paper_id}
+
+
+def _resolve_frontend_dist_dir() -> Path:
+    return FRONTEND_DIST_DIR
+
+
+@app.get("/", include_in_schema=False)
+async def serve_frontend_root() -> Any:
+    dist_dir = _resolve_frontend_dist_dir()
+    index_file = dist_dir / "index.html"
+    if index_file.is_file():
+        return FileResponse(path=str(index_file), media_type="text/html; charset=utf-8")
+    return JSONResponse(
+        {
+            "status": "ok",
+            "mode": "api_only",
+            "message": "Frontend production build (frontend/dist/index.html) not found. Run `npm run build` in frontend/ or start Vite dev server.",
+        }
+    )
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def serve_frontend_spa(full_path: str) -> FileResponse:
+    # Never swallow missing /api/* endpoints with index.html
+    normalized = full_path.lstrip("/")
+    if normalized == "api" or normalized.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found.")
+
+    dist_dir = _resolve_frontend_dist_dir()
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Frontend production build not found.")
+
+    try:
+        dist_root = dist_dir.resolve()
+        candidate = (dist_root / normalized).resolve()
+        candidate.relative_to(dist_root)
+    except (ValueError, OSError):
+        raise HTTPException(status_code=400, detail="Invalid asset path.")
+
+    if candidate.is_file():
+        media_type, _ = mimetypes.guess_type(str(candidate))
+        return FileResponse(path=str(candidate), media_type=media_type)
+
+    # SPA history fallback for non-file routes
+    return FileResponse(path=str(index_file), media_type="text/html; charset=utf-8")

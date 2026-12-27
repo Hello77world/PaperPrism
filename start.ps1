@@ -1,0 +1,157 @@
+param(
+    [switch]$BackendOnly,
+    [switch]$FrontendOnly,
+    [switch]$NoBrowser
+)
+
+$ErrorActionPreference = "Stop"
+$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$BackendPython = Join-Path $RootDir "backend\.venv\Scripts\python.exe"
+$FrontendDir = Join-Path $RootDir "frontend"
+$LogsDir = Join-Path $RootDir "logs"
+$BackendLog = Join-Path $LogsDir "backend.log"
+$FrontendLog = Join-Path $LogsDir "frontend.log"
+
+if (-not $FrontendOnly) {
+    if (-not (Test-Path $BackendPython)) {
+        Write-Host "[PaperLens] Creating Python virtual environment and installing backend dependencies..." -ForegroundColor Cyan
+        python -m venv (Join-Path $RootDir "backend\.venv")
+        & $BackendPython -m pip install -r (Join-Path $RootDir "backend\requirements.txt")
+    }
+}
+
+if (-not $BackendOnly) {
+    if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
+        Write-Host "[PaperLens] Installing frontend npm dependencies..." -ForegroundColor Cyan
+        Push-Location $FrontendDir
+        try {
+            npm install
+        } finally {
+            Pop-Location
+        }
+    }
+}
+
+if ($BackendOnly) {
+    Write-Host "[PaperLens] Starting FastAPI backend on http://127.0.0.1:8000 ..." -ForegroundColor Green
+    Push-Location $RootDir
+    try {
+        & $BackendPython -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+    } finally {
+        Pop-Location
+    }
+    exit 0
+}
+
+if ($FrontendOnly) {
+    Write-Host "[PaperLens] Starting Vite frontend on http://localhost:5173 ..." -ForegroundColor Green
+    Push-Location $FrontendDir
+    try {
+        npm run dev
+    } finally {
+        Pop-Location
+    }
+    exit 0
+}
+
+function Stop-ProcessTree {
+    param([System.Diagnostics.Process]$Proc)
+    if ($null -ne $Proc -and -not $Proc.HasExited) {
+        try {
+            & cmd.exe /c "taskkill /PID $($Proc.Id) /T /F >nul 2>&1"
+        } catch {
+            try { $Proc.Kill() } catch {}
+        }
+    }
+}
+
+function Test-HttpReady {
+    param([string]$Url)
+    try {
+        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2
+        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500)
+    } catch {
+        return $false
+    }
+}
+
+New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null
+Set-Content -Path $BackendLog -Value "" -Encoding UTF8
+Set-Content -Path $FrontendLog -Value "" -Encoding UTF8
+
+$backendProc = $null
+$frontendProc = $null
+
+Write-Host ""
+Write-Host "  PaperLens - Starting backend and frontend in single-window mode..." -ForegroundColor Cyan
+
+try {
+    $backendCmd = "cd /d `"$RootDir`" && `"$BackendPython`" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload > `"$BackendLog`" 2>&1"
+    $frontendCmd = "cd /d `"$FrontendDir`" && npm run dev -- --port 5173 > `"$FrontendLog`" 2>&1"
+
+    $backendProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", $backendCmd -WindowStyle Hidden -PassThru
+    $frontendProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", $frontendCmd -WindowStyle Hidden -PassThru
+
+    $backendReady = $false
+    $frontendReady = $false
+    $deadline = (Get-Date).AddSeconds(35)
+
+    while ((Get-Date) -lt $deadline -and (-not $backendReady -or -not $frontendReady)) {
+        if ($backendProc.HasExited) {
+            Write-Host "[PaperLens] Backend exited unexpectedly! Recent log:" -ForegroundColor Red
+            Get-Content -Path $BackendLog -Tail 25 -ErrorAction SilentlyContinue
+            throw "Backend startup failed."
+        }
+        if ($frontendProc.HasExited) {
+            Write-Host "[PaperLens] Frontend exited unexpectedly! Recent log:" -ForegroundColor Red
+            Get-Content -Path $FrontendLog -Tail 25 -ErrorAction SilentlyContinue
+            throw "Frontend startup failed."
+        }
+        if (-not $backendReady) {
+            $backendReady = Test-HttpReady "http://127.0.0.1:8000/api/health"
+        }
+        if (-not $frontendReady) {
+            $frontendReady = Test-HttpReady "http://localhost:5173"
+        }
+        if (-not $backendReady -or -not $frontendReady) {
+            Start-Sleep -Milliseconds 400
+        }
+    }
+
+    if (-not $backendReady -or -not $frontendReady) {
+        Write-Host "[PaperLens] Timed out waiting for services (BackendReady=$backendReady, FrontendReady=$frontendReady)." -ForegroundColor Yellow
+        Write-Host "  Check logs: $BackendLog / $FrontendLog" -ForegroundColor Yellow
+    }
+
+    Write-Host ""
+    Write-Host "  ============================================================" -ForegroundColor DarkCyan
+    Write-Host "    PaperLens Deep Learning Paper Workbench is Running" -ForegroundColor Green
+    Write-Host "  ============================================================" -ForegroundColor DarkCyan
+    Write-Host "    Frontend  : http://localhost:5173" -ForegroundColor White
+    Write-Host "    Backend   : http://127.0.0.1:8000  (Docs: /docs)" -ForegroundColor White
+    Write-Host "    Logs      : logs\backend.log | logs\frontend.log" -ForegroundColor Gray
+    Write-Host "    Control   : Press Ctrl+C in this window to stop all services" -ForegroundColor Yellow
+    Write-Host "  ============================================================" -ForegroundColor DarkCyan
+    Write-Host ""
+
+    if (-not $NoBrowser -and $frontendReady) {
+        Start-Process "http://localhost:5173"
+    }
+
+    while (-not $backendProc.HasExited -and -not $frontendProc.HasExited) {
+        Start-Sleep -Milliseconds 600
+    }
+
+    if ($backendProc.HasExited) {
+        Write-Host "[PaperLens] Backend stopped unexpectedly. Check $BackendLog" -ForegroundColor Red
+    }
+    if ($frontendProc.HasExited) {
+        Write-Host "[PaperLens] Frontend stopped unexpectedly. Check $FrontendLog" -ForegroundColor Red
+    }
+} finally {
+    Write-Host ""
+    Write-Host "[PaperLens] Stopping backend and frontend services..." -ForegroundColor Yellow
+    Stop-ProcessTree -Proc $frontendProc
+    Stop-ProcessTree -Proc $backendProc
+    Write-Host "[PaperLens] All services stopped cleanly." -ForegroundColor Green
+}

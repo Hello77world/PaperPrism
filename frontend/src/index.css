@@ -1,0 +1,206 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --color-paper-50: 250 249 246;
+    --color-paper-100: 244 241 234;
+    --color-paper-200: 232 227 217;
+    --color-paper-300: 214 206 192;
+    --color-ink-900: 26 28 30;
+    --color-ink-700: 55 60 66;
+    --color-ink-500: 92 100 110;
+    --color-ink-400: 132 141 152;
+  }
+
+  html.dark,
+  html[data-theme='dark'] {
+    --color-paper-50: 11 17 32;
+    --color-paper-100: 15 23 42;
+    --color-paper-200: 30 41 59;
+    --color-paper-300: 51 65 85;
+    --color-ink-900: 241 245 249;
+    --color-ink-700: 203 213 225;
+    --color-ink-500: 148 163 184;
+    --color-ink-400: 100 116 139;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: rgb(var(--color-paper-50));
+    color: rgb(var(--color-ink-900));
+    font-family: Inter, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: "Cascadia Code", "Cascadia Mono", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+  }
+}
+
+/* KaTeX typography harmony with CJK / Latin UI text */
+.katex {
+  font-size: 1.03em !important;
+  line-height: 1.35;
+}
+
+.katex-display {
+  margin: 0.25rem 0 !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.math-fallback {
+  font-family: "Cambria Math", "STIX Two Math", "Segoe UI", Georgia, serif;
+}
+
+/* PDF.js v4 TextLayer selectable overlay */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.pdf-text-layer span::selection,
+.pdf-text-layer ::selection {
+  background: rgba(79, 70, 229, 0.25);
+  color: transparent;
+}
+
+.pdf-text-layer .markedContent {
+  display: contents;
+}
+
+/* Subtle archival scrollbars (light & high-visibility dark) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(132, 141, 152, 0.42) transparent;
+}
+
+html.dark *,
+html[data-theme='dark'] * {
+  scrollbar-width: thin;
+  scrollbar-color: #64748b #0f172a;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(132, 141, 152, 0.36);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(92, 100, 110, 0.56);
+}
+
+html.dark ::-webkit-scrollbar-track,
+html[data-theme='dark'] ::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+
+html.dark ::-webkit-scrollbar-thumb,
+html[data-theme='dark'] ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.48);
+  border: 1px solid #0f172a;
+  border-radius: 9999px;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover,
+html[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.78);
+}
+
+html.dark ::-webkit-scrollbar-corner,
+html[data-theme='dark'] ::-webkit-scrollbar-corner {
+  background: #0f172a;
+}
+
+/* React Flow polish for paper & dark aesthetic */
+.react-flow__attribution {
+  display: none !important;
+}
+
+.react-flow__controls {
+  box-shadow: 0 1px 3px rgba(26, 28, 30, 0.08), 0 1px 2px rgba(26, 28, 30, 0.04) !important;
+  border: 1px solid #e8e3d9 !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.94) !important;
+}
+
+.react-flow__controls-button {
+  background: transparent !important;
+  border-bottom: 1px solid #f0ece3 !important;
+  color: #373c42 !important;
+  width: 28px !important;
+  height: 28px !important;
+}
+
+.react-flow__controls-button:hover {
+  background: #f4f1ea !important;
+}
+
+html.dark .react-flow__controls,
+html[data-theme='dark'] .react-flow__controls {
+  border-color: #334155 !important;
+  background: rgba(15, 23, 42, 0.92) !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4) !important;
+}
+
+html.dark .react-flow__controls-button,
+html[data-theme='dark'] .react-flow__controls-button {
+  border-bottom-color: #1e293b !important;
+  color: #cbd5e1 !important;
+  fill: #cbd5e1 !important;
+}
+
+html.dark .react-flow__controls-button:hover,
+html[data-theme='dark'] .react-flow__controls-button:hover {
+  background: #1e293b !important;
+}
+
+.react-flow__minimap {
+  border: 1px solid #d6cec0 !important;
+  border-radius: 10px !important;
+  box-shadow: 0 2px 8px rgba(26, 28, 30, 0.08) !important;
+  overflow: hidden;
+}
+
+html.dark .react-flow__minimap,
+html[data-theme='dark'] .react-flow__minimap {
+  border-color: #334155 !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
+}

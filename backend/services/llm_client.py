@@ -1,0 +1,1058 @@
+from __future__ import annotations
+
+import inspect
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable
+
+import httpx
+from openai import AsyncOpenAI
+
+from backend.config import PROVIDER_DEFAULTS, get_env_api_key
+from backend.schemas import (
+    AccountBalanceResponse,
+    BalanceInfo,
+    ModelOption,
+    ModelsListResponse,
+    UsageStats,
+)
+
+
+logger = logging.getLogger(__name__)
+
+_VALID_REASONING_EFFORTS = {"off", "low", "medium", "high"}
+_GEMINI_DEFAULT_HOST = "generativelanguage.googleapis.com"
+
+
+class LLMConfigurationError(ValueError):
+    """Raised when required LLM credentials or settings are missing."""
+
+
+class LLMAuthError(RuntimeError):
+    """Raised when upstream API key is rejected (401/403)."""
+
+
+class LLMCallError(RuntimeError):
+    """Raised when upstream LLM call fails or returns unparseable output."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class LLMJsonParseError(LLMCallError):
+    """Raised when LLM output is empty or cannot be parsed as structured JSON."""
+
+
+class AnalysisCancelledError(RuntimeError):
+    """Raised when the client disconnects or explicitly cancels an active streaming analysis."""
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    provider: str
+    api_key: str
+    base_url: str
+    model: str
+    use_vision: bool
+    reasoning_effort: str | None = None
+
+
+@dataclass
+class TokenUsage:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
+    total_tokens: int = 0
+    requested_reasoning_effort: str = ""
+    actual_reasoning_effort: str = ""
+    reasoning_fallback_reason: str | None = None
+
+    def add(self, other: "TokenUsage") -> None:
+        self.prompt_tokens += other.prompt_tokens
+        self.completion_tokens += other.completion_tokens
+        self.reasoning_tokens += other.reasoning_tokens
+        self.cached_tokens += other.cached_tokens
+        self.total_tokens += other.total_tokens
+        if other.requested_reasoning_effort and not self.requested_reasoning_effort:
+            self.requested_reasoning_effort = other.requested_reasoning_effort
+        if other.actual_reasoning_effort == "fallback_default":
+            self.actual_reasoning_effort = "fallback_default"
+            if other.reasoning_fallback_reason:
+                self.reasoning_fallback_reason = other.reasoning_fallback_reason
+        elif other.actual_reasoning_effort and self.actual_reasoning_effort != "fallback_default":
+            if other.reasoning_fallback_reason and (
+                not self.reasoning_fallback_reason
+                or other.actual_reasoning_effort != other.requested_reasoning_effort
+            ):
+                self.actual_reasoning_effort = other.actual_reasoning_effort
+                self.reasoning_fallback_reason = other.reasoning_fallback_reason
+            elif not self.actual_reasoning_effort:
+                self.actual_reasoning_effort = other.actual_reasoning_effort
+                if other.reasoning_fallback_reason:
+                    self.reasoning_fallback_reason = other.reasoning_fallback_reason
+
+
+def estimate_usage_stats(
+    *,
+    provider: str,
+    model: str,
+    usage: TokenUsage,
+    duration_sec: float,
+    requested_reasoning_effort: str | None = None,
+) -> UsageStats:
+    total = usage.total_tokens or (usage.prompt_tokens + usage.completion_tokens)
+    req_effort = usage.requested_reasoning_effort or requested_reasoning_effort or "medium"
+    act_effort = usage.actual_reasoning_effort or "model_default"
+    fallback_reason = usage.reasoning_fallback_reason
+
+    return UsageStats(
+        provider=provider,
+        model=model,
+        prompt_tokens=usage.prompt_tokens,
+        completion_tokens=usage.completion_tokens,
+        reasoning_tokens=usage.reasoning_tokens,
+        cached_tokens=usage.cached_tokens,
+        total_tokens=total,
+        estimated_cost_cny=None,
+        estimated_cost_usd=None,
+        pricing_note="仅展示接口返回的精确 Token 统计",
+        duration_sec=round(max(0.0, duration_sec), 2),
+        requested_reasoning_effort=req_effort,
+        actual_reasoning_effort=act_effort,
+        reasoning_fallback_reason=fallback_reason,
+    )
+
+
+def _extract_usage_from_obj(u: Any) -> TokenUsage:
+    if u is None:
+        return TokenUsage()
+
+    prompt_tokens = int(getattr(u, "prompt_tokens", 0) or 0)
+    completion_tokens = int(getattr(u, "completion_tokens", 0) or 0)
+    total_tokens = int(getattr(u, "total_tokens", 0) or (prompt_tokens + completion_tokens))
+
+    cached_tokens = int(getattr(u, "prompt_cache_hit_tokens", 0) or 0)
+    prompt_details = getattr(u, "prompt_tokens_details", None)
+    if prompt_details is not None:
+        detail_cached = getattr(prompt_details, "cached_tokens", None)
+        if detail_cached is None and isinstance(prompt_details, dict):
+            detail_cached = prompt_details.get("cached_tokens")
+        if detail_cached:
+            cached_tokens = max(cached_tokens, int(detail_cached))
+
+    reasoning_tokens = 0
+    comp_details = getattr(u, "completion_tokens_details", None)
+    if comp_details is not None:
+        detail_reason = getattr(comp_details, "reasoning_tokens", None)
+        if detail_reason is None and isinstance(comp_details, dict):
+            detail_reason = comp_details.get("reasoning_tokens")
+        if detail_reason:
+            reasoning_tokens = int(detail_reason)
+
+    return TokenUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        reasoning_tokens=reasoning_tokens,
+        cached_tokens=cached_tokens,
+        total_tokens=total_tokens,
+    )
+
+
+def _extract_usage_from_response(resp: Any) -> TokenUsage:
+    return _extract_usage_from_obj(getattr(resp, "usage", None))
+
+
+def _parse_bool_header(raw: str | None, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_reasoning_effort(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return None
+    val = raw.strip().lower()
+    return val if val in _VALID_REASONING_EFFORTS else None
+
+
+def _resolve_provider(lower_headers: dict[str, str]) -> str:
+    provider = (lower_headers.get("x-llm-provider") or "").strip().lower()
+    if provider in PROVIDER_DEFAULTS:
+        return provider
+    if get_env_api_key("gemini"):
+        return "gemini"
+    if get_env_api_key("deepseek"):
+        return "deepseek"
+    return "gemini"
+
+
+def _scrub_secret(text: str, secret: str) -> str:
+    if secret and secret in text:
+        return text.replace(secret, "***")
+    return text
+
+
+def resolve_llm_config(headers: dict[str, str]) -> LLMConfig:
+    """Resolve BYOK headers with .env fallback. Never persists API keys."""
+    lower_headers = {k.lower(): v for k, v in headers.items()}
+    provider = _resolve_provider(lower_headers)
+    defaults = PROVIDER_DEFAULTS[provider]
+
+    api_key = (lower_headers.get("x-llm-api-key") or "").strip()
+    if not api_key:
+        api_key = get_env_api_key(provider)
+
+    if not api_key:
+        raise LLMConfigurationError(
+            f"未配置 {provider} API Key。请在右上角「模型设置」中填写 API Key，或在 backend/.env 中配置对应环境变量。"
+        )
+
+    base_url = (lower_headers.get("x-llm-base-url") or "").strip() or str(defaults["base_url"])
+    model = (lower_headers.get("x-llm-model") or "").strip() or str(defaults["model"])
+
+    default_vision = bool(defaults["use_vision"])
+    use_vision = _parse_bool_header(lower_headers.get("x-llm-use-vision"), default_vision)
+    # DeepSeek text models do not accept image_url vision inputs
+    if provider == "deepseek":
+        use_vision = False
+
+    reasoning_effort = _parse_reasoning_effort(lower_headers.get("x-llm-reasoning-effort"))
+
+    return LLMConfig(
+        provider=provider,
+        api_key=api_key,
+        base_url=base_url,
+        model=model,
+        use_vision=use_vision,
+        reasoning_effort=reasoning_effort,
+    )
+
+
+def _infer_gemini_capabilities(model_id: str, raw_item: dict[str, Any]) -> tuple[bool, bool]:
+    low = model_id.lower()
+    supports_vision = ("gemini" in low) and ("embedding" not in low) and ("aqa" not in low)
+    supports_thinking = (
+        bool(raw_item.get("thinking"))
+        or ("2.5" in low)
+        or ("gemini-3" in low)
+        or ("thinking" in low)
+        or ("reason" in low)
+    )
+    return supports_vision, supports_thinking
+
+
+def _infer_openai_compatible_capabilities(provider: str, model_id: str) -> tuple[bool, bool]:
+    low = model_id.lower()
+    if provider == "deepseek":
+        supports_vision = False
+        supports_thinking = any(
+            tok in low for tok in ("reasoner", "r1", "thinking", "flash", "chat", "v3", "v4")
+        )
+        return supports_vision, supports_thinking
+
+    supports_vision = any(
+        tok in low
+        for tok in (
+            "vision",
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-5",
+            "claude-3",
+            "claude-4",
+            "gemini",
+            "glm-4v",
+            "glm-4.5v",
+            "glm-4.6v",
+            "glm-4.7v",
+            "glm-5v",
+            "qwen-vl",
+            "qwen2.5-vl",
+            "qwen3-vl",
+            "kimi-vl",
+            "-vl",
+            "qvq",
+            "omni",
+            "o4",
+        )
+    )
+    supports_thinking = any(
+        tok in low
+        for tok in (
+            "reasoner",
+            "r1",
+            "thinking",
+            "glm-4.5",
+            "glm-4.6",
+            "glm-4.7",
+            "glm-5",
+            "glm-z1",
+            "qwen3",
+            "qwq",
+            "qvq",
+            "kimi-k2",
+            "deepseek",
+            "o1",
+            "o3",
+            "o4",
+            "gpt-5",
+            "2.5",
+            "gemini-3",
+            "claude-3-7",
+            "claude-4",
+        )
+    )
+    return supports_vision, supports_thinking
+
+
+def _sort_models(provider: str, models: list[ModelOption]) -> list[ModelOption]:
+    if provider == "gemini":
+        def gemini_rank(m: ModelOption) -> tuple[int, str]:
+            low = m.id.lower()
+            if "2.5-flash" in low and "lite" not in low and "preview" not in low:
+                return (0, low)
+            if "2.5-pro" in low and "preview" not in low:
+                return (1, low)
+            if "gemini-3" in low:
+                return (2, low)
+            if "2.5" in low:
+                return (3, low)
+            if "2.0" in low:
+                return (4, low)
+            return (5, low)
+        return sorted(models, key=gemini_rank)
+
+    if provider == "deepseek":
+        def ds_rank(m: ModelOption) -> tuple[int, str]:
+            low = m.id.lower()
+            if low in ("deepseek-chat", "deepseek-flash"):
+                return (0, low)
+            if low == "deepseek-reasoner":
+                return (1, low)
+            return (2, low)
+        return sorted(models, key=ds_rank)
+
+    return sorted(models, key=lambda m: m.id.lower())
+
+
+async def fetch_available_models(headers: dict[str, str]) -> ModelsListResponse:
+    """Fetch live available models from Gemini native API or OpenAI-compatible /models endpoint."""
+    lower_headers = {k.lower(): v for k, v in headers.items()}
+    provider = _resolve_provider(lower_headers)
+    defaults = PROVIDER_DEFAULTS[provider]
+
+    api_key = (lower_headers.get("x-llm-api-key") or "").strip()
+    if not api_key:
+        api_key = get_env_api_key(provider)
+    if not api_key:
+        raise LLMConfigurationError(
+            f"未配置 {provider} API Key，请先填入 API Key 或在 backend/.env 中配置后再拉取模型列表。"
+        )
+
+    custom_base_url = (lower_headers.get("x-llm-base-url") or "").strip()
+    base_url = custom_base_url or str(defaults["base_url"])
+
+    use_gemini_native = provider == "gemini" and (
+        not custom_base_url or _GEMINI_DEFAULT_HOST in custom_base_url.lower()
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            if use_gemini_native:
+                resp = await client.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    params={"key": api_key, "pageSize": 100},
+                )
+            else:
+                models_url = f"{base_url.rstrip('/')}/models"
+                resp = await client.get(
+                    models_url,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+
+            if resp.status_code in (401, 403):
+                raise LLMAuthError(f"API Key 鉴权失败（HTTP {resp.status_code}），请检查 Key 是否正确或有效。")
+            if resp.status_code == 400 and use_gemini_native:
+                body_text = resp.text.lower()
+                if "api key" in body_text or "api_key_invalid" in body_text:
+                    raise LLMAuthError("Gemini API Key 无效（API_KEY_INVALID），请检查后重试。")
+            resp.raise_for_status()
+            payload = resp.json()
+    except (LLMConfigurationError, LLMAuthError):
+        raise
+    except httpx.TimeoutException as exc:
+        raise LLMCallError(f"拉取 {provider} 模型列表超时，请检查网络连接或代理设置。") from exc
+    except httpx.HTTPStatusError as exc:
+        detail = _scrub_secret(str(exc.response.text[:200]), api_key)
+        raise LLMCallError(
+            f"拉取 {provider} 模型列表失败（HTTP {exc.response.status_code}）：{detail}",
+            status_code=exc.response.status_code,
+        ) from exc
+    except Exception as exc:
+        detail = _scrub_secret(str(exc), api_key)
+        raise LLMCallError(f"拉取 {provider} 模型列表失败：{detail}") from exc
+
+    options: list[ModelOption] = []
+    seen_ids: set[str] = set()
+
+    if use_gemini_native:
+        raw_models = payload.get("models") if isinstance(payload, dict) else []
+        for item in raw_models or []:
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            raw_name = str(item.get("name") or "").strip()
+            model_id = raw_name[len("models/"):] if raw_name.startswith("models/") else raw_name
+            if not model_id or model_id in seen_ids:
+                continue
+            seen_ids.add(model_id)
+            supports_vision, supports_thinking = _infer_gemini_capabilities(model_id, item)
+            options.append(
+                ModelOption(
+                    id=model_id,
+                    display_name=str(item.get("displayName") or model_id).strip(),
+                    description=str(item.get("description") or "").strip(),
+                    supports_vision=supports_vision,
+                    supports_thinking=supports_thinking,
+                )
+            )
+    else:
+        raw_data = payload.get("data") if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+        for item in raw_data or []:
+            if not isinstance(item, dict):
+                continue
+            model_id = str(item.get("id") or "").strip()
+            if not model_id or model_id in seen_ids:
+                continue
+            seen_ids.add(model_id)
+            display_name = str(item.get("display_name") or item.get("name") or model_id).strip()
+            desc = str(item.get("description") or "").strip()
+            if not desc and item.get("owned_by"):
+                desc = f"Provider: {item['owned_by']}"
+            supports_vision, supports_thinking = _infer_openai_compatible_capabilities(provider, model_id)
+            options.append(
+                ModelOption(
+                    id=model_id,
+                    display_name=display_name,
+                    description=desc,
+                    supports_vision=supports_vision,
+                    supports_thinking=supports_thinking,
+                )
+            )
+
+    sorted_options = _sort_models(provider, options)
+    return ModelsListResponse(provider=provider, models=sorted_options, source="live")
+
+
+async def fetch_account_balance(headers: dict[str, str]) -> AccountBalanceResponse:
+    """Query live account balance for supported providers (DeepSeek, OpenRouter) or gracefully explain unsupported ones."""
+    lower_headers = {k.lower(): v for k, v in headers.items()}
+    provider = _resolve_provider(lower_headers)
+    defaults = PROVIDER_DEFAULTS[provider]
+
+    api_key = (lower_headers.get("x-llm-api-key") or "").strip()
+    if not api_key:
+        api_key = get_env_api_key(provider)
+    if not api_key:
+        raise LLMConfigurationError(
+            f"未配置 {provider} API Key，请先填写 API Key 或在 backend/.env 中配置后再查询余额。"
+        )
+
+    base_url = ((lower_headers.get("x-llm-base-url") or "").strip() or str(defaults["base_url"])).lower()
+    is_deepseek = provider == "deepseek" or ("deepseek.com" in base_url)
+    is_openrouter = "openrouter.ai" in base_url
+
+    if not is_deepseek and not is_openrouter:
+        return AccountBalanceResponse(
+            supported=False,
+            provider=provider,
+            is_available=None,
+            balances=[],
+            message="该服务商暂未开放 API 余额查询接口（Gemini 请在 Google AI Studio / Cloud 控制台查看），但每次解析仍会自动统计 Token 消耗与预估费用。",
+        )
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            if is_deepseek:
+                resp = await client.get(
+                    "https://api.deepseek.com/user/balance",
+                    headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+                )
+                if resp.status_code in (401, 403):
+                    raise LLMAuthError(f"DeepSeek API Key 无效或无权访问（HTTP {resp.status_code}）。")
+                resp.raise_for_status()
+                payload = resp.json()
+
+                balances = [
+                    BalanceInfo(
+                        currency=str(b.get("currency") or "CNY"),
+                        total_balance=str(b.get("total_balance") or "0.00"),
+                        granted_balance=str(b.get("granted_balance") or "0.00"),
+                        topped_up_balance=str(b.get("topped_up_balance") or "0.00"),
+                    )
+                    for b in (payload.get("balance_infos") or [])
+                    if isinstance(b, dict)
+                ]
+                return AccountBalanceResponse(
+                    supported=True,
+                    provider="deepseek",
+                    is_available=bool(payload.get("is_available", False)),
+                    balances=balances,
+                    message="已获取 DeepSeek 实时余额",
+                )
+
+            resp = await client.get(
+                "https://openrouter.ai/api/v1/credits",
+                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            )
+            if resp.status_code in (401, 403):
+                raise LLMAuthError(f"OpenRouter API Key 无效或无权访问（HTTP {resp.status_code}）。")
+            resp.raise_for_status()
+            payload = resp.json()
+            data = payload.get("data") if isinstance(payload, dict) else {}
+            if not isinstance(data, dict):
+                data = {}
+            total_credits = float(data.get("total_credits") or 0.0)
+            total_usage = float(data.get("total_usage") or 0.0)
+            remaining = max(0.0, total_credits - total_usage)
+
+            return AccountBalanceResponse(
+                supported=True,
+                provider="openrouter",
+                is_available=remaining > 0.0,
+                balances=[
+                    BalanceInfo(
+                        currency="USD",
+                        total_balance=f"{remaining:.4f}",
+                        granted_balance="0.00",
+                        topped_up_balance=f"{total_credits:.4f}",
+                    )
+                ],
+                message="已获取 OpenRouter 实时余额",
+            )
+    except (LLMConfigurationError, LLMAuthError):
+        raise
+    except httpx.TimeoutException as exc:
+        raise LLMCallError("查询账户余额超时，请检查网络连接。") from exc
+    except httpx.HTTPStatusError as exc:
+        detail = _scrub_secret(str(exc.response.text[:200]), api_key)
+        raise LLMCallError(
+            f"查询账户余额失败（HTTP {exc.response.status_code}）：{detail}",
+            status_code=exc.response.status_code,
+        ) from exc
+    except Exception as exc:
+        detail = _scrub_secret(str(exc), api_key)
+        raise LLMCallError(f"查询账户余额失败：{detail}") from exc
+
+
+def strip_json_fences(raw_text: str) -> str:
+    """Clean markdown code fences and reasoning <think> blocks from LLM responses."""
+    text = (raw_text or "").strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    fence_match = re.search(r"```(?:json)?\s*(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        text = text[start : end + 1]
+    return text.strip()
+
+
+def _repair_latex_backslashes(text: str) -> str:
+    """Escape bare LaTeX backslashes (e.g. \\alpha, \\frac, \\mathcal) that break strict JSON decoding."""
+    repaired = re.sub(
+        r'(?<!\\)((?:\\\\)*)\\(?!(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))',
+        r'\1\\\\',
+        text,
+    )
+    repaired = re.sub(
+        r'(?<!\\)((?:\\\\)*)\\(frac|tau|theta|times|text|tilde|top|beta|bar|mathbf|mathbb|mathcal|rho|right|rightarrow|nabla|nu|neq|norm)\b',
+        r'\1\\\\\2',
+        repaired,
+    )
+    return repaired
+
+
+def parse_json_lenient(raw_text: str) -> dict[str, Any]:
+    cleaned = strip_json_fences(raw_text)
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError as first_exc:
+        repaired = re.sub(r",\s*([}\]])", r"\1", cleaned)
+        repaired = _repair_latex_backslashes(repaired)
+        try:
+            data = json.loads(repaired)
+        except json.JSONDecodeError:
+            raise LLMJsonParseError(f"模型返回的 JSON 无法解析: {first_exc}") from first_exc
+
+    if not isinstance(data, dict):
+        raise LLMJsonParseError("模型返回的顶层 JSON 必须是对象 (object)。")
+    return data
+
+
+def _is_glm_target(config: LLMConfig) -> bool:
+    return ("bigmodel.cn" in config.base_url.lower()) or config.model.lower().startswith("glm-")
+
+
+@dataclass(frozen=True)
+class _ThinkingCandidate:
+    extra_kwargs: dict[str, Any]
+    actual_effort: str
+    fallback_reason: str | None = None
+
+
+def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
+    """Build ordered thinking parameter attempts for GLM, Gemini, DeepSeek, and custom endpoints."""
+    effort = config.reasoning_effort
+    model = config.model
+    is_reasoner = "reasoner" in model.lower() or "r1" in model.lower()
+
+    if effort is None:
+        return [_ThinkingCandidate(extra_kwargs={}, actual_effort="model_default", fallback_reason=None)]
+
+    # 1. Zhipu GLM (GLM-4.5 / 4.6 / 4.7 / 5 / Z1 on bigmodel.cn or compatible)
+    if _is_glm_target(config):
+        if effort == "off":
+            return [
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
+                    actual_effort="off",
+                    fallback_reason=None,
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "low"},
+                    actual_effort="low",
+                    fallback_reason=f"模型 {model} 不支持关闭思考（thinking=disabled），已自动降级为低思考强度（low）。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持关闭思考或自定义思考强度，已按模型默认思考模式执行。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持思考控制参数，已自动降级为该模型默认模式。",
+                ),
+            ]
+        if effort == "low":
+            return [
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "low"},
+                    actual_effort="low",
+                    fallback_reason=None,
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持 reasoning_effort=low 细粒度档位，已开启默认思考模式执行。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持自定义思考强度参数，已自动降级为该模型默认模式。",
+                ),
+            ]
+        if effort == "medium":
+            return [
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "medium"},
+                    actual_effort="medium",
+                    fallback_reason=None,
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "low"},
+                    actual_effort="low",
+                    fallback_reason=f"模型 {model} 官方仅支持 low / high / max 思考档位（不支持 medium），已自动调整为 low 档位以兼顾速度（如需更高思考深度可选择「高」）。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "high"},
+                    actual_effort="high",
+                    fallback_reason=f"模型 {model} 不支持 medium/low 思考档位，已自动兼容调整为 high 档位。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持自定义思考档位，已按默认开启思考模式执行。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持自定义思考参数，已自动降级为该模型默认模式。",
+                ),
+            ]
+        # high
+        return [
+            _ThinkingCandidate(
+                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "high"},
+                actual_effort="high",
+                fallback_reason=None,
+            ),
+            _ThinkingCandidate(
+                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "max"},
+                actual_effort="high",
+                fallback_reason=f"模型 {model} 已自动映射高思考档位为原生 max 档位执行。",
+            ),
+            _ThinkingCandidate(
+                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
+                actual_effort="fallback_default",
+                fallback_reason=f"模型 {model} 不支持 reasoning_effort=high，已按默认深度思考模式执行。",
+            ),
+            _ThinkingCandidate(
+                extra_kwargs={},
+                actual_effort="fallback_default",
+                fallback_reason=f"模型 {model} 不支持自定义思考参数，已自动降级为该模型默认模式。",
+            ),
+        ]
+
+    # 2. Google Gemini (OpenAI-compatible endpoint)
+    if config.provider == "gemini":
+        mapped = "none" if effort == "off" else effort
+        return [
+            _ThinkingCandidate(
+                extra_kwargs={"reasoning_effort": mapped},
+                actual_effort=effort,
+                fallback_reason=None,
+            ),
+            _ThinkingCandidate(
+                extra_kwargs={},
+                actual_effort="fallback_default",
+                fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort），后端已自动降级为该模型默认模式。",
+            ),
+        ]
+
+    # 3. DeepSeek API
+    if config.provider == "deepseek":
+        if effort == "off":
+            if is_reasoner:
+                return [
+                    _ThinkingCandidate(
+                        extra_kwargs={},
+                        actual_effort="model_default",
+                        fallback_reason=f"模型 {model} 为常开推理模型，不支持关闭思考，已按该模型默认推理模式执行。",
+                    )
+                ]
+            return [
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
+                    actual_effort="off",
+                    fallback_reason=None,
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={},
+                    actual_effort="off",
+                    fallback_reason=None,
+                ),
+            ]
+        return [
+            _ThinkingCandidate(
+                extra_kwargs={"reasoning_effort": effort},
+                actual_effort=effort,
+                fallback_reason=None,
+            ),
+            _ThinkingCandidate(
+                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
+                actual_effort="model_default",
+                fallback_reason=f"模型 {model} 不支持细粒度 reasoning_effort={effort}，已通过 thinking=enabled 开启模型默认思考。",
+            ),
+            _ThinkingCandidate(
+                extra_kwargs={},
+                actual_effort="fallback_default",
+                fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort），后端已自动降级为该模型默认模式。",
+            ),
+        ]
+
+    # 4. Generic OpenAI-compatible endpoints
+    if effort == "off":
+        return [_ThinkingCandidate(extra_kwargs={}, actual_effort="off", fallback_reason=None)]
+    return [
+        _ThinkingCandidate(
+            extra_kwargs={"reasoning_effort": effort},
+            actual_effort=effort,
+            fallback_reason=None,
+        ),
+        _ThinkingCandidate(
+            extra_kwargs={},
+            actual_effort="fallback_default",
+            fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort），后端已自动降级为该模型默认模式。",
+        ),
+    ]
+
+
+def _is_bad_request_error(exc: Exception) -> bool:
+    status_code = getattr(exc, "status_code", None)
+    if status_code == 400:
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "reasoning_effort",
+            "reasoning effort",
+            "thinking",
+            "stream_options",
+            "response_format",
+            "unsupported parameter",
+            "unknown field",
+            "invalid_request_error",
+            "unrecognized request argument",
+            "extra_forbidden",
+            "error code: 400",
+        )
+    )
+
+
+async def _is_cancelled(cancel_check: Callable[[], Awaitable[bool] | bool] | None) -> bool:
+    if cancel_check is None:
+        return False
+    res = cancel_check()
+    if inspect.isawaitable(res):
+        return bool(await res)
+    return bool(res)
+
+
+def create_openai_client(config: LLMConfig) -> AsyncOpenAI:
+    """Instantiate AsyncOpenAI using a plain numeric timeout compatible with openai/httpx2."""
+    return AsyncOpenAI(
+        api_key=config.api_key,
+        base_url=config.base_url,
+        max_retries=0,
+        timeout=180.0,
+    )
+
+
+class UnifiedLLMClient:
+    """Unified OpenAI-compatible async streaming client supporting DeepSeek, Gemini, GLM, and custom endpoints."""
+
+    async def complete_json_with_usage(
+        self,
+        *,
+        config: LLMConfig,
+        system_prompt: str,
+        user_prompt: str,
+        images_b64: list[tuple[str, str]] | None = None,
+        temperature: float = 0.2,
+        progress_cb: Callable[[int, int], Any] | None = None,
+        cancel_check: Callable[[], Awaitable[bool] | bool] | None = None,
+    ) -> tuple[dict[str, Any], TokenUsage]:
+        client = create_openai_client(config)
+        try:
+            user_content: Any
+            if config.use_vision and images_b64:
+                parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+                for label, img_data in images_b64:
+                    image_url = img_data if img_data.startswith("data:") else f"data:image/png;base64,{img_data}"
+                    parts.append({"type": "text", "text": f"[视觉参考图: {label}]"})
+                    parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": image_url},
+                        }
+                    )
+                user_content = parts
+            else:
+                user_content = user_prompt
+
+            messages: list[dict[str, Any]] = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ]
+
+            base_kwargs: dict[str, Any] = {
+                "model": config.model,
+                "messages": messages,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+
+            is_reasoner = "reasoner" in config.model.lower()
+            if not is_reasoner:
+                base_kwargs["temperature"] = temperature
+                base_kwargs["response_format"] = {"type": "json_object"}
+
+            candidates = _build_thinking_candidates(config)
+            resp, chosen = await self._create_with_fallback(client, config, base_kwargs, candidates)
+
+            content, usage = await self._consume_response(
+                resp,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
+
+            usage.requested_reasoning_effort = config.reasoning_effort or "medium"
+            usage.actual_reasoning_effort = chosen.actual_effort
+            usage.reasoning_fallback_reason = chosen.fallback_reason
+
+            if not content:
+                raise LLMJsonParseError("模型返回内容为空。")
+            return parse_json_lenient(content), usage
+        except (LLMCallError, AnalysisCancelledError):
+            raise
+        except Exception as exc:
+            detail = _scrub_secret(str(exc), config.api_key)
+            status_code = getattr(exc, "status_code", None)
+            raise LLMCallError(
+                f"调用 {config.provider} ({config.model}) 失败: {detail}",
+                status_code=status_code,
+            ) from exc
+        finally:
+            await client.close()
+
+    async def complete_json(
+        self,
+        *,
+        config: LLMConfig,
+        system_prompt: str,
+        user_prompt: str,
+        images_b64: list[tuple[str, str]] | None = None,
+        temperature: float = 0.2,
+    ) -> dict[str, Any]:
+        parsed, _usage = await self.complete_json_with_usage(
+            config=config,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            images_b64=images_b64,
+            temperature=temperature,
+        )
+        return parsed
+
+    @staticmethod
+    async def _create_with_fallback(
+        client: AsyncOpenAI,
+        config: LLMConfig,
+        base_kwargs: dict[str, Any],
+        candidates: list[_ThinkingCandidate],
+    ) -> tuple[Any, _ThinkingCandidate]:
+        """Try ordered thinking parameter candidates, logging sanitized 400 fallback reasons."""
+        working_base = dict(base_kwargs)
+
+        for idx, cand in enumerate(candidates):
+            attempt_kwargs = dict(working_base)
+            attempt_kwargs.update(cand.extra_kwargs)
+
+            while True:
+                try:
+                    resp = await client.chat.completions.create(**attempt_kwargs)
+                    return resp, cand
+                except Exception as exc:
+                    if not _is_bad_request_error(exc):
+                        raise
+                    msg = str(exc).lower()
+                    safe_summary = _scrub_secret(str(exc), config.api_key)[:260]
+                    # Strip stream_options first if provider explicitly rejects it
+                    if "stream_options" in attempt_kwargs and ("stream_options" in msg or "include_usage" in msg):
+                        logger.warning(
+                            "LLM stream_options fallback (%s / %s): %s",
+                            config.provider,
+                            config.model,
+                            safe_summary,
+                        )
+                        attempt_kwargs.pop("stream_options", None)
+                        working_base.pop("stream_options", None)
+                        continue
+                    # Strip response_format if provider explicitly rejects it
+                    if "response_format" in attempt_kwargs and "response_format" in msg:
+                        logger.warning(
+                            "LLM response_format fallback (%s / %s): %s",
+                            config.provider,
+                            config.model,
+                            safe_summary,
+                        )
+                        attempt_kwargs.pop("response_format", None)
+                        working_base.pop("response_format", None)
+                        continue
+                    # If there is another thinking candidate, log and advance to it
+                    if idx + 1 < len(candidates):
+                        logger.warning(
+                            "LLM thinking candidate fallback (%s / %s, requested=%s, step %d->%d): %s",
+                            config.provider,
+                            config.model,
+                            config.reasoning_effort,
+                            idx,
+                            idx + 1,
+                            safe_summary,
+                        )
+                        break
+                    # On the final candidate, still try stripping stream_options / response_format gracefully
+                    if "stream_options" in attempt_kwargs:
+                        attempt_kwargs.pop("stream_options", None)
+                        working_base.pop("stream_options", None)
+                        continue
+                    if "response_format" in attempt_kwargs:
+                        attempt_kwargs.pop("response_format", None)
+                        working_base.pop("response_format", None)
+                        continue
+                    raise
+
+        raise LLMCallError("所有思考参数兼容方案均未能通过上游校验。")
+
+    @staticmethod
+    async def _consume_response(
+        resp: Any,
+        *,
+        progress_cb: Callable[[int, int], Any] | None = None,
+        cancel_check: Callable[[], Awaitable[bool] | bool] | None = None,
+    ) -> tuple[str, TokenUsage]:
+        """Consume either an async streaming response (with heartbeats & cancellation) or a non-stream completion."""
+        if not hasattr(resp, "__aiter__"):
+            usage = _extract_usage_from_response(resp)
+            content = resp.choices[0].message.content if getattr(resp, "choices", None) else ""
+            return str(content or ""), usage
+
+        content_parts: list[str] = []
+        reasoning_chars = 0
+        content_chars = 0
+        final_usage = TokenUsage()
+        last_report = time.monotonic()
+
+        try:
+            async for chunk in resp:
+                if await _is_cancelled(cancel_check):
+                    raise AnalysisCancelledError("客户端已取消解析")
+
+                chunk_usage = getattr(chunk, "usage", None)
+                if chunk_usage is not None:
+                    final_usage = _extract_usage_from_obj(chunk_usage)
+
+                choices = getattr(chunk, "choices", None)
+                if choices:
+                    delta = getattr(choices[0], "delta", None)
+                    if delta is not None:
+                        r_txt = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
+                        if r_txt:
+                            reasoning_chars += len(str(r_txt))
+                        c_txt = getattr(delta, "content", None) or ""
+                        if c_txt:
+                            c_str = str(c_txt)
+                            content_parts.append(c_str)
+                            content_chars += len(c_str)
+
+                now = time.monotonic()
+                if progress_cb is not None and (now - last_report) >= 2.0:
+                    last_report = now
+                    try:
+                        maybe = progress_cb(reasoning_chars, content_chars)
+                        if inspect.isawaitable(maybe):
+                            await maybe
+                    except Exception:
+                        pass
+        finally:
+            close_fn = getattr(resp, "close", None) or getattr(resp, "aclose", None)
+            if callable(close_fn):
+                try:
+                    maybe_close = close_fn()
+                    if inspect.isawaitable(maybe_close):
+                        await maybe_close
+                except Exception:
+                    pass
+
+        return "".join(content_parts), final_usage

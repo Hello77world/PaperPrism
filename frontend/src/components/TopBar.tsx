@@ -1,0 +1,468 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Coins,
+  Download,
+  Home,
+  Library,
+  Loader2,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  Square,
+} from 'lucide-react';
+import type {
+  ActualSpentInfo,
+  AnalysisStageState,
+  LlmSettings,
+  PaperAnalysisResult,
+  PaperListItem,
+  UsageStats,
+} from '../types';
+import { formatProviderModelLabel, PROVIDER_PRESETS } from '../lib/settings';
+import type { ThemeMode } from '../lib/theme';
+import { ThemeToggle } from './ThemeToggle';
+
+interface TopBarProps {
+  paper: PaperListItem | null;
+  analysis: PaperAnalysisResult | null;
+  actualSpent?: ActualSpentInfo | null;
+  partialMetaTitle?: string;
+  partialPaperType?: string;
+  stageState: AnalysisStageState;
+  termCount: number;
+  termDrawerOpen: boolean;
+  onToggleTermDrawer: () => void;
+  onGoHome: () => void;
+  onOpenHistory: () => void;
+  onReanalyze: () => void;
+  onStopAnalysis: () => void;
+  onExportMarkdown: () => void;
+  onOpenSettings: () => void;
+  settings: LlmSettings;
+  themeMode: ThemeMode;
+  onChangeTheme: (mode: ThemeMode) => void;
+}
+
+const PAPER_TYPE_LABELS: Record<string, { label: string; cls: string }> = {
+  architecture: {
+    label: '网络架构',
+    cls: 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30',
+  },
+  multimodal: {
+    label: '多模态 / VLM',
+    cls: 'bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-500/30',
+  },
+  training_method: {
+    label: '训练 / 对齐方法',
+    cls: 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/30',
+  },
+  theory_or_survey: {
+    label: '理论 / 综述',
+    cls: 'bg-teal-50 dark:bg-teal-500/15 text-teal-800 dark:text-teal-300 border-teal-200 dark:border-teal-500/30',
+  },
+};
+
+export function formatElapsedTime(seconds?: number): string {
+  const s = Math.max(0, Math.floor(seconds ?? 0));
+  if (s >= 60) {
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `已用 ${mins}m ${rem}s`;
+  }
+  return `已用 ${s}s`;
+}
+function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function formatEffortZh(val?: string | null): string {
+  if (!val) return '未记录';
+  switch (val) {
+    case 'off':
+      return '关闭 (off)';
+    case 'low':
+      return '低 (low)';
+    case 'medium':
+      return '中 (medium)';
+    case 'high':
+      return '高 (high)';
+    case 'fallback_default':
+      return '已降级为模型默认';
+    case 'model_default':
+      return '模型默认模式';
+    default:
+      return val;
+  }
+}
+
+function formatCurrencySymbol(currency: string): string {
+  const c = currency.toUpperCase();
+  if (c === 'CNY' || c === 'RMB') return '¥';
+  if (c === 'USD') return '$';
+  if (c === 'EUR') return '€';
+  return `${c} `;
+}
+
+function formatUsageShort(stats: UsageStats): string {
+  if (stats.total_tokens === 0 || stats.pricing_note.includes('内置示例')) {
+    return '示例数据 · 0 消耗';
+  }
+  const tokStr = `${formatTokenCount(stats.total_tokens)} tokens`;
+  if (stats.duration_sec > 0) {
+    const secs = Math.max(1, Math.round(stats.duration_sec));
+    const durStr =
+      secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`;
+    return `${tokStr} · ${durStr}`;
+  }
+  return tokStr;
+}
+
+export function TopBar({
+  paper,
+  analysis,
+  actualSpent,
+  partialMetaTitle,
+  partialPaperType,
+  stageState,
+  termCount,
+  termDrawerOpen,
+  onToggleTermDrawer,
+  onGoHome,
+  onOpenHistory,
+  onReanalyze,
+  onStopAnalysis,
+  onExportMarkdown,
+  onOpenSettings,
+  settings,
+  themeMode,
+  onChangeTheme,
+}: TopBarProps) {
+  const [usageOpen, setUsageOpen] = useState(false);
+  const usageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!usageOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (usageRef.current && !usageRef.current.contains(e.target as globalThis.Node)) {
+        setUsageOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [usageOpen]);
+
+  const displayTitle =
+    analysis?.paper_meta.title || partialMetaTitle || paper?.title || paper?.filename || '';
+  const paperType = analysis?.paper_meta.paper_type || partialPaperType;
+  const typeBadge = paperType
+    ? PAPER_TYPE_LABELS[paperType] || {
+        label: paperType,
+        cls: 'bg-paper-100 dark:bg-slate-800 text-ink-700 dark:text-slate-300 border-paper-200 dark:border-slate-700',
+      }
+    : null;
+
+  const providerPreset = PROVIDER_PRESETS[settings.provider];
+  const usageStats = analysis?.usage_stats ?? null;
+
+  const isReasoningDegraded = Boolean(
+    usageStats &&
+      (usageStats.actual_reasoning_effort === 'fallback_default' ||
+        (usageStats.requested_reasoning_effort &&
+          usageStats.actual_reasoning_effort &&
+          usageStats.actual_reasoning_effort !== usageStats.requested_reasoning_effort))
+  );
+
+  return (
+    <header className="h-[52px] shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-paper-200 dark:border-slate-800 px-3.5 flex items-center justify-between gap-3 z-30">
+      {/* Left: Navigation & Paper Title */}
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={onGoHome}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-white transition-colors shrink-0"
+          title="返回聚合首页"
+        >
+          <Home className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">首页</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenHistory}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-white transition-colors shrink-0"
+          title="切换历史论文"
+        >
+          <Library className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">历史</span>
+        </button>
+
+        <div className="h-4 w-px bg-paper-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+
+        <div className="flex items-center gap-2 min-w-0">
+          <h1
+            className="text-sm font-semibold text-ink-900 dark:text-slate-100 truncate font-serif tracking-tight"
+            title={displayTitle}
+          >
+            {displayTitle}
+          </h1>
+          {typeBadge && (
+            <span
+              className={`hidden xl:inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full border shrink-0 whitespace-nowrap ${typeBadge.cls}`}
+            >
+              {typeBadge.label}
+            </span>
+          )}
+        </div>
+
+        {/* Live SSE stage + Elapsed Time + Stop Button */}
+        {stageState.running && (
+          <div className="ml-2 inline-flex items-center gap-1.5 shrink-0">
+            <div
+              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 text-indigo-800 dark:text-indigo-200 text-xs"
+              title={stageState.message || '正在流式解析...'}
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span className="max-w-[220px] xl:max-w-[280px] truncate">
+                {stageState.message || '正在流式解析...'}
+              </span>
+              {typeof stageState.progress === 'number' && (
+                <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-300 font-semibold shrink-0">
+                  {Math.round(stageState.progress)}%
+                </span>
+              )}
+              <span className="hidden lg:inline font-mono text-[11px] text-indigo-700/85 dark:text-indigo-300/90 border-l border-indigo-200 dark:border-indigo-500/40 pl-2 whitespace-nowrap shrink-0">
+                {formatElapsedTime(stageState.elapsedSec)}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onStopAnalysis}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              title="立即中断本次 AI 解析"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span>停止解析</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Right: Usage Pill + Theme + Actions */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {usageStats && !stageState.running && (
+          <div ref={usageRef} className="relative hidden md:flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setUsageOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                usageOpen
+                  ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/40 text-indigo-900 dark:text-indigo-200'
+                  : 'bg-paper-50 dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+              }`}
+              title="点击查看本次解析精确 Token 消耗与实际生效思考强度"
+            >
+              <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="font-mono">{formatUsageShort(usageStats)}</span>
+              {isReasoningDegraded && (
+                <span className="inline-flex items-center gap-0.5 ml-1 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 text-[10px] font-sans font-semibold leading-none">
+                  <AlertTriangle className="w-2.5 h-2.5" />
+                  思考已降级
+                </span>
+              )}
+            </button>
+
+            {usageOpen && (
+              <div className="absolute right-0 top-full mt-2 w-80 rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl p-3.5 text-xs z-40 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-paper-100 dark:border-slate-800 pb-2">
+                  <span className="font-semibold text-ink-900 dark:text-slate-100">
+                    单次解析消耗与执行明细
+                  </span>
+                  <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-400">
+                    {usageStats.duration_sec.toFixed(1)}s
+                  </span>
+                </div>
+
+                <div className="space-y-1.5 text-[11.5px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink-500 dark:text-slate-400">使用模型</span>
+                    <span
+                      className="font-mono text-ink-900 dark:text-slate-100 truncate max-w-[175px]"
+                      title={usageStats.model}
+                    >
+                      {usageStats.model || usageStats.provider}
+                    </span>
+                  </div>
+
+                  {/* Requested vs Actual Reasoning Effort */}
+                  {(usageStats.requested_reasoning_effort || usageStats.actual_reasoning_effort) && (
+                    <div className="rounded-lg bg-paper-50 dark:bg-slate-800/80 border border-paper-200/80 dark:border-slate-700/80 px-2.5 py-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-ink-500 dark:text-slate-400">请求思考强度</span>
+                        <span className="font-medium text-ink-800 dark:text-slate-200">
+                          {formatEffortZh(usageStats.requested_reasoning_effort)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-ink-500 dark:text-slate-400">实际生效强度</span>
+                        <span
+                          className={`font-semibold ${
+                            isReasoningDegraded
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {formatEffortZh(usageStats.actual_reasoning_effort)}
+                        </span>
+                      </div>
+                      {usageStats.reasoning_fallback_reason && (
+                        <p className="text-[11px] leading-relaxed pt-1 border-t border-paper-200/70 dark:border-slate-700 text-amber-800 dark:text-amber-200">
+                          {usageStats.reasoning_fallback_reason}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-ink-500 dark:text-slate-400">输入 Token</span>
+                    <span className="font-mono text-ink-800 dark:text-slate-200">
+                      {usageStats.prompt_tokens.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-ink-500 dark:text-slate-400">输出 Token</span>
+                    <span className="font-mono text-ink-800 dark:text-slate-200">
+                      {usageStats.completion_tokens.toLocaleString()}
+                    </span>
+                  </div>
+                  {usageStats.reasoning_tokens > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-500 dark:text-slate-400">深度思考 Token</span>
+                      <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                        {usageStats.reasoning_tokens.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  {usageStats.cached_tokens > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-500 dark:text-slate-400">缓存命中 Token</span>
+                      <span className="font-mono text-emerald-700 dark:text-emerald-300">
+                        {usageStats.cached_tokens.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between pt-1 border-t border-paper-100 dark:border-slate-800 font-semibold">
+                    <span className="text-ink-700 dark:text-slate-200">总计 Token</span>
+                    <span className="font-mono text-ink-900 dark:text-slate-100">
+                      {usageStats.total_tokens.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                {actualSpent && paper && actualSpent.paperId === paper.id && (
+                  <div className="rounded-lg bg-emerald-50/85 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30 px-2.5 py-2 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-emerald-900 dark:text-emerald-200 font-medium">
+                        本次余额实扣
+                      </span>
+                      <span className="font-mono font-semibold text-emerald-950 dark:text-emerald-100">
+                        {formatCurrencySymbol(actualSpent.currency)}
+                        {actualSpent.amount < 0.01
+                          ? actualSpent.amount.toFixed(4)
+                          : actualSpent.amount.toFixed(2)}{' '}
+                        {actualSpent.currency}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-emerald-700/85 dark:text-emerald-300/80">
+                      按解析前后接口实时余额差值精确计算
+                    </p>
+                  </div>
+                )}
+
+                <p className="text-[10.5px] text-ink-400 dark:text-slate-400 leading-relaxed">
+                  {usageStats.pricing_note || '仅展示接口返回的精确 Token 统计（费用请以服务商账单为准）。'}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={onReanalyze}
+          disabled={stageState.running || !paper}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          title="使用当前模型强制重新解析"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${stageState.running ? 'animate-spin' : ''}`} />
+          <span className="hidden lg:inline">重新解析</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onExportMarkdown}
+          disabled={!analysis}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+          title="导出 Markdown 笔记"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">导出 MD</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleTermDrawer}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            termDrawerOpen
+              ? 'bg-ink-900 dark:bg-indigo-600 text-white border-ink-900 dark:border-indigo-500'
+              : 'bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 border-paper-200 dark:border-slate-700 hover:bg-paper-100 dark:hover:bg-slate-700'
+          }`}
+          title="展开/折叠术语与数学符号抽屉"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">术语/符号</span>
+          {termCount > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none ${
+                termDrawerOpen
+                  ? 'bg-white/20 text-white'
+                  : 'bg-paper-200 dark:bg-slate-700 text-ink-700 dark:text-slate-200'
+              }`}
+            >
+              {termCount}
+            </span>
+          )}
+        </button>
+
+        <ThemeToggle mode={themeMode} onChange={onChangeTheme} />
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700 transition-colors"
+          title={`模型与 API Key 设置（${providerPreset.name}${
+            settings.model ? ` · ${settings.model}` : ''
+          }${
+            settings.provider === 'openai_compatible' && settings.baseUrl
+              ? ` · ${settings.baseUrl}`
+              : ''
+          }）`}
+        >
+          {settings.provider === 'gemini' ? (
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          ) : (
+            <Settings2 className="w-3.5 h-3.5 text-ink-500 dark:text-slate-400 shrink-0" />
+          )}
+          <span className="hidden xl:inline max-w-[200px] truncate">
+            {formatProviderModelLabel(settings)}
+          </span>
+          <span className="xl:hidden">设置</span>
+        </button>
+      </div>
+    </header>
+  );
+}

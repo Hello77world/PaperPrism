@@ -1,0 +1,1232 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from backend.config import get_figures_dir
+from backend.parsers.pymupdf_parser import load_figure_images_base64, render_pages_to_base64
+from backend.pipeline.prompts import (
+    CRITIC_GRAPH_SYSTEM_PROMPT,
+    GRAPH_EDIT_SYSTEM_PROMPT,
+    STAGE1_SYSTEM_PROMPT,
+    STAGE2_SYSTEM_PROMPT,
+    build_critic_graph_user_prompt,
+    build_graph_edit_user_prompt,
+    build_stage1_user_prompt,
+    build_stage2_user_prompt,
+)
+from backend.schemas import (
+    ArchEdge,
+    ArchNode,
+    ArchitectureGraph,
+    GlossaryItem,
+    InnovationItem,
+    PaperAnalysisResult,
+    PaperMeta,
+    UsageStats,
+)
+from backend.services.diagnostics import diag_pdf_empty_text
+from backend.services.llm_client import (
+    AnalysisCancelledError,
+    LLMConfig,
+    TokenUsage,
+    UnifiedLLMClient,
+    estimate_usage_stats,
+)
+from backend.storage import db
+
+
+# Default client instance (can be monkeypatched in tests)
+default_llm_client = UnifiedLLMClient()
+
+_GENERIC_BANNED_TERMS = {
+    "mlp",
+    "softmax",
+    "relu",
+    "gelu",
+    "silu",
+    "adam",
+    "adamw",
+    "sgd",
+    "dropout",
+    "batchnorm",
+    "batch normalization",
+    "layernorm",
+    "layer normalization",
+    "backpropagation",
+    "gradient descent",
+    "cnn",
+    "rnn",
+    "lstm",
+    "gpu",
+    "tpu",
+    "pytorch",
+    "cross-entropy",
+    "cross entropy",
+}
+
+_VALID_PAPER_TYPES = {"architecture", "multimodal", "training_method", "theory_or_survey"}
+_VALID_DIAGRAM_MODES = {"network_architecture", "training_pipeline", "method_flow"}
+_VALID_DIFF_TAGS = {"backbone", "proposed", "modified", "loss", "io"}
+_VALID_PARAM_STATES = {"trainable", "frozen", "none"}
+_VALID_EDGE_KINDS = {"flow", "skip", "cross", "loss"}
+_VALID_INNOVATION_STATUS = {"verified", "unverified"}
+_VALID_GLOSSARY_KINDS = {"paper_term", "symbol"}
+
+_SEC_RE_ABSTRACT = re.compile(r"^(?:\d+\.?\s+)?abstract\b", re.IGNORECASE)
+_SEC_RE_INTRO = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?introduction\b", re.IGNORECASE)
+_SEC_RE_RELATED = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:related\s+work|prior\s+work|literature|background)\b", re.IGNORECASE)
+_SEC_RE_METHOD = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:method|methodology|approach|architecture|model|framework|"
+    r"proposed|algorithm|formulation|preliminaries|design|pipeline|training|overview)\b",
+    re.IGNORECASE,
+)
+_SEC_RE_EXPERIMENTS = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:experiments?|experimental|evaluation|results?|ablation|analysis|benchmarks?|empirical)\b",
+    re.IGNORECASE,
+)
+_SEC_RE_CONCLUSION = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:conclusion|concluding|limitations?|discussion|broader\s+impact|future\s+work)\b",
+    re.IGNORECASE,
+)
+_SEC_RE_REFERENCES = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:references|bibliography|acknowledg(?:e)?ments?)\b", re.IGNORECASE)
+_SEC_RE_APPENDIX = re.compile(r"^(?:appendix|supplementary)\b", re.IGNORECASE)
+
+
+def format_sse(event: str, data: dict[str, Any]) -> str:
+    payload = json.dumps(data, ensure_ascii=False)
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
+def _block_sort_key(b: dict[str, Any]) -> tuple[int, int, int]:
+    bid = str(b.get("block_id", ""))
+    is_table = 1 if "_t" in bid else 0
+    m = re.search(r"_[bt](\d+)$", bid)
+    idx = int(m.group(1)) if m else 0
+    return (int(b.get("page", 1)), is_table, idx)
+
+
+def _classify_heading_role(heading_text: str) -> str:
+    txt = heading_text.strip()
+    if _SEC_RE_REFERENCES.match(txt):
+        return "references"
+    if _SEC_RE_APPENDIX.match(txt):
+        return "appendix"
+    if _SEC_RE_ABSTRACT.match(txt):
+        return "front"
+    if _SEC_RE_INTRO.match(txt):
+        return "intro"
+    if _SEC_RE_RELATED.match(txt):
+        return "related"
+    if _SEC_RE_EXPERIMENTS.match(txt):
+        return "experiments"
+    if _SEC_RE_CONCLUSION.match(txt):
+        return "conclusion"
+    if _SEC_RE_METHOD.match(txt):
+        return "method"
+    return "other"
+
+
+def _format_block_line(b: dict[str, Any]) -> str:
+    return f"[{b['block_id']}] ({b.get('type', 'text')}) {str(b.get('text', '')).strip()}"
+
+
+def _partition_blocks_by_role(blocks: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    ordered = sorted(blocks.values(), key=_block_sort_key)
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "front": [],
+        "intro": [],
+        "related": [],
+        "method": [],
+        "experiments": [],
+        "conclusion": [],
+        "appendix": [],
+        "references": [],
+    }
+
+    current_role = "front"
+    for b in ordered:
+        text = str(b.get("text", "")).strip()
+        if not text:
+            continue
+        btype = str(b.get("type", "text"))
+
+        if btype == "heading":
+            detected = _classify_heading_role(text)
+            if detected != "other":
+                current_role = detected
+            elif current_role == "front":
+                # Numbered section after front matter defaults to method if not matched earlier
+                if re.match(r"^[234]\b", text):
+                    current_role = "method"
+
+        # Tables and Table captions are critical evidence for ablation verification:
+        # route them to experiments unless clearly in method/front
+        if btype == "table" and current_role not in ("experiments", "method"):
+            buckets["experiments"].append(b)
+        else:
+            buckets[current_role].append(b)
+
+    return buckets
+
+
+def _take_within_budget(items: list[dict[str, Any]], char_budget: int) -> tuple[list[str], int]:
+    lines: list[str] = []
+    used = 0
+    for b in items:
+        line = _format_block_line(b)
+        cost = len(line) + 1
+        if used + cost > char_budget:
+            if not lines and char_budget > 80:
+                lines.append(line[: char_budget - 4] + "...")
+                used = char_budget
+            break
+        lines.append(line)
+        used += cost
+    return lines, used
+
+
+def _assemble_role_budgeted_context(
+    blocks: dict[str, dict[str, Any]],
+    *,
+    role_groups: list[tuple[str, list[str], float]],
+    max_chars: int,
+) -> str:
+    """Assemble context using role budgets; short papers pass through cleanly, long papers keep Method + Experiments/Tables."""
+    buckets = _partition_blocks_by_role(blocks)
+
+    # Fast path: if all non-reference blocks already fit in max_chars, keep full natural reading order
+    non_ref_blocks = [
+        b
+        for role in ("front", "intro", "related", "method", "experiments", "conclusion", "appendix")
+        for b in buckets[role]
+    ]
+    non_ref_blocks.sort(key=_block_sort_key)
+    full_lines = [_format_block_line(b) for b in non_ref_blocks]
+    full_len = sum(len(x) + 1 for x in full_lines)
+    if full_len <= max_chars:
+        return "\n".join(full_lines)
+
+    # Budgeted path: distribute character budgets across role groups and recycle surplus
+    group_blocks: list[tuple[str, list[dict[str, Any]], float]] = []
+    for title, roles, ratio in role_groups:
+        merged: list[dict[str, Any]] = []
+        for r in roles:
+            merged.extend(buckets.get(r, []))
+        merged.sort(key=_block_sort_key)
+        group_blocks.append((title, merged, ratio))
+
+    # First pass: compute exact raw length of each group to reallocate unused quota
+    raw_lens = [sum(len(_format_block_line(b)) + 1 for b in blks) for _, blks, _ in group_blocks]
+    initial_budgets = [int(max_chars * ratio) for _, _, ratio in group_blocks]
+
+    surplus = 0
+    needs_more: list[int] = []
+    allocated = list(initial_budgets)
+    for i, (rlen, bud) in enumerate(zip(raw_lens, initial_budgets)):
+        if rlen < bud:
+            surplus += bud - rlen
+            allocated[i] = rlen
+        elif rlen > bud:
+            needs_more.append(i)
+
+    if surplus > 0 and needs_more:
+        share_total = sum(group_blocks[i][2] for i in needs_more) or 1.0
+        for i in needs_more:
+            allocated[i] += int(surplus * (group_blocks[i][2] / share_total))
+
+    sections_out: list[str] = []
+    for (title, blks, _ratio), budget in zip(group_blocks, allocated):
+        if not blks or budget <= 0:
+            continue
+        lines, _ = _take_within_budget(blks, budget)
+        if lines:
+            sections_out.append(f"=== {title} ===")
+            sections_out.extend(lines)
+            if len(lines) < len(blks):
+                sections_out.append(f"...[{title} 已按配额保留前 {len(lines)}/{len(blks)} 个核心区块]...")
+
+    if buckets["related"]:
+        sections_out.append(f"...[Related Work 共 {len(buckets['related'])} 个区块已折叠以优先保留方法与消融实验]...")
+
+    return "\n".join(sections_out)
+
+
+def build_stage1_context(blocks: dict[str, dict[str, Any]], max_chars: int = 36000) -> str:
+    """Stage 1 context prioritizes Abstract + Intro + Method + Conclusion (folding Related Work & References)."""
+    return _assemble_role_budgeted_context(
+        blocks,
+        role_groups=[
+            ("Abstract & Introduction", ["front", "intro"], 0.30),
+            ("Method & Core Formulation", ["method"], 0.45),
+            ("Experiments & Conclusion", ["experiments", "conclusion"], 0.25),
+        ],
+        max_chars=max_chars,
+    )
+
+
+def build_stage2_context(blocks: dict[str, dict[str, Any]], max_chars: int = 44000) -> str:
+    """Stage 2 context strictly budgets Method 55% + Experiments/Ablation/Tables 30% + Intro/Conclusion 15%."""
+    return _assemble_role_budgeted_context(
+        blocks,
+        role_groups=[
+            ("Introduction & Conclusion", ["front", "intro", "conclusion"], 0.15),
+            ("Method & Architecture", ["method"], 0.55),
+            ("Experiments, Ablations & Tables", ["experiments", "appendix"], 0.30),
+        ],
+        max_chars=max_chars,
+    )
+
+
+def build_paper_context(blocks: dict[str, dict[str, Any]], max_chars: int = 44000) -> str:
+    """Backward-compatible alias for Stage 2 section-budgeted paper context."""
+    return build_stage2_context(blocks, max_chars=max_chars)
+
+
+def _find_fallback_anchor(
+    query_terms: list[str],
+    blocks: dict[str, dict[str, Any]],
+    default_anchor: str,
+) -> str:
+    lowered_queries = [q.strip().lower() for q in query_terms if q and len(q.strip()) >= 2]
+    if lowered_queries:
+        for bid, b in blocks.items():
+            txt = str(b.get("text", "")).lower()
+            for q in lowered_queries:
+                if q in txt:
+                    return bid
+    return default_anchor
+
+
+def _filter_anchors(
+    raw_anchors: Any,
+    valid_ids: set[str],
+) -> list[str]:
+    if isinstance(raw_anchors, str):
+        raw_list = [raw_anchors]
+    elif isinstance(raw_anchors, list):
+        raw_list = [str(x).strip() for x in raw_anchors if x is not None]
+    else:
+        raw_list = []
+
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for aid in raw_list:
+        aid = aid.strip("[]() ")
+        if aid in valid_ids and aid not in seen:
+            seen.add(aid)
+            cleaned.append(aid)
+    return cleaned
+
+
+def extract_key_visual_refs(raw: dict[str, Any]) -> list[str]:
+    refs = raw.get("key_visual_refs")
+    if not isinstance(refs, list):
+        return []
+    out: list[str] = []
+    for item in refs:
+        s = str(item or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out[:4]
+
+
+def resolve_visual_pages(
+    *,
+    blocks: dict[str, dict[str, Any]],
+    figures: list[dict[str, Any]],
+    key_visual_refs: list[str],
+    method_pages: list[int],
+    max_pages: int = 3,
+) -> list[int]:
+    """Resolve pages to render for multimodal vision, prioritizing Stage 1 key_visual_refs (e.g. Figure 1, Table 2)."""
+    selected: list[int] = []
+
+    def add_page(p: int) -> None:
+        if p >= 1 and p not in selected:
+            selected.append(p)
+
+    for ref in key_visual_refs:
+        # Match both "Figure 1" and "Fig. 1" / "Table 2" / "Tab. 2"
+        m = re.match(r"^(fig(?:ure)?|tab(?:le)?|alg(?:orithm)?)\.?\s*(\d+)", ref.strip(), re.IGNORECASE)
+        if m:
+            prefix_kind = m.group(1).lower()
+            num = m.group(2)
+            if prefix_kind.startswith("fig"):
+                pat = re.compile(rf"\bfig(?:ure)?\.?\s*{num}\b", re.IGNORECASE)
+            elif prefix_kind.startswith("tab"):
+                pat = re.compile(rf"\btab(?:le)?\.?\s*{num}\b", re.IGNORECASE)
+            else:
+                pat = re.compile(rf"\balg(?:orithm)?\.?\s*{num}\b", re.IGNORECASE)
+        else:
+            pat = re.compile(re.escape(ref.strip()), re.IGNORECASE)
+
+        # 1. Check extracted figure captions first
+        matched = False
+        for fig in figures:
+            cap = str(fig.get("caption") or "")
+            if cap and pat.search(cap):
+                add_page(int(fig.get("page", 1)))
+                matched = True
+                break
+        if matched:
+            continue
+
+        # 2. Check caption / table blocks next
+        for blk in blocks.values():
+            if blk.get("type") in ("caption", "table") and pat.search(str(blk.get("text", ""))):
+                add_page(int(blk.get("page", 1)))
+                matched = True
+                break
+        if matched:
+            continue
+
+        # 3. Check general text mentions as fallback
+        for blk in blocks.values():
+            if pat.search(str(blk.get("text", ""))):
+                add_page(int(blk.get("page", 1)))
+                break
+
+    for mp in method_pages:
+        add_page(int(mp))
+
+    return selected[:max_pages]
+
+
+def sanitize_stage1(
+    raw: dict[str, Any],
+    *,
+    paper_id: str,
+    fallback_title: str,
+    arxiv_id: str | None,
+    blocks: dict[str, dict[str, Any]],
+) -> tuple[PaperMeta, list[GlossaryItem]]:
+    valid_ids = set(blocks.keys())
+    default_anchor = next(iter(blocks.keys()), "p1_b0")
+
+    raw_meta = raw.get("paper_meta") if isinstance(raw.get("paper_meta"), dict) else {}
+    paper_type = str(raw_meta.get("paper_type", "architecture")).strip()
+    if paper_type not in _VALID_PAPER_TYPES:
+        paper_type = "architecture"
+
+    authors_raw = raw_meta.get("authors")
+    if isinstance(authors_raw, list):
+        authors = [str(a).strip() for a in authors_raw if str(a).strip()]
+    elif isinstance(authors_raw, str) and authors_raw.strip():
+        authors = [x.strip() for x in authors_raw.split(",") if x.strip()]
+    else:
+        authors = []
+
+    meta = PaperMeta(
+        id=paper_id,
+        title=str(raw_meta.get("title") or fallback_title).strip() or fallback_title,
+        authors=authors,
+        arxiv_id=raw_meta.get("arxiv_id") or arxiv_id,
+        paper_type=paper_type,  # type: ignore[arg-type]
+        one_line_summary=str(raw_meta.get("one_line_summary") or "未提取到一句话总结").strip(),
+        core_problem=str(raw_meta.get("core_problem") or "未提取到核心问题").strip(),
+        core_method=str(raw_meta.get("core_method") or "未提取到核心方法").strip(),
+    )
+
+    raw_glossary = raw.get("glossary_and_symbols")
+    if not isinstance(raw_glossary, list):
+        raw_glossary = []
+
+    glossary: list[GlossaryItem] = []
+    seen_ids: set[str] = set()
+    seen_terms: set[str] = set()
+
+    for idx, item in enumerate(raw_glossary):
+        if not isinstance(item, dict):
+            continue
+        term = str(item.get("term") or "").strip()
+        if not term:
+            continue
+        term_norm = term.lower()
+        if term_norm in _GENERIC_BANNED_TERMS or term_norm in seen_terms:
+            continue
+        seen_terms.add(term_norm)
+
+        kind = str(item.get("kind") or "paper_term").strip()
+        if kind not in _VALID_GLOSSARY_KINDS:
+            kind = "symbol" if len(term) <= 4 and not term.isalpha() else "paper_term"
+
+        item_id = str(item.get("id") or f"term_{idx + 1}").strip()
+        if not item_id or item_id in seen_ids:
+            item_id = f"term_{idx + 1}"
+        seen_ids.add(item_id)
+
+        raw_anchor = str(item.get("first_anchor") or "").strip("[]() ")
+        if raw_anchor not in valid_ids:
+            raw_anchor = _find_fallback_anchor([term, str(item.get("quote") or "")], blocks, default_anchor)
+
+        glossary.append(
+            GlossaryItem(
+                id=item_id,
+                term=term,
+                kind=kind,  # type: ignore[arg-type]
+                plain_meaning=str(item.get("plain_meaning") or term).strip(),
+                context_meaning=str(item.get("context_meaning") or item.get("plain_meaning") or term).strip(),
+                first_anchor=raw_anchor,
+                quote=(str(item["quote"]).strip() if item.get("quote") else None),
+            )
+        )
+
+    return meta, glossary
+
+
+def sanitize_graph_only(
+    raw_graph_container: dict[str, Any],
+    *,
+    paper_type: str,
+    blocks: dict[str, dict[str, Any]],
+) -> ArchitectureGraph:
+    valid_ids = set(blocks.keys())
+    default_anchor = next(iter(blocks.keys()), "p1_b0")
+
+    raw_graph = (
+        raw_graph_container.get("architecture_graph")
+        if isinstance(raw_graph_container.get("architecture_graph"), dict)
+        else raw_graph_container
+    )
+    if not isinstance(raw_graph, dict):
+        raw_graph = {}
+
+    diagram_mode = str(raw_graph.get("diagram_mode") or "").strip()
+    if diagram_mode not in _VALID_DIAGRAM_MODES:
+        if paper_type == "training_method":
+            diagram_mode = "training_pipeline"
+        elif paper_type == "theory_or_survey":
+            diagram_mode = "method_flow"
+        else:
+            diagram_mode = "network_architecture"
+
+    raw_nodes = raw_graph.get("nodes") if isinstance(raw_graph.get("nodes"), list) else []
+    nodes: list[ArchNode] = []
+    seen_node_ids: set[str] = set()
+
+    for idx, n in enumerate(raw_nodes[:15]):
+        if not isinstance(n, dict):
+            continue
+        nid = str(n.get("id") or f"node_{idx + 1}").strip()
+        if not nid or nid in seen_node_ids:
+            nid = f"node_{idx + 1}"
+        seen_node_ids.add(nid)
+
+        diff_tag = str(n.get("diff_tag") or "backbone").strip()
+        if diff_tag not in _VALID_DIFF_TAGS:
+            diff_tag = "backbone"
+
+        param_state = str(n.get("param_state") or "none").strip().lower()
+        if param_state not in _VALID_PARAM_STATES:
+            param_state = "none"
+
+        group = str(n.get("group") or "").strip()
+        label = str(n.get("label") or nid).strip()
+        anchors = _filter_anchors(n.get("anchor_ids"), valid_ids)
+        if not anchors and valid_ids:
+            anchors = [_find_fallback_anchor([label, str(n.get("quote") or "")], blocks, default_anchor)]
+
+        nodes.append(
+            ArchNode(
+                id=nid,
+                label=label,
+                diff_tag=diff_tag,  # type: ignore[arg-type]
+                group=group,
+                param_state=param_state,  # type: ignore[arg-type]
+                in_shape=str(n.get("in_shape") or "N/A").strip() or "N/A",
+                out_shape=str(n.get("out_shape") or "N/A").strip() or "N/A",
+                formula_ref=(str(n["formula_ref"]).strip() if n.get("formula_ref") else None),
+                summary=str(n.get("summary") or label).strip(),
+                details=(str(n["details"]).strip() if n.get("details") else None),
+                anchor_ids=anchors,
+                quote=(str(n["quote"]).strip() if n.get("quote") else None),
+            )
+        )
+
+    valid_node_ids = {n.id for n in nodes}
+    raw_edges = raw_graph.get("edges") if isinstance(raw_graph.get("edges"), list) else []
+    edges: list[ArchEdge] = []
+    seen_edge_ids: set[str] = set()
+
+    for idx, e in enumerate(raw_edges):
+        if not isinstance(e, dict):
+            continue
+        src = str(e.get("source") or "").strip()
+        tgt = str(e.get("target") or "").strip()
+        if src not in valid_node_ids or tgt not in valid_node_ids or src == tgt:
+            continue
+        eid = str(e.get("id") or f"e_{idx + 1}").strip()
+        if not eid or eid in seen_edge_ids:
+            eid = f"e_{idx + 1}"
+        seen_edge_ids.add(eid)
+
+        kind = str(e.get("kind") or "flow").strip()
+        if kind not in _VALID_EDGE_KINDS:
+            kind = "flow"
+
+        edges.append(
+            ArchEdge(
+                id=eid,
+                source=src,
+                target=tgt,
+                kind=kind,  # type: ignore[arg-type]
+                label=(str(e["label"]).strip() if e.get("label") else None),
+            )
+        )
+
+    return ArchitectureGraph(
+        diagram_title=str(raw_graph.get("diagram_title") or "核心架构与方法流程图").strip(),
+        diagram_mode=diagram_mode,  # type: ignore[arg-type]
+        nodes=nodes,
+        edges=edges,
+    )
+
+
+def sanitize_stage2(
+    raw: dict[str, Any],
+    *,
+    paper_type: str,
+    blocks: dict[str, dict[str, Any]],
+) -> tuple[ArchitectureGraph, list[InnovationItem]]:
+    valid_ids = set(blocks.keys())
+    default_anchor = next(iter(blocks.keys()), "p1_b0")
+
+    graph = sanitize_graph_only(raw, paper_type=paper_type, blocks=blocks)
+    valid_node_ids = {n.id for n in graph.nodes}
+
+    raw_innovs = raw.get("innovations") if isinstance(raw.get("innovations"), list) else []
+    innovations: list[InnovationItem] = []
+    seen_inn_ids: set[str] = set()
+
+    for idx, item in enumerate(raw_innovs):
+        if not isinstance(item, dict):
+            continue
+        iid = str(item.get("id") or f"inn_{idx + 1}").strip()
+        if not iid or iid in seen_inn_ids:
+            iid = f"inn_{idx + 1}"
+        seen_inn_ids.add(iid)
+
+        status = str(item.get("status") or "unverified").strip()
+        if status not in _VALID_INNOVATION_STATUS:
+            status = "unverified"
+
+        title = str(item.get("title") or f"创新点 {idx + 1}").strip()
+        claim_anchors = _filter_anchors(item.get("claim_anchors"), valid_ids)
+        if not claim_anchors and valid_ids:
+            claim_anchors = [_find_fallback_anchor([title, str(item.get("quote") or "")], blocks, default_anchor)]
+        ablation_anchors = _filter_anchors(item.get("ablation_anchors"), valid_ids)
+
+        raw_rel = item.get("related_node_ids")
+        if isinstance(raw_rel, list):
+            rel_nodes = [str(x).strip() for x in raw_rel if str(x).strip() in valid_node_ids]
+        else:
+            rel_nodes = []
+
+        ablation_evidence = str(item.get("ablation_evidence") or "原文未提供独立消融实验数据").strip()
+        verification_reason = str(item.get("verification_reason") or "").strip()
+        if not verification_reason:
+            if status == "verified":
+                verification_reason = "原文实验或消融表格提供了针对该创新点的定量对照数据，证据充分。"
+            else:
+                verification_reason = "原文未提供针对该创新点的独立消融对照实验，建议精读时重点核查证据充分性。"
+
+        innovations.append(
+            InnovationItem(
+                id=iid,
+                title=title,
+                claim=str(item.get("claim") or title).strip(),
+                diff_from_baseline=str(item.get("diff_from_baseline") or "未说明与基线的差异").strip(),
+                related_node_ids=rel_nodes,
+                ablation_evidence=ablation_evidence,
+                limitations_or_cost=(str(item["limitations_or_cost"]).strip() if item.get("limitations_or_cost") else None),
+                status=status,  # type: ignore[arg-type]
+                verification_reason=verification_reason,
+                claim_anchors=claim_anchors,
+                ablation_anchors=ablation_anchors,
+                quote=(str(item["quote"]).strip() if item.get("quote") else None),
+            )
+        )
+
+    return graph, innovations
+
+
+def inspect_graph_topology_issues(graph: ArchitectureGraph, dropped_edge_count: int = 0) -> list[str]:
+    """Detect topology or layout defects that warrant 1 lightweight Critic repair pass."""
+    issues: list[str] = []
+    node_count = len(graph.nodes)
+    if node_count == 0:
+        return ["架构图缺少任何节点"]
+
+    if node_count > 12:
+        issues.append(f"节点过多（{node_count} 个，超过 12 个上限），请合并碎微层到 6-10 个宏观模块。")
+
+    connected_ids: set[str] = set()
+    for e in graph.edges:
+        connected_ids.add(e.source)
+        connected_ids.add(e.target)
+    isolated = [n.id for n in graph.nodes if n.id not in connected_ids]
+    if node_count >= 2 and isolated:
+        issues.append(f"存在孤立无连边节点：{', '.join(isolated[:5])}，请接入主数据流或合并到相关模块。")
+
+    if dropped_edge_count > 0:
+        issues.append(f"初版存在 {dropped_edge_count} 条引用了不存在节点 ID 的断链边，请检查连通性。")
+
+    missing_group_count = sum(1 for n in graph.nodes if not (n.group or "").strip())
+    if node_count >= 4 and missing_group_count > node_count / 2:
+        issues.append("超过半数节点缺少宏观阶段分组 `group`，请将全图归纳为 2-4 个清晰阶段分组。")
+
+    return issues
+
+
+async def _call_client_with_usage(
+    client: Any,
+    *,
+    config: LLMConfig,
+    system_prompt: str,
+    user_prompt: str,
+    images_b64: list[tuple[str, str]] | None = None,
+    progress_cb: Any = None,
+    cancel_check: Any = None,
+) -> tuple[dict[str, Any], TokenUsage]:
+    if hasattr(client, "complete_json_with_usage"):
+        import inspect
+
+        sig = inspect.signature(client.complete_json_with_usage)
+        extra: dict[str, Any] = {}
+        if "progress_cb" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            extra["progress_cb"] = progress_cb
+        if "cancel_check" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            extra["cancel_check"] = cancel_check
+        return await client.complete_json_with_usage(
+            config=config,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            images_b64=images_b64,
+            **extra,
+        )
+    data = await client.complete_json(
+        config=config,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        images_b64=images_b64,
+    )
+    return data, TokenUsage()
+
+
+async def _check_disconnected(cancel_check: Any) -> bool:
+    if cancel_check is None:
+        return False
+    import inspect
+
+    res = cancel_check()
+    if inspect.isawaitable(res):
+        return bool(await res)
+    return bool(res)
+
+
+def _format_heartbeat_message(stage_label: str, reasoning_chars: int, content_chars: int) -> str:
+    if reasoning_chars > 0 and content_chars > 0:
+        return f"{stage_label} 正在输出结构化结果（已思考 {reasoning_chars:,} 字 / 已输出 {content_chars:,} 字）..."
+    if reasoning_chars > 0:
+        return f"{stage_label} 正在深度思考中（已思考 {reasoning_chars:,} 字）..."
+    if content_chars > 0:
+        return f"{stage_label} 正在生成结构化结果（已输出 {content_chars:,} 字）..."
+    return f"{stage_label} 正在等待模型首字响应..."
+
+
+def _token_usage_to_dict(u: TokenUsage) -> dict[str, Any]:
+    return {
+        "prompt_tokens": u.prompt_tokens,
+        "completion_tokens": u.completion_tokens,
+        "reasoning_tokens": u.reasoning_tokens,
+        "cached_tokens": u.cached_tokens,
+        "total_tokens": u.total_tokens,
+        "requested_reasoning_effort": u.requested_reasoning_effort,
+        "actual_reasoning_effort": u.actual_reasoning_effort,
+        "reasoning_fallback_reason": u.reasoning_fallback_reason,
+    }
+
+
+def _token_usage_from_dict(d: Any) -> TokenUsage:
+    if not isinstance(d, dict):
+        return TokenUsage()
+    return TokenUsage(
+        prompt_tokens=int(d.get("prompt_tokens") or 0),
+        completion_tokens=int(d.get("completion_tokens") or 0),
+        reasoning_tokens=int(d.get("reasoning_tokens") or 0),
+        cached_tokens=int(d.get("cached_tokens") or 0),
+        total_tokens=int(d.get("total_tokens") or 0),
+        requested_reasoning_effort=str(d.get("requested_reasoning_effort") or ""),
+        actual_reasoning_effort=str(d.get("actual_reasoning_effort") or ""),
+        reasoning_fallback_reason=d.get("reasoning_fallback_reason"),
+    )
+
+
+async def _run_stage_streaming(
+    client: Any,
+    *,
+    config: LLMConfig,
+    system_prompt: str,
+    user_prompt: str,
+    images_b64: list[tuple[str, str]] | None = None,
+    stage_name: str,
+    stage_label: str,
+    base_progress: int,
+    cancel_check: Any = None,
+) -> AsyncIterator[tuple[str, Any]]:
+    """Run an LLM call while yielding live SSE heartbeat stage events and respecting client cancellation."""
+    hb_queue: asyncio.Queue[str] = asyncio.Queue()
+
+    def on_progress(reasoning_chars: int, content_chars: int) -> None:
+        hb_queue.put_nowait(_format_heartbeat_message(stage_label, reasoning_chars, content_chars))
+
+    task = asyncio.create_task(
+        _call_client_with_usage(
+            client,
+            config=config,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            images_b64=images_b64,
+            progress_cb=on_progress,
+            cancel_check=cancel_check,
+        )
+    )
+
+    try:
+        while not task.done():
+            if await _check_disconnected(cancel_check):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise AnalysisCancelledError("用户已手动停止解析")
+            try:
+                hb_msg = await asyncio.wait_for(hb_queue.get(), timeout=0.3)
+                yield (
+                    "sse",
+                    format_sse(
+                        "stage",
+                        {
+                            "stage": stage_name,
+                            "message": hb_msg,
+                            "progress": base_progress,
+                        },
+                    ),
+                )
+            except asyncio.TimeoutError:
+                continue
+
+        result = await task
+        yield ("result", result)
+    except asyncio.CancelledError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise AnalysisCancelledError("用户已手动停止解析") from None
+
+
+async def analyze_paper_stream(
+    *,
+    paper_record: dict[str, Any],
+    llm_config: LLMConfig,
+    language: str = "zh",
+    resume: bool = True,
+    force: bool = False,
+    cancel_check: Any = None,
+    llm_client: UnifiedLLMClient | None = None,
+) -> AsyncIterator[str]:
+    """Run two-stage structured extraction (+ Stage 1 checkpoint resume, heartbeats, cancellation & Critic repair)."""
+    client = llm_client or default_llm_client
+    paper_id = paper_record["id"]
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    figures: list[dict[str, Any]] = paper_record.get("figures") or []
+    method_pages: list[int] = paper_record.get("method_pages") or [1]
+    pdf_path = Path(paper_record["pdf_path"])
+    had_full_analysis = paper_record.get("analysis") is not None
+
+    if not blocks and not llm_config.use_vision:
+        db.update_status(paper_id, "error")
+        yield format_sse("error", diag_pdf_empty_text().model_dump())
+        return
+
+    start_ts = time.perf_counter()
+    total_usage = TokenUsage()
+    fallback_notified = False
+    stage1_saved = False
+
+    existing_partial = paper_record.get("partial")
+    can_resume_stage1 = (
+        (not force)
+        and resume
+        and isinstance(existing_partial, dict)
+        and isinstance(existing_partial.get("paper_meta"), dict)
+        and existing_partial.get("provider") == llm_config.provider
+        and existing_partial.get("model") == llm_config.model
+    )
+
+    try:
+        yield format_sse(
+            "stage",
+            {
+                "stage": "preparing",
+                "message": f"正在按章节角色装配上下文（共 {len(blocks)} 个定位区块，使用 {llm_config.provider} / {llm_config.model}）...",
+                "progress": 10,
+            },
+        )
+
+        stage1_context = build_stage1_context(blocks)
+        stage2_context = build_stage2_context(blocks)
+
+        # --- Stage 1: Paper Meta + Glossary & Symbols + Key Visual Refs (or Resume from Checkpoint) ---
+        if can_resume_stage1:
+            assert isinstance(existing_partial, dict)
+            stage1_saved = True
+            yield format_sse(
+                "stage",
+                {
+                    "stage": "stage1",
+                    "message": "检测到同模型 Stage 1 断点，已恢复速览与术语，跳过 Stage 1 直接续跑 Stage 2...",
+                    "progress": 48,
+                },
+            )
+            paper_meta = PaperMeta(**existing_partial["paper_meta"])
+            glossary = [GlossaryItem(**g) for g in (existing_partial.get("glossary_and_symbols") or [])]
+            key_visual_refs = [str(x) for x in (existing_partial.get("key_visual_refs") or [])]
+            total_usage.add(_token_usage_from_dict(existing_partial.get("stage1_usage")))
+        else:
+            if existing_partial is not None:
+                db.clear_partial_analysis(paper_id)
+
+            yield format_sse(
+                "stage",
+                {
+                    "stage": "stage1",
+                    "message": "Stage 1/2：正在提炼论文速览与专有术语/数学符号...",
+                    "progress": 25,
+                },
+            )
+
+            stage1_raw: dict[str, Any] = {}
+            stage1_usage = TokenUsage()
+            async for kind, payload in _run_stage_streaming(
+                client,
+                config=llm_config,
+                system_prompt=STAGE1_SYSTEM_PROMPT,
+                user_prompt=build_stage1_user_prompt(stage1_context, language=language),
+                stage_name="stage1",
+                stage_label="Stage 1/2",
+                base_progress=35,
+                cancel_check=cancel_check,
+            ):
+                if kind == "sse":
+                    yield payload
+                else:
+                    stage1_raw, stage1_usage = payload
+
+            total_usage.add(stage1_usage)
+            if (
+                stage1_usage.reasoning_fallback_reason
+                and stage1_usage.actual_reasoning_effort != stage1_usage.requested_reasoning_effort
+            ):
+                fallback_notified = True
+                yield format_sse(
+                    "stage",
+                    {
+                        "stage": "stage1",
+                        "message": f"思考强度提示：{stage1_usage.reasoning_fallback_reason}",
+                        "progress": 42,
+                    },
+                )
+
+            key_visual_refs = extract_key_visual_refs(stage1_raw)
+            paper_meta, glossary = sanitize_stage1(
+                stage1_raw,
+                paper_id=paper_id,
+                fallback_title=paper_record.get("title") or paper_record.get("filename") or "Untitled Paper",
+                arxiv_id=paper_record.get("arxiv_id"),
+                blocks=blocks,
+            )
+
+            # Persist Stage 1 checkpoint immediately so user can pause/resume without paying twice
+            db.save_partial_analysis(
+                paper_id,
+                {
+                    "paper_meta": paper_meta.model_dump(),
+                    "glossary_and_symbols": [g.model_dump() for g in glossary],
+                    "key_visual_refs": key_visual_refs,
+                    "stage1_usage": _token_usage_to_dict(stage1_usage),
+                    "provider": llm_config.provider,
+                    "model": llm_config.model,
+                },
+                provider=llm_config.provider,
+                model=llm_config.model,
+                title=paper_meta.title,
+                status="partial",
+            )
+            stage1_saved = True
+
+        yield format_sse(
+            "partial",
+            {
+                "stage": "stage1",
+                "paper_meta": paper_meta.model_dump(),
+                "glossary_and_symbols": [g.model_dump() for g in glossary],
+            },
+        )
+
+        if await _check_disconnected(cancel_check):
+            raise AnalysisCancelledError("用户已手动停止解析")
+
+        # --- Stage 2: Architecture Graph + Innovations (with targeted Vision images via to_thread) ---
+        images_b64: list[tuple[str, str]] = []
+        if llm_config.use_vision:
+            fig_dir = get_figures_dir() / paper_id
+            target_pages = resolve_visual_pages(
+                blocks=blocks,
+                figures=figures,
+                key_visual_refs=key_visual_refs,
+                method_pages=method_pages,
+                max_pages=3,
+            )
+            fig_imgs = await asyncio.to_thread(load_figure_images_base64, fig_dir, figures, 2)
+            images_b64.extend(fig_imgs)
+            if pdf_path.exists() and target_pages:
+                rendered = await asyncio.to_thread(render_pages_to_base64, pdf_path, target_pages[:2], 1600, 85)
+                images_b64.extend(rendered)
+            images_b64 = images_b64[:3]
+
+        vision_msg = f"（已附加 {len(images_b64)} 张高清视觉图像）" if images_b64 else "（纯文本精解析模式）"
+        yield format_sse(
+            "stage",
+            {
+                "stage": "stage2",
+                "message": f"Stage 2/2：正在构建分组交互架构图与审稿级创新点核验{vision_msg}...",
+                "progress": 60,
+            },
+        )
+
+        stage2_raw: dict[str, Any] = {}
+        stage2_usage = TokenUsage()
+        async for kind, payload in _run_stage_streaming(
+            client,
+            config=llm_config,
+            system_prompt=STAGE2_SYSTEM_PROMPT,
+            user_prompt=build_stage2_user_prompt(
+                stage2_context,
+                stage1_meta=paper_meta.model_dump(),
+                language=language,
+                has_vision_images=bool(images_b64),
+            ),
+            images_b64=images_b64 if images_b64 else None,
+            stage_name="stage2",
+            stage_label="Stage 2/2",
+            base_progress=72,
+            cancel_check=cancel_check,
+        ):
+            if kind == "sse":
+                yield payload
+            else:
+                stage2_raw, stage2_usage = payload
+
+        total_usage.add(stage2_usage)
+        if (
+            not fallback_notified
+            and stage2_usage.reasoning_fallback_reason
+            and stage2_usage.actual_reasoning_effort != stage2_usage.requested_reasoning_effort
+        ):
+            yield format_sse(
+                "stage",
+                {
+                    "stage": "stage2",
+                    "message": f"思考强度提示：{stage2_usage.reasoning_fallback_reason}",
+                    "progress": 78,
+                },
+            )
+
+        raw_edges_count = (
+            len(stage2_raw.get("architecture_graph", {}).get("edges", []))
+            if isinstance(stage2_raw.get("architecture_graph"), dict)
+            and isinstance(stage2_raw.get("architecture_graph", {}).get("edges"), list)
+            else 0
+        )
+        arch_graph, innovations = sanitize_stage2(
+            stage2_raw,
+            paper_type=paper_meta.paper_type,
+            blocks=blocks,
+        )
+        dropped_edges = max(0, raw_edges_count - len(arch_graph.edges))
+
+        # --- Optional 1-round lightweight Critic self-check with safe rollback ---
+        issues = inspect_graph_topology_issues(arch_graph, dropped_edge_count=dropped_edges)
+        if issues and len(arch_graph.nodes) >= 2:
+            if await _check_disconnected(cancel_check):
+                raise AnalysisCancelledError("用户已手动停止解析")
+            yield format_sse(
+                "stage",
+                {
+                    "stage": "stage2",
+                    "message": "正在执行架构图拓扑自检与结构优化...",
+                    "progress": 84,
+                },
+            )
+            try:
+                critic_raw: dict[str, Any] = {}
+                critic_usage = TokenUsage()
+                async for kind, payload in _run_stage_streaming(
+                    client,
+                    config=llm_config,
+                    system_prompt=CRITIC_GRAPH_SYSTEM_PROMPT,
+                    user_prompt=build_critic_graph_user_prompt(
+                        arch_graph.model_dump(),
+                        issues=issues,
+                        language=language,
+                    ),
+                    stage_name="stage2",
+                    stage_label="拓扑自检",
+                    base_progress=88,
+                    cancel_check=cancel_check,
+                ):
+                    if kind == "sse":
+                        yield payload
+                    else:
+                        critic_raw, critic_usage = payload
+
+                total_usage.add(critic_usage)
+                revised_graph = sanitize_graph_only(
+                    critic_raw,
+                    paper_type=paper_meta.paper_type,
+                    blocks=blocks,
+                )
+                revised_issues = inspect_graph_topology_issues(revised_graph)
+                if (
+                    len(revised_graph.nodes) >= 3
+                    and len(revised_graph.edges) >= 1
+                    and len(revised_issues) <= len(issues)
+                ):
+                    arch_graph = revised_graph
+                    final_node_ids = {n.id for n in arch_graph.nodes}
+                    for inn in innovations:
+                        inn.related_node_ids = [nid for nid in inn.related_node_ids if nid in final_node_ids]
+            except AnalysisCancelledError:
+                raise
+            except Exception:
+                pass
+
+        yield format_sse(
+            "partial",
+            {
+                "stage": "stage2",
+                "architecture_graph": arch_graph.model_dump(),
+                "innovations": [inn.model_dump() for inn in innovations],
+            },
+        )
+
+        duration_sec = time.perf_counter() - start_ts
+        usage_stats = estimate_usage_stats(
+            provider=llm_config.provider,
+            model=llm_config.model,
+            usage=total_usage,
+            duration_sec=duration_sec,
+            requested_reasoning_effort=llm_config.reasoning_effort,
+        )
+
+        result = PaperAnalysisResult(
+            paper_meta=paper_meta,
+            architecture_graph=arch_graph,
+            innovations=innovations,
+            glossary_and_symbols=glossary,
+            usage_stats=usage_stats,
+        )
+
+        yield format_sse(
+            "stage",
+            {
+                "stage": "saving",
+                "message": "正在校验锚点并持久化解析结果...",
+                "progress": 95,
+            },
+        )
+
+        result_dict = result.model_dump()
+        db.save_analysis(
+            paper_id,
+            result_dict,
+            title=paper_meta.title,
+            status="analyzed",
+            provider=llm_config.provider,
+            model=llm_config.model,
+        )
+
+        yield format_sse(
+            "done",
+            {
+                "cached": False,
+                "analysis": result_dict,
+            },
+        )
+    except AnalysisCancelledError:
+        if stage1_saved:
+            db.update_status(paper_id, "partial")
+        else:
+            db.update_status(paper_id, "analyzed" if had_full_analysis else "parsed")
+        return
+
+
+async def edit_architecture_graph(
+    *,
+    paper_record: dict[str, Any],
+    instruction: str,
+    llm_config: LLMConfig,
+    llm_client: UnifiedLLMClient | None = None,
+) -> tuple[ArchitectureGraph, UsageStats]:
+    """Apply an incremental user edit instruction to an existing paper's architecture_graph and persist it."""
+    client = llm_client or default_llm_client
+    paper_id = paper_record["id"]
+    analysis = paper_record.get("analysis")
+    if not isinstance(analysis, dict) or not analysis.get("architecture_graph"):
+        raise ValueError("该论文尚未完成架构图解析，无法执行局部微调。")
+
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    paper_type = str(analysis.get("paper_meta", {}).get("paper_type") or "architecture")
+    current_graph = analysis["architecture_graph"]
+
+    start_ts = time.perf_counter()
+    compact_context = build_stage2_context(blocks, max_chars=24000)
+
+    edited_raw, usage = await _call_client_with_usage(
+        client,
+        config=llm_config,
+        system_prompt=GRAPH_EDIT_SYSTEM_PROMPT,
+        user_prompt=build_graph_edit_user_prompt(
+            current_graph=current_graph,
+            instruction=instruction.strip(),
+            paper_context=compact_context,
+        ),
+    )
+
+    revised_graph = sanitize_graph_only(edited_raw, paper_type=paper_type, blocks=blocks)
+    if not revised_graph.nodes:
+        raise ValueError("模型未返回有效的修订节点列表，已保留原架构图。")
+
+    duration_sec = time.perf_counter() - start_ts
+    usage_stats = estimate_usage_stats(
+        provider=llm_config.provider,
+        model=llm_config.model,
+        usage=usage,
+        duration_sec=duration_sec,
+        requested_reasoning_effort=llm_config.reasoning_effort,
+    )
+
+    # Update SQLite cached analysis (preserve meta, glossary, innovations, updating dangling related_node_ids)
+    updated_analysis = dict(analysis)
+    updated_analysis["architecture_graph"] = revised_graph.model_dump()
+    valid_node_ids = {n.id for n in revised_graph.nodes}
+    if isinstance(updated_analysis.get("innovations"), list):
+        for inn in updated_analysis["innovations"]:
+            if isinstance(inn, dict) and isinstance(inn.get("related_node_ids"), list):
+                inn["related_node_ids"] = [nid for nid in inn["related_node_ids"] if nid in valid_node_ids]
+
+    db.save_analysis(paper_id, updated_analysis, status="analyzed")
+    return revised_graph, usage_stats

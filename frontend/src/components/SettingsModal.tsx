@@ -1,0 +1,1079 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Brain,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  Info,
+  KeyRound,
+  Loader2,
+  Palette,
+  PenLine,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  Wallet,
+  X,
+} from 'lucide-react';
+import type {
+  AccountBalanceResponse,
+  HealthResponse,
+  LlmProvider,
+  LlmSettings,
+  ReasoningEffort,
+  RemoteModelItem,
+} from '../types';
+import {
+  loadAllProviderProfiles,
+  profileToLlmSettings,
+  PROVIDER_PRESETS,
+  REASONING_EFFORT_OPTIONS,
+  saveAllProviderProfiles,
+  type ProviderProfile,
+  type StoredLlmConfig,
+} from '../lib/settings';
+import { fetchAccountBalance, fetchAvailableModels } from '../lib/api';
+import type { ThemeMode } from '../lib/theme';
+import { ThemeToggle } from './ThemeToggle';
+
+interface SettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  settings: LlmSettings;
+  onSave: (next: LlmSettings) => void;
+  health: HealthResponse | null;
+  cachedBalance: AccountBalanceResponse | null;
+  onBalanceLoaded: (balance: AccountBalanceResponse | null) => void;
+  themeMode: ThemeMode;
+  onChangeTheme: (mode: ThemeMode) => void;
+}
+
+const PROVIDER_ORDER: LlmProvider[] = ['gemini', 'deepseek', 'openai_compatible'];
+
+function formatCurrencySymbol(currency: string): string {
+  const c = currency.toUpperCase();
+  if (c === 'CNY' || c === 'RMB') return '¥';
+  if (c === 'USD') return '$';
+  if (c === 'EUR') return '€';
+  return `${c} `;
+}
+
+function normalizeConfigForCompare(cfg: StoredLlmConfig): string {
+  const normProfile = (p: LlmProvider, prof: ProviderProfile) => ({
+    apiKey: prof.apiKey.trim(),
+    baseUrl: prof.baseUrl.trim(),
+    model: prof.model.trim(),
+    useVision: p === 'deepseek' ? false : Boolean(prof.useVision),
+    reasoningEffort: prof.reasoningEffort || 'medium',
+  });
+  return JSON.stringify({
+    activeProvider: cfg.activeProvider,
+    profiles: {
+      gemini: normProfile('gemini', cfg.profiles.gemini),
+      deepseek: normProfile('deepseek', cfg.profiles.deepseek),
+      openai_compatible: normProfile('openai_compatible', cfg.profiles.openai_compatible),
+    },
+  });
+}
+
+function effortLabelZh(effort: ReasoningEffort): string {
+  switch (effort) {
+    case 'off':
+      return '关闭 (off)';
+    case 'low':
+      return '低 (low)';
+    case 'medium':
+      return '中 (medium)';
+    case 'high':
+      return '高 (high)';
+  }
+}
+
+function isGlmModelOrUrl(modelId: string, baseUrl: string): boolean {
+  const m = modelId.trim().toLowerCase();
+  const u = baseUrl.trim().toLowerCase();
+  return m.startsWith('glm-') || u.includes('bigmodel.cn');
+}
+
+function inferModelSupportsThinking(
+  modelId: string,
+  remoteModel: RemoteModelItem | null
+): boolean | null {
+  if (remoteModel) return remoteModel.supports_thinking;
+  const lower = modelId.trim().toLowerCase();
+  if (!lower) return null;
+  if (
+    lower.includes('reasoner') ||
+    lower.includes('thinking') ||
+    lower.includes('gemini-2.5') ||
+    lower.includes('gemini-3') ||
+    lower.startsWith('glm-4.5') ||
+    lower.startsWith('glm-4.6') ||
+    lower.startsWith('glm-4.7') ||
+    lower.startsWith('glm-5') ||
+    lower.startsWith('glm-z1') ||
+    lower.startsWith('deepseek-chat') ||
+    lower.startsWith('deepseek-flash') ||
+    lower.startsWith('deepseek-v3') ||
+    lower.startsWith('deepseek-v4') ||
+    lower.includes('qwen3') ||
+    lower.includes('kimi-k2') ||
+    /(^|[/-])(o1|o3|o4|r1|qwq)([-.\b]|$)/.test(lower)
+  ) {
+    return true;
+  }
+  if (lower.includes('gpt-4o-mini') || lower.includes('gemini-1.5')) {
+    return false;
+  }
+  return null;
+}
+
+export function SettingsModal({
+  open,
+  onClose,
+  settings,
+  onSave,
+  health,
+  cachedBalance,
+  onBalanceLoaded,
+  themeMode,
+  onChangeTheme,
+}: SettingsModalProps) {
+  const [configDraft, setConfigDraft] = useState<StoredLlmConfig>(() => loadAllProviderProfiles());
+  const [initialSnapshotStr, setInitialSnapshotStr] = useState<string>('');
+  const [unsavedPromptOpen, setUnsavedPromptOpen] = useState(false);
+  const [showKey, setShowKey] = useState(false);
+
+  const [remoteModels, setRemoteModels] = useState<RemoteModelItem[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [manualModelMode, setManualModelMode] = useState(false);
+
+  const [balanceData, setBalanceData] = useState<AccountBalanceResponse | null>(null);
+  const [fetchingBalance, setFetchingBalance] = useState(false);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
+
+  const wasOpenRef = useRef(false);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const balanceAbortRef = useRef<AbortController | null>(null);
+  const modelSeqRef = useRef(0);
+  const balanceSeqRef = useRef(0);
+  const lastFetchedSigRef = useRef<string>('');
+  const lastBalanceSigRef = useRef<string>('');
+
+  const draft: LlmSettings = useMemo(
+    () =>
+      profileToLlmSettings(
+        configDraft.activeProvider,
+        configDraft.profiles[configDraft.activeProvider]
+      ),
+    [configDraft]
+  );
+
+  const updateActiveProfile = useCallback(
+    (updater: (prev: ProviderProfile) => ProviderProfile) => {
+      setConfigDraft((prev) => ({
+        ...prev,
+        profiles: {
+          ...prev.profiles,
+          [prev.activeProvider]: updater(prev.profiles[prev.activeProvider]),
+        },
+      }));
+    },
+    []
+  );
+
+  const hasMatchingEnvKey =
+    (draft.provider === 'gemini' && Boolean(health?.has_env_gemini)) ||
+    (draft.provider === 'deepseek' && Boolean(health?.has_env_deepseek));
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const loaded = loadAllProviderProfiles();
+      loaded.activeProvider = settings.provider;
+      loaded.profiles[settings.provider] = {
+        apiKey: settings.apiKey,
+        baseUrl: settings.baseUrl,
+        model: settings.model,
+        useVision: settings.provider === 'deepseek' ? false : settings.useVision,
+        reasoningEffort: settings.reasoningEffort || 'medium',
+      };
+      setConfigDraft(loaded);
+      setInitialSnapshotStr(normalizeConfigForCompare(loaded));
+      setUnsavedPromptOpen(false);
+      setShowKey(false);
+      setFetchError(null);
+      setRemoteModels([]);
+      setManualModelMode(false);
+      setBalanceError(null);
+      setBalanceData(
+        cachedBalance && cachedBalance.provider === settings.provider ? cachedBalance : null
+      );
+      lastFetchedSigRef.current = '';
+      lastBalanceSigRef.current = '';
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      fetchAbortRef.current?.abort();
+      balanceAbortRef.current?.abort();
+      modelSeqRef.current += 1;
+      balanceSeqRef.current += 1;
+    }
+  }, [open, settings, cachedBalance]);
+
+  const isDirty = useMemo(() => {
+    if (!initialSnapshotStr) return false;
+    return normalizeConfigForCompare(configDraft) !== initialSnapshotStr;
+  }, [configDraft, initialSnapshotStr]);
+
+  useEffect(() => {
+    if (!isDirty && unsavedPromptOpen) {
+      setUnsavedPromptOpen(false);
+    }
+  }, [isDirty, unsavedPromptOpen]);
+
+  const handleRequestClose = useCallback(() => {
+    if (isDirty) {
+      setUnsavedPromptOpen(true);
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (unsavedPromptOpen) {
+          setUnsavedPromptOpen(false);
+        } else {
+          handleRequestClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, unsavedPromptOpen, handleRequestClose]);
+
+  const loadModels = useCallback(
+    async (
+      target: Pick<LlmSettings, 'provider' | 'apiKey' | 'baseUrl'>,
+      force = false
+    ) => {
+      const sig = `${target.provider}|${target.apiKey.trim()}|${target.baseUrl.trim()}`;
+      if (!force && sig === lastFetchedSigRef.current) return;
+
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+      const reqSeq = ++modelSeqRef.current;
+
+      setFetchingModels(true);
+      setFetchError(null);
+
+      try {
+        const res = await fetchAvailableModels(target, controller.signal);
+        if (controller.signal.aborted || reqSeq !== modelSeqRef.current) return;
+        lastFetchedSigRef.current = sig;
+        setRemoteModels(res.models || []);
+
+        if (res.models && res.models.length > 0) {
+          setConfigDraft((prev) => {
+            if (prev.activeProvider !== target.provider) return prev;
+            const curProfile = prev.profiles[target.provider];
+            const exists = res.models.some((m) => m.id === curProfile.model);
+            if (exists || curProfile.model.trim()) return prev;
+            const preferred = res.models[0];
+            return {
+              ...prev,
+              profiles: {
+                ...prev.profiles,
+                [target.provider]: {
+                  ...curProfile,
+                  model: preferred.id,
+                },
+              },
+            };
+          });
+        }
+      } catch (err) {
+        if (controller.signal.aborted || reqSeq !== modelSeqRef.current) return;
+        setRemoteModels([]);
+        setFetchError(err instanceof Error ? err.message : '拉取模型列表失败');
+      } finally {
+        if (!controller.signal.aborted && reqSeq === modelSeqRef.current) {
+          setFetchingModels(false);
+        }
+      }
+    },
+    []
+  );
+
+  const loadBalance = useCallback(
+    async (
+      target: Pick<LlmSettings, 'provider' | 'apiKey' | 'baseUrl'>,
+      force = false
+    ) => {
+      const sig = `${target.provider}|${target.apiKey.trim()}|${target.baseUrl.trim()}`;
+      if (!force && sig === lastBalanceSigRef.current) return;
+
+      balanceAbortRef.current?.abort();
+      const controller = new AbortController();
+      balanceAbortRef.current = controller;
+      const reqSeq = ++balanceSeqRef.current;
+
+      setFetchingBalance(true);
+      setBalanceError(null);
+
+      try {
+        const res = await fetchAccountBalance(target, controller.signal);
+        if (controller.signal.aborted || reqSeq !== balanceSeqRef.current) return;
+        lastBalanceSigRef.current = sig;
+        setBalanceData(res);
+        onBalanceLoaded(res);
+      } catch (err) {
+        if (controller.signal.aborted || reqSeq !== balanceSeqRef.current) return;
+        setBalanceData(null);
+        setBalanceError(err instanceof Error ? err.message : '余额查询失败');
+      } finally {
+        if (!controller.signal.aborted && reqSeq === balanceSeqRef.current) {
+          setFetchingBalance(false);
+        }
+      }
+    },
+    [onBalanceLoaded]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const canFetch = Boolean(draft.apiKey.trim()) || hasMatchingEnvKey;
+    if (!canFetch) {
+      fetchAbortRef.current?.abort();
+      balanceAbortRef.current?.abort();
+      modelSeqRef.current += 1;
+      balanceSeqRef.current += 1;
+      setFetchingModels(false);
+      setFetchingBalance(false);
+      setRemoteModels([]);
+      setFetchError(null);
+      setBalanceData(null);
+      setBalanceError(null);
+      lastFetchedSigRef.current = '';
+      lastBalanceSigRef.current = '';
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const target = {
+        provider: draft.provider,
+        apiKey: draft.apiKey,
+        baseUrl: draft.baseUrl,
+      };
+      loadModels(target, false);
+      loadBalance(target, false);
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [open, draft.provider, draft.apiKey, draft.baseUrl, hasMatchingEnvKey, loadModels, loadBalance]);
+
+  if (!open) return null;
+
+  const currentPreset = PROVIDER_PRESETS[draft.provider];
+  const selectedRemoteModel = remoteModels.find((m) => m.id === draft.model) ?? null;
+  const thinkingSupport = inferModelSupportsThinking(draft.model, selectedRemoteModel);
+  const isGlm = isGlmModelOrUrl(draft.model, draft.baseUrl);
+  const isGlm53Or54 = /glm-5\.[34]/i.test(draft.model);
+
+  const handleProviderSelect = (provider: LlmProvider) => {
+    if (provider === configDraft.activeProvider) return;
+
+    fetchAbortRef.current?.abort();
+    balanceAbortRef.current?.abort();
+    modelSeqRef.current += 1;
+    balanceSeqRef.current += 1;
+    setFetchingModels(false);
+    setFetchingBalance(false);
+    setRemoteModels([]);
+    setFetchError(null);
+    setBalanceData(null);
+    setBalanceError(null);
+    lastFetchedSigRef.current = '';
+    lastBalanceSigRef.current = '';
+
+    setConfigDraft((prev) => ({
+      ...prev,
+      activeProvider: provider,
+    }));
+  };
+
+  const handleSelectRemoteModel = (modelId: string) => {
+    const found = remoteModels.find((m) => m.id === modelId);
+    updateActiveProfile((prev) => ({
+      ...prev,
+      model: modelId,
+      useVision:
+        draft.provider === 'deepseek'
+          ? false
+          : found
+            ? found.supports_vision
+            : prev.useVision,
+    }));
+  };
+
+  const saveAndClose = () => {
+    const cleanedProfiles: Record<LlmProvider, ProviderProfile> = {
+      gemini: {
+        ...configDraft.profiles.gemini,
+        apiKey: configDraft.profiles.gemini.apiKey.trim(),
+        baseUrl:
+          configDraft.profiles.gemini.baseUrl.trim() || PROVIDER_PRESETS.gemini.defaultBaseUrl,
+        model: configDraft.profiles.gemini.model.trim() || PROVIDER_PRESETS.gemini.defaultModel,
+      },
+      deepseek: {
+        ...configDraft.profiles.deepseek,
+        apiKey: configDraft.profiles.deepseek.apiKey.trim(),
+        baseUrl:
+          configDraft.profiles.deepseek.baseUrl.trim() ||
+          PROVIDER_PRESETS.deepseek.defaultBaseUrl,
+        model:
+          configDraft.profiles.deepseek.model.trim() || PROVIDER_PRESETS.deepseek.defaultModel,
+        useVision: false,
+      },
+      openai_compatible: {
+        ...configDraft.profiles.openai_compatible,
+        apiKey: configDraft.profiles.openai_compatible.apiKey.trim(),
+        baseUrl:
+          configDraft.profiles.openai_compatible.baseUrl.trim() ||
+          PROVIDER_PRESETS.openai_compatible.defaultBaseUrl,
+        model: configDraft.profiles.openai_compatible.model.trim(),
+      },
+    };
+
+    const nextStored: StoredLlmConfig = {
+      activeProvider: configDraft.activeProvider,
+      profiles: cleanedProfiles,
+    };
+    saveAllProviderProfiles(nextStored);
+    onSave(
+      profileToLlmSettings(nextStored.activeProvider, nextStored.profiles[nextStored.activeProvider])
+    );
+    setUnsavedPromptOpen(false);
+    onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveAndClose();
+  };
+
+  const canQueryRemote = Boolean(draft.apiKey.trim()) || hasMatchingEnvKey;
+
+  return (
+    /* Backdrop intentionally has NO onClick so accidental outside clicks never close SettingsModal */
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 dark:bg-black/65 backdrop-blur-[2px] p-4">
+      <div className="relative w-full max-w-2xl rounded-2xl bg-paper-50 dark:bg-slate-900 border border-paper-200 dark:border-slate-700/90 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        {/* Header */}
+        <div className="flex items-center justify-between px-6 py-4 bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-700 dark:text-indigo-300">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-ink-900 dark:text-slate-100">
+                  模型与外观设置
+                </h2>
+                {isDirty && (
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-500/30 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
+                    有未保存更改
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-ink-500 dark:text-slate-400">
+                每个厂商独立保存各自的 API Key、模型与思考强度，来回切换永不丢失
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleRequestClose}
+            className="p-1.5 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+            aria-label="关闭设置"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-5">
+          {/* Provider Preset Cards */}
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400 mb-2.5">
+              一键切换模型预设（各自独立保存 Key）
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {PROVIDER_ORDER.map((providerKey) => {
+                const preset = PROVIDER_PRESETS[providerKey];
+                const active = draft.provider === providerKey;
+                const savedHasKey = Boolean(configDraft.profiles[providerKey].apiKey.trim());
+                const envAvailable =
+                  (providerKey === 'gemini' && health?.has_env_gemini) ||
+                  (providerKey === 'deepseek' && health?.has_env_deepseek);
+                return (
+                  <button
+                    key={providerKey}
+                    type="button"
+                    onClick={() => handleProviderSelect(providerKey)}
+                    className={`text-left p-3.5 rounded-xl border transition-all relative ${
+                      active
+                        ? 'bg-white dark:bg-slate-800 border-indigo-500 ring-2 ring-indigo-500/20 shadow-sm'
+                        : 'bg-white/75 dark:bg-slate-800/50 border-paper-200 dark:border-slate-700/80 hover:border-paper-300 dark:hover:border-slate-600 hover:bg-white dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1.5">
+                      <span className="text-sm font-semibold text-ink-900 dark:text-slate-100">
+                        {preset.name}
+                      </span>
+                      {active && (
+                        <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      )}
+                    </div>
+                    <div
+                      className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full mb-2 ${
+                        providerKey === 'gemini'
+                          ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30'
+                          : providerKey === 'deepseek'
+                            ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30'
+                            : 'bg-stone-100 dark:bg-slate-700 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-600'
+                      }`}
+                    >
+                      {providerKey === 'gemini' && <Sparkles className="w-3 h-3" />}
+                      {preset.badge}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-ink-500 dark:text-slate-400">
+                      {preset.tagline}
+                    </p>
+                    <div className="mt-2 flex items-center flex-wrap gap-1">
+                      {savedHasKey && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50/90 dark:bg-indigo-500/15 px-1.5 py-0.5 rounded">
+                          已存本地 Key
+                        </span>
+                      )}
+                      {envAvailable && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50/90 dark:bg-emerald-500/15 px-1.5 py-0.5 rounded">
+                          <Server className="w-3 h-3" />
+                          .env Key
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Gemini guidance banner */}
+          {draft.provider === 'gemini' && (
+            <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-500/30 px-4 py-3 text-xs text-indigo-950 dark:text-indigo-200 space-y-1.5">
+              <div className="flex items-start gap-2">
+                <Info className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 leading-relaxed">
+                  <p>
+                    可在{' '}
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-indigo-700 dark:text-indigo-300 underline underline-offset-2 inline-flex items-center gap-0.5 hover:text-indigo-900 dark:hover:text-indigo-100"
+                    >
+                      Google AI Studio
+                      <ExternalLink className="w-3 h-3" />
+                    </a>{' '}
+                    免费申请 Gemini API Key（含免费调用额度），默认启用多模态原图解析，可直接理解论文架构图与公式截图。
+                  </p>
+                  <p className="text-indigo-800/80 dark:text-indigo-300/80">
+                    温馨提示：Gemini Pro / Google One 网页版会员与 Gemini API 计费体系相互独立，网页会员额度无法直接用于 API 调用。
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Server .env key detected banner */}
+          {hasMatchingEnvKey && (
+            <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 px-4 py-2.5 flex items-center gap-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+              <Server className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                已检测到服务端本地环境变量 Key（
+                <code className="font-mono font-semibold">
+                  {draft.provider === 'gemini' ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY'}
+                </code>
+                ），下方 API Key 可留空直接使用。
+              </span>
+            </div>
+          )}
+
+          {/* API Key Input */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-medium text-ink-700 dark:text-slate-300">
+                API Key（{currentPreset.shortName} 独立保存）
+              </label>
+              <span className="text-[11px] text-ink-400 dark:text-slate-400">
+                {hasMatchingEnvKey ? '选填（留空使用服务端 .env Key）' : '填入后自动拉取模型与余额'}
+              </span>
+            </div>
+            <div className="relative">
+              <input
+                type={showKey ? 'text' : 'password'}
+                value={draft.apiKey}
+                onChange={(e) =>
+                  updateActiveProfile((prev) => ({ ...prev, apiKey: e.target.value }))
+                }
+                placeholder={
+                  hasMatchingEnvKey
+                    ? '已检测到服务端环境变量 Key，留空即可直接使用'
+                    : draft.provider === 'gemini'
+                      ? '输入 AIza... 开头的 Gemini API Key'
+                      : draft.provider === 'deepseek'
+                        ? '输入 sk-... 开头的 DeepSeek API Key'
+                        : '输入兼容接口的 API Key（如智谱 GLM / Qwen / OpenRouter）'
+                }
+                className="w-full rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 pr-10 text-sm font-mono text-ink-900 dark:text-slate-100 placeholder:font-sans placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200"
+                aria-label={showKey ? '隐藏 Key' : '显示 Key'}
+              >
+                {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Account Balance Status Bar */}
+          {canQueryRemote && (
+            <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-800 dark:text-slate-200">
+                  <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>账户余额状态</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={fetchingBalance}
+                  onClick={() =>
+                    loadBalance(
+                      {
+                        provider: draft.provider,
+                        apiKey: draft.apiKey,
+                        baseUrl: draft.baseUrl,
+                      },
+                      true
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[11px] font-medium text-ink-700 dark:text-slate-200 disabled:opacity-50 transition-colors"
+                >
+                  {fetchingBalance ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3 h-3" />
+                  )}
+                  <span>刷新余额</span>
+                </button>
+              </div>
+
+              {fetchingBalance ? (
+                <div className="flex items-center gap-1.5 text-xs text-ink-500 dark:text-slate-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400" />
+                  <span>正在查询实时账户余额...</span>
+                </div>
+              ) : balanceError ? (
+                <div className="text-xs text-amber-800 dark:text-amber-300 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>余额查询失败：{balanceError}</span>
+                </div>
+              ) : balanceData ? (
+                balanceData.supported && balanceData.balances.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center flex-wrap gap-2">
+                      {balanceData.balances.map((b, i) => (
+                        <div
+                          key={`${b.currency}-${i}`}
+                          className="inline-flex items-baseline gap-2 px-3 py-1.5 rounded-lg bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30"
+                        >
+                          <span className="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
+                            当前余额：
+                          </span>
+                          <span className="font-mono text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                            {formatCurrencySymbol(b.currency)}
+                            {b.total_balance} {b.currency}
+                          </span>
+                          <span className="text-[10.5px] text-emerald-700/85 dark:text-emerald-300/80 font-mono">
+                            (充值 {b.topped_up_balance} / 赠送 {b.granted_balance})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {balanceData.is_available === false && (
+                      <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                        当前账户可用余额不足，请前往服务商控制台充值后再解析。
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-ink-500 dark:text-slate-400 leading-relaxed">
+                    {balanceData.message}
+                  </p>
+                )
+              ) : (
+                <p className="text-xs text-ink-400 dark:text-slate-500">
+                  点击「刷新余额」查询当前 Key 余额
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Live Model Selector & Base URL */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-ink-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <span>可用模型</span>
+                  {remoteModels.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 font-mono text-[10px] leading-none">
+                      已拉取 {remoteModels.length} 个
+                    </span>
+                  )}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setManualModelMode((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 transition-colors"
+                    title="切换下拉选择或手动输入模型名"
+                  >
+                    <PenLine className="w-3 h-3" />
+                    <span>{manualModelMode ? '下拉选择' : '手动输入'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={fetchingModels || !canQueryRemote}
+                    onClick={() =>
+                      loadModels(
+                        {
+                          provider: draft.provider,
+                          apiKey: draft.apiKey,
+                          baseUrl: draft.baseUrl,
+                        },
+                        true
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                    title="立即从服务端实时拉取该接口的可用模型列表"
+                  >
+                    {fetchingModels ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    <span>刷新列表</span>
+                  </button>
+                </div>
+              </div>
+
+              {!manualModelMode && remoteModels.length > 0 ? (
+                <select
+                  value={
+                    remoteModels.some((m) => m.id === draft.model) ? draft.model : '__custom__'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value === '__custom__') {
+                      setManualModelMode(true);
+                    } else {
+                      handleSelectRemoteModel(e.target.value);
+                    }
+                  }}
+                  className="w-full rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                >
+                  {remoteModels.map((m) => {
+                    const tags = [
+                      m.supports_vision ? '视觉' : null,
+                      m.supports_thinking ? '思考' : null,
+                    ]
+                      .filter(Boolean)
+                      .join('/');
+                    const label =
+                      m.display_name && m.display_name !== m.id
+                        ? `${m.id} (${m.display_name})`
+                        : m.id;
+                    return (
+                      <option key={m.id} value={m.id}>
+                        {tags ? `${label} [${tags}]` : label}
+                      </option>
+                    );
+                  })}
+                  {!remoteModels.some((m) => m.id === draft.model) && draft.model && (
+                    <option value="__custom__">{draft.model}（当前自定义）</option>
+                  )}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={draft.model}
+                  onChange={(e) =>
+                    updateActiveProfile((prev) => ({ ...prev, model: e.target.value }))
+                  }
+                  placeholder={
+                    fetchingModels
+                      ? '正在获取可用模型列表...'
+                      : currentPreset.defaultModel || '输入模型 ID，或填入 Key 后自动获取'
+                  }
+                  className="w-full rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm font-mono text-ink-900 dark:text-slate-100 placeholder:font-sans placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              )}
+
+              {fetchingModels && (
+                <p className="text-[11px] text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>正在向接口实时获取可用模型列表...</span>
+                </p>
+              )}
+              {!fetchingModels && fetchError && (
+                <div className="rounded-lg bg-amber-50/90 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">
+                    获取模型列表失败：{fetchError}（可检查 Key/网络或直接手动输入模型名）
+                  </span>
+                </div>
+              )}
+              {!fetchingModels && !fetchError && selectedRemoteModel?.description && (
+                <p className="text-[11px] text-ink-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                  {selectedRemoteModel.description}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-ink-700 dark:text-slate-300 mb-2">
+                API Base URL
+              </label>
+              <input
+                type="text"
+                value={draft.baseUrl}
+                onChange={(e) =>
+                  updateActiveProfile((prev) => ({ ...prev, baseUrl: e.target.value }))
+                }
+                placeholder={currentPreset.defaultBaseUrl}
+                className="w-full rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-xs font-mono text-ink-800 dark:text-slate-200 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              />
+              <p className="mt-1.5 text-[11px] text-ink-400 dark:text-slate-500">
+                OpenAI 兼容接口地址，预设已自动填好，通常无需修改。
+              </p>
+            </div>
+          </div>
+
+          {/* Reasoning Effort Segmented Control + Accurate Thinking Support Status */}
+          <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5 space-y-2.5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-1.5">
+                <Brain className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <span className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                  思考强度（Reasoning Effort）
+                </span>
+              </div>
+              <span
+                className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                  thinkingSupport === true
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+                    : thinkingSupport === false
+                      ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                      : 'bg-paper-100 dark:bg-slate-700 text-ink-600 dark:text-slate-300 border-paper-200 dark:border-slate-600'
+                }`}
+              >
+                {thinkingSupport === true
+                  ? `当前模型支持思考 · 预计生效：${effortLabelZh(draft.reasoningEffort)}`
+                  : thinkingSupport === false
+                    ? '当前模型可能不支持自定义档位 · 若降级将在结果中明确提示'
+                    : `预计透传：${effortLabelZh(draft.reasoningEffort)} · 解析后将展示实际生效值`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-paper-100 dark:bg-slate-900/80 border border-paper-200/80 dark:border-slate-700">
+              {REASONING_EFFORT_OPTIONS.map((opt) => {
+                const active = draft.reasoningEffort === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() =>
+                      updateActiveProfile((prev) => ({
+                        ...prev,
+                        reasoningEffort: opt.value as ReasoningEffort,
+                      }))
+                    }
+                    className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-all ${
+                      active
+                        ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-sm border border-indigo-200/80 dark:border-indigo-500/30'
+                        : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isGlm53Or54 ? (
+              <p className="text-[11px] text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                GLM-5.3/5.4 官方支持 <code className="font-mono">low / high / max</code>（选「中」将自动匹配 <code className="font-mono">low</code>，选「高」对应 <code className="font-mono">high/max</code>；追求极速可选「关闭」或「低」）。
+              </p>
+            ) : isGlm ? (
+              <p className="text-[11px] text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                智谱 GLM 提示：后端已适配 GLM 原生 <code className="font-mono">thinking</code> 开关；选择「高」深度思考耗时较长，追求解析速度可选「关闭」或「低」。
+              </p>
+            ) : null}
+
+            <p className="text-[11px] text-ink-500 dark:text-slate-400 leading-relaxed">
+              每次解析完成后，顶栏消耗明细都会明确对比「请求思考强度」与「实际生效强度」；若上游模型不支持而触发降级，会直接展示降级原因。
+            </p>
+          </div>
+
+          {/* Vision Toggle */}
+          <div className="flex items-center justify-between rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3">
+            <div className="pr-4">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                  多模态视觉增强（Use Vision）
+                </span>
+                {draft.provider === 'deepseek' && (
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-700 text-ink-500 dark:text-slate-400">
+                    DeepSeek 自动关闭
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                开启后会将论文裁切架构图与 Method 关键页截图一并发送给模型，显著提升网络结构与张量维度解析精度。
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={draft.provider === 'deepseek' ? false : draft.useVision}
+              disabled={draft.provider === 'deepseek'}
+              onClick={() =>
+                updateActiveProfile((prev) => ({ ...prev, useVision: !prev.useVision }))
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors ${
+                draft.provider === 'deepseek'
+                  ? 'bg-paper-200 dark:bg-slate-700 cursor-not-allowed'
+                  : draft.useVision
+                    ? 'bg-indigo-600 cursor-pointer'
+                    : 'bg-paper-300 dark:bg-slate-600 cursor-pointer'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                  draft.provider !== 'deepseek' && draft.useVision
+                    ? 'translate-x-5'
+                    : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Global Color Theme Switcher */}
+          <div className="flex items-center justify-between flex-wrap gap-3 rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Palette className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <div>
+                <div className="text-sm font-medium text-ink-900 dark:text-slate-100">界面颜色主题</div>
+                <p className="text-[11px] text-ink-500 dark:text-slate-400">
+                  即时生效并保存在本地浏览器
+                </p>
+              </div>
+            </div>
+            <ThemeToggle mode={themeMode} onChange={onChangeTheme} showLabels />
+          </div>
+
+          {/* Privacy Notice */}
+          <div className="flex items-center gap-2 text-xs text-ink-500 dark:text-slate-400 bg-paper-100/80 dark:bg-slate-800/60 border border-paper-200 dark:border-slate-700/70 rounded-xl px-3.5 py-2.5">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>
+              安全说明：API Key 仅保存在当前浏览器的 <code className="font-mono">localStorage</code> 中，仅随请求头临时透传，绝不会存入服务端数据库。
+            </span>
+          </div>
+
+          {/* Footer actions */}
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-paper-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={handleRequestClose}
+              className="px-4 py-2 rounded-xl text-sm font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
+            >
+              保存设置
+            </button>
+          </div>
+        </form>
+
+        {/* Centered Unsaved Changes Confirmation Dialog */}
+        {unsavedPromptOpen && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-ink-900/35 dark:bg-black/60 backdrop-blur-[2px] p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-paper-200 dark:border-slate-700 shadow-2xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                  <AlertCircle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-ink-900 dark:text-slate-100">
+                    是否保存模型设置？
+                  </h3>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
+                    检测到当前配置已做调整但尚未保存，直接关闭将丢失本次修改。
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setUnsavedPromptOpen(false)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  继续编辑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnsavedPromptOpen(false);
+                    onClose();
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 text-ink-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-700 dark:hover:text-rose-300 hover:border-rose-200 dark:hover:border-rose-500/30 transition-colors"
+                >
+                  不保存
+                </button>
+                <button
+                  type="button"
+                  onClick={saveAndClose}
+                  className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors"
+                >
+                  保存并关闭
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,236 @@
+import type { LlmProvider, LlmSettings, ReasoningEffort } from '../types';
+
+const LEGACY_STORAGE_KEY = 'paperlens_llm_settings_v1';
+const PROFILES_STORAGE_KEY = 'paperlens_llm_profiles_v2';
+
+export interface ProviderPreset {
+  provider: LlmProvider;
+  name: string;
+  shortName: string;
+  badge: string;
+  tagline: string;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  defaultUseVision: boolean;
+  visionSupported: boolean;
+}
+
+export interface ProviderProfile {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  useVision: boolean;
+  reasoningEffort: ReasoningEffort;
+}
+
+export interface StoredLlmConfig {
+  activeProvider: LlmProvider;
+  profiles: Record<LlmProvider, ProviderProfile>;
+}
+
+export const PROVIDER_PRESETS: Record<LlmProvider, ProviderPreset> = {
+  gemini: {
+    provider: 'gemini',
+    name: 'Gemini API',
+    shortName: 'Gemini',
+    badge: '推荐 · 多模态原图解析',
+    tagline: '直读架构图与 Method 页截图，公式与张量流向理解更准',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    defaultModel: 'gemini-2.5-flash',
+    defaultUseVision: true,
+    visionSupported: true,
+  },
+  deepseek: {
+    provider: 'deepseek',
+    name: 'DeepSeek API',
+    shortName: 'DeepSeek',
+    badge: '高性价比 · 纯文本精解析',
+    tagline: '长文与数学公式推导极强，自动以纯文本结构化解析',
+    defaultBaseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    defaultUseVision: false,
+    visionSupported: false,
+  },
+  openai_compatible: {
+    provider: 'openai_compatible',
+    name: '自定义 OpenAI 兼容接口',
+    shortName: '自定义',
+    badge: 'BYOK · 自由接入',
+    tagline: '兼容智谱 GLM / Qwen / OpenRouter / SiliconFlow / Ollama 等',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    defaultModel: '',
+    defaultUseVision: false,
+    visionSupported: true,
+  },
+};
+
+export const REASONING_EFFORT_OPTIONS: {
+  value: ReasoningEffort;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { value: 'off', label: '关闭 (Off)', shortLabel: '关闭' },
+  { value: 'low', label: '低 (Low)', shortLabel: '低' },
+  { value: 'medium', label: '中 (Medium)', shortLabel: '中' },
+  { value: 'high', label: '高 (High)', shortLabel: '高' },
+];
+
+function isValidProvider(v: unknown): v is LlmProvider {
+  return v === 'gemini' || v === 'deepseek' || v === 'openai_compatible';
+}
+
+function isValidEffort(v: unknown): v is ReasoningEffort {
+  return v === 'off' || v === 'low' || v === 'medium' || v === 'high';
+}
+
+export function createDefaultProfile(provider: LlmProvider): ProviderProfile {
+  const preset = PROVIDER_PRESETS[provider];
+  return {
+    apiKey: '',
+    baseUrl: preset.defaultBaseUrl,
+    model: preset.defaultModel,
+    useVision: preset.defaultUseVision,
+    reasoningEffort: 'medium',
+  };
+}
+
+export function createDefaultStoredConfig(): StoredLlmConfig {
+  return {
+    activeProvider: 'gemini',
+    profiles: {
+      gemini: createDefaultProfile('gemini'),
+      deepseek: createDefaultProfile('deepseek'),
+      openai_compatible: createDefaultProfile('openai_compatible'),
+    },
+  };
+}
+
+function sanitizeProfile(provider: LlmProvider, raw: Partial<ProviderProfile> | undefined): ProviderProfile {
+  const preset = PROVIDER_PRESETS[provider];
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultProfile(provider);
+  }
+  return {
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
+    baseUrl:
+      typeof raw.baseUrl === 'string' && raw.baseUrl.trim()
+        ? raw.baseUrl
+        : preset.defaultBaseUrl,
+    model: typeof raw.model === 'string' ? raw.model : preset.defaultModel,
+    useVision:
+      provider === 'deepseek'
+        ? false
+        : typeof raw.useVision === 'boolean'
+          ? raw.useVision
+          : preset.defaultUseVision,
+    reasoningEffort: isValidEffort(raw.reasoningEffort) ? raw.reasoningEffort : 'medium',
+  };
+}
+
+export function loadAllProviderProfiles(): StoredLlmConfig {
+  try {
+    const rawV2 = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<StoredLlmConfig>;
+      const activeProvider: LlmProvider = isValidProvider(parsed.activeProvider)
+        ? parsed.activeProvider
+        : 'gemini';
+      return {
+        activeProvider,
+        profiles: {
+          gemini: sanitizeProfile('gemini', parsed.profiles?.gemini),
+          deepseek: sanitizeProfile('deepseek', parsed.profiles?.deepseek),
+          openai_compatible: sanitizeProfile(
+            'openai_compatible',
+            parsed.profiles?.openai_compatible
+          ),
+        },
+      };
+    }
+
+    // Seamless migration from v1 single-object settings
+    const rawV1 = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (rawV1) {
+      const parsed = JSON.parse(rawV1) as Partial<LlmSettings>;
+      const provider: LlmProvider = isValidProvider(parsed.provider) ? parsed.provider : 'gemini';
+      const migrated = createDefaultStoredConfig();
+      migrated.activeProvider = provider;
+      migrated.profiles[provider] = sanitizeProfile(provider, {
+        apiKey: parsed.apiKey,
+        baseUrl: parsed.baseUrl,
+        model: parsed.model,
+        useVision: parsed.useVision,
+        reasoningEffort: parsed.reasoningEffort,
+      });
+      saveAllProviderProfiles(migrated);
+      return migrated;
+    }
+  } catch {
+    // Ignore parse/storage errors
+  }
+  return createDefaultStoredConfig();
+}
+
+export function saveAllProviderProfiles(config: StoredLlmConfig): void {
+  try {
+    window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function profileToLlmSettings(
+  provider: LlmProvider,
+  profile: ProviderProfile
+): LlmSettings {
+  return {
+    provider,
+    apiKey: profile.apiKey,
+    baseUrl: profile.baseUrl,
+    model: profile.model,
+    useVision: provider === 'deepseek' ? false : profile.useVision,
+    reasoningEffort: profile.reasoningEffort || 'medium',
+  };
+}
+
+export function loadLlmSettings(): LlmSettings {
+  const all = loadAllProviderProfiles();
+  return profileToLlmSettings(all.activeProvider, all.profiles[all.activeProvider]);
+}
+
+export function saveLlmSettings(settings: LlmSettings): void {
+  const all = loadAllProviderProfiles();
+  all.activeProvider = settings.provider;
+  all.profiles[settings.provider] = sanitizeProfile(settings.provider, {
+    apiKey: settings.apiKey,
+    baseUrl: settings.baseUrl,
+    model: settings.model,
+    useVision: settings.useVision,
+    reasoningEffort: settings.reasoningEffort,
+  });
+  saveAllProviderProfiles(all);
+}
+
+export function buildLlmHeaders(settings: LlmSettings): Record<string, string> {
+  return {
+    'X-LLM-Provider': settings.provider,
+    'X-LLM-Api-Key': settings.apiKey.trim(),
+    'X-LLM-Base-Url': settings.baseUrl.trim(),
+    'X-LLM-Model': settings.model.trim(),
+    'X-LLM-Use-Vision': settings.useVision ? 'true' : 'false',
+    'X-LLM-Reasoning-Effort': settings.reasoningEffort || 'medium',
+  };
+}
+
+/**
+ * Concise, prominent model button label for TopBar and HomePage top-right button.
+ * Custom OpenAI-compatible interfaces directly highlight the model name (e.g. "自定义 · glm-4.7").
+ */
+export function formatProviderModelLabel(settings: LlmSettings): string {
+  const model = settings.model.trim();
+  if (settings.provider === 'openai_compatible') {
+    return model ? `自定义 · ${model}` : '自定义接口';
+  }
+  const short = PROVIDER_PRESETS[settings.provider].shortName;
+  return model ? `${short} · ${model}` : short;
+}
