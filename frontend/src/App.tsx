@@ -30,6 +30,7 @@ import type {
   EvidenceAnchor,
   ExplainSelectionMode,
   GlossaryTerm,
+  GraphDisplaySettings,
   HealthResponse,
   InnovationItem,
   InteractionUsageStats,
@@ -66,8 +67,10 @@ import {
   formatProviderModelLabel,
   hydrateSettingsFromSecureStorage,
   loadDefaultDomainPreset,
+  loadGraphSettings,
   loadLlmSettings,
   saveDefaultDomainPreset,
+  saveGraphSettings,
   saveLlmSettings,
 } from './lib/settings';
 import {
@@ -189,12 +192,16 @@ export default function App() {
   const { themeMode, isDark, setThemeMode } = useTheme();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [settings, setSettings] = useState<LlmSettings>(() => loadLlmSettings());
+  const [graphSettings, setGraphSettings] = useState<GraphDisplaySettings>(() =>
+    loadGraphSettings()
+  );
   const [domainPreset, setDomainPreset] = useState<DomainPreset>(() => loadDefaultDomainPreset());
   const [importSurveyMode, setImportSurveyMode] = useState(false);
   const [activeAnalyzeSurveyMode, setActiveAnalyzeSurveyMode] = useState(false);
   const [togglingSurveyMode, setTogglingSurveyMode] = useState(false);
   const [reanalyzeSurveyMode, setReanalyzeSurveyMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'model' | 'graph'>('model');
   const [reanalyzeConfirmOpen, setReanalyzeConfirmOpen] = useState(false);
   const [incompletePromptOpen, setIncompletePromptOpen] = useState(false);
   const [cachedBalance, setCachedBalance] = useState<AccountBalanceResponse | null>(null);
@@ -1267,6 +1274,11 @@ export default function App() {
     saveLlmSettings(next);
   };
 
+  const handleChangeGraphSettings = useCallback((next: GraphDisplaySettings) => {
+    setGraphSettings(next);
+    saveGraphSettings(next);
+  }, []);
+
   const handlePdfSplitterMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     const container = mainColumnsRef.current;
@@ -1387,6 +1399,12 @@ export default function App() {
   }, []);
 
   const handleOpenSettings = useCallback(() => {
+    setSettingsInitialTab('model');
+    setSettingsOpen(true);
+  }, []);
+
+  const handleOpenGraphSettings = useCallback(() => {
+    setSettingsInitialTab('graph');
     setSettingsOpen(true);
   }, []);
 
@@ -2093,6 +2111,13 @@ export default function App() {
                           domain={effectiveDomain}
                           paperType={effectivePaperTypeForUi}
                           innovations={effectiveInnovations}
+                          graphSettings={graphSettings}
+                          onOpenGraphSettings={handleOpenGraphSettings}
+                          suppressEscape={
+                            settingsOpen ||
+                            revisionModalState.open ||
+                            Boolean(deleteTargetPaper)
+                          }
                           highlightedNodeIds={highlightedNodeIds}
                           selectedNodeId={selectedNodeId}
                           activeHighlightKey={activeHighlight?.highlightKey ?? null}
@@ -2336,10 +2361,16 @@ export default function App() {
         <Suspense fallback={null}>
           <SettingsModal
             open={settingsOpen}
-            onClose={() => setSettingsOpen(false)}
+            initialTab={settingsInitialTab}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsInitialTab('model');
+            }}
             settings={settings}
             onSave={handleSaveSettings}
             onClearAllKeys={() => setCachedBalance(null)}
+            graphSettings={graphSettings}
+            onChangeGraphSettings={handleChangeGraphSettings}
             health={health}
             cachedBalance={cachedBalance}
             onBalanceLoaded={setCachedBalance}

@@ -20,9 +20,12 @@ import {
 import dagre from 'dagre';
 import {
   ArrowDownUp,
+  ArrowLeft,
   ArrowLeftRight,
+  ChevronRight,
   Crosshair,
   Flame,
+  Focus,
   FoldHorizontal,
   HelpCircle,
   ImageDown,
@@ -36,6 +39,7 @@ import {
   RefreshCw,
   Send,
   Settings2,
+  SlidersHorizontal,
   Snowflake,
   Sparkles,
   Square,
@@ -49,9 +53,12 @@ import type {
   ArchitectureGraph,
   DiffTag,
   EdgeKind,
+  GraphDensity,
+  GraphDisplaySettings,
   InnovationItem,
   UsageStats,
 } from '../types';
+import { DEFAULT_GRAPH_SETTINGS } from '../lib/settings';
 import { containsCjk, MathFormula, MathText, TensorShapeBadge } from './MathText';
 import {
   buildArchitectureSvgString,
@@ -79,6 +86,9 @@ interface ArchGraphProps {
   onSelectInnovation: (innovationId: string) => void;
   onEditGraph?: (instruction: string) => Promise<{ usage_stats?: UsageStats | null }>;
   onReviseGraph?: () => void;
+  graphSettings?: GraphDisplaySettings;
+  onOpenGraphSettings?: () => void;
+  suppressEscape?: boolean;
   isStreaming: boolean;
   elapsedText?: string;
   stageMessage?: string;
@@ -119,6 +129,7 @@ interface ArchFlowNodeData extends Record<string, unknown> {
   direction: LayoutDirection;
   isHighlighted: boolean;
   isSelected: boolean;
+  compact: boolean;
   domainProfile: DomainUiProfile;
 }
 
@@ -130,14 +141,19 @@ interface ZoneFlowNodeData extends Record<string, unknown> {
   badgeClass: string;
   width: number;
   height: number;
+  enableDrilldown: boolean;
   onCollapseGroup: (groupId: string) => void;
+  onDrilldownGroup: (groupId: string) => void;
 }
 
 interface MacroSummaryNodeData extends Record<string, unknown> {
   group: MacroGroup;
   direction: LayoutDirection;
+  compact: boolean;
+  enableDrilldown: boolean;
   domainProfile: DomainUiProfile;
   onExpandGroup: (groupId: string) => void;
+  onDrilldownGroup: (groupId: string) => void;
 }
 
 interface AcademicEdgeData extends Record<string, unknown> {
@@ -419,18 +435,34 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
           <span className="font-mono text-[10px] opacity-75">({data.subCount})</span>
         </div>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            data.onCollapseGroup(data.groupId);
-          }}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-800/95 hover:bg-white dark:hover:bg-slate-700 border border-paper-300 dark:border-slate-600 text-[10.5px] font-medium text-ink-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 shadow-sm transition-colors cursor-pointer"
-          title="收起为宏观大块总结"
-        >
-          <MinusCircle className="w-3 h-3" />
-          <span>收起为大块</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {data.enableDrilldown && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onDrilldownGroup(data.groupId);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50/95 dark:bg-indigo-500/25 hover:bg-indigo-100 dark:hover:bg-indigo-500/35 border border-indigo-200 dark:border-indigo-500/40 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-200 shadow-sm transition-colors cursor-pointer"
+              title="进入独立子图钻取视图"
+            >
+              <Focus className="w-3 h-3" />
+              <span>钻取</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              data.onCollapseGroup(data.groupId);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-800/95 hover:bg-white dark:hover:bg-slate-700 border border-paper-300 dark:border-slate-600 text-[10.5px] font-medium text-ink-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 shadow-sm transition-colors cursor-pointer"
+            title="收起为宏观大块总结"
+          >
+            <MinusCircle className="w-3 h-3" />
+            <span>收起为大块</span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -443,7 +475,18 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
  * - Auxiliary top & bottom handles for clean overhead/underpass edge channels
  */
 function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
-  const { group, direction, domainProfile, onExpandGroup } = data;
+  const { group, direction, compact, enableDrilldown, domainProfile, onExpandGroup, onDrilldownGroup } =
+    data;
+  const clickTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+    };
+  }, []);
+
   const palette = ZONE_PALETTES[group.paletteIndex % ZONE_PALETTES.length];
   const hasShapes =
     (Boolean(group.inShape) && group.inShape !== 'N/A') ||
@@ -457,7 +500,26 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
     <div
       onClick={(e) => {
         e.stopPropagation();
-        onExpandGroup(group.groupId);
+        if (!enableDrilldown) {
+          onExpandGroup(group.groupId);
+          return;
+        }
+        if (clickTimerRef.current !== null) {
+          window.clearTimeout(clickTimerRef.current);
+        }
+        clickTimerRef.current = window.setTimeout(() => {
+          clickTimerRef.current = null;
+          onExpandGroup(group.groupId);
+        }, 210);
+      }}
+      onDoubleClick={(e) => {
+        if (!enableDrilldown) return;
+        e.stopPropagation();
+        if (clickTimerRef.current !== null) {
+          window.clearTimeout(clickTimerRef.current);
+          clickTimerRef.current = null;
+        }
+        onDrilldownGroup(group.groupId);
       }}
       className="w-[278px] rounded-2xl bg-white dark:bg-slate-900 border border-paper-300/80 dark:border-slate-700/90 shadow-sm hover:shadow-lg hover:border-indigo-400 dark:hover:border-indigo-400 transition-all cursor-pointer overflow-hidden group"
     >
@@ -502,7 +564,7 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
 
       <div className={`h-1 w-full ${palette.topBar}`} />
 
-      <div className="p-4 space-y-2.5">
+      <div className={compact ? 'p-3 space-y-2' : 'p-3.5 space-y-2.5'}>
         <div className="flex items-center flex-wrap gap-1.5">
           <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[10.5px] font-medium text-slate-600 dark:text-slate-300">
             {group.nodes.length} 个子{domainProfile.graph.nodeUnitLabel}
@@ -568,9 +630,28 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
           </div>
         )}
 
-        <div className="pt-2 border-t border-paper-100 dark:border-slate-800 flex items-center justify-between text-[11.5px] font-medium text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300">
-          <span>点击展开细节</span>
-          <PlusCircle className="w-4 h-4 transition-transform group-hover:scale-110" />
+        <div
+          className={`${
+            compact ? 'pt-1.5' : 'pt-2'
+          } border-t border-paper-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11.5px] font-medium text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300`}
+        >
+          <span>{enableDrilldown ? '单击展开 · 双击钻取' : '点击展开细节'}</span>
+          <div className="flex items-center gap-1.5">
+            {enableDrilldown && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDrilldownGroup(group.groupId);
+                }}
+                className="p-0.5 rounded hover:bg-indigo-50 dark:hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300"
+                title="进入独立子图钻取视图"
+              >
+                <Focus className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <PlusCircle className="w-4 h-4 transition-transform group-hover:scale-110" />
+          </div>
         </div>
       </div>
     </div>
@@ -578,7 +659,7 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
 }
 
 function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
-  const { archNode, direction, isHighlighted, isSelected, domainProfile } = data;
+  const { archNode, direction, isHighlighted, isSelected, compact, domainProfile } = data;
   const style = DIFF_TAG_STYLE[archNode.diff_tag] ?? DIFF_TAG_STYLE.backbone;
   const diffLabel = domainProfile.graph.diffTags[archNode.diff_tag]?.label ?? style.label;
   const formulaPill = compactFormulaPill(archNode.formula_ref);
@@ -637,7 +718,7 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
 
       <div className={`h-[3.5px] w-full ${style.topBar}`} />
 
-      <div className="px-3 py-2.5 space-y-2">
+      <div className={compact ? 'px-2.5 py-2 space-y-1.5' : 'px-3 py-2.5 space-y-2'}>
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1 min-w-0">
             <span
@@ -968,9 +1049,73 @@ const edgeTypes = {
 };
 
 const NODE_WIDTH = 240;
-const NODE_HEIGHT = 122;
 const SUMMARY_WIDTH = 278;
-const SUMMARY_HEIGHT = 236;
+
+function computeArchNodeHeight(
+  node: ArchNode,
+  domainProfile: DomainUiProfile,
+  density: GraphDensity
+): number {
+  const hasShapes =
+    (Boolean(node.in_shape) && node.in_shape !== 'N/A') ||
+    (Boolean(node.out_shape) && node.out_shape !== 'N/A');
+  const showShapeBox = hasShapes || domainProfile.isAiCs;
+  if (!showShapeBox) {
+    return density === 'compact' ? 84 : density === 'comfortable' ? 96 : 88;
+  }
+  return density === 'compact' ? 112 : density === 'comfortable' ? 126 : 118;
+}
+
+function computeSummaryHeight(
+  grp: MacroGroup,
+  domainProfile: DomainUiProfile,
+  density: GraphDensity
+): number {
+  const hasShapes =
+    (Boolean(grp.inShape) && grp.inShape !== 'N/A') ||
+    (Boolean(grp.outShape) && grp.outShape !== 'N/A');
+  const showShapeBox = hasShapes || domainProfile.isAiCs;
+  if (!showShapeBox) {
+    return density === 'compact' ? 184 : density === 'comfortable' ? 206 : 194;
+  }
+  return density === 'compact' ? 208 : density === 'comfortable' ? 234 : 220;
+}
+
+function computeLayoutSpacing(density: GraphDensity, visibleCount: number) {
+  if (density === 'compact') {
+    return {
+      nodesep: 28,
+      ranksep: 64,
+      macroNodesep: 34,
+      macroRanksep: 76,
+      padX: 20,
+      padTop: 44,
+      padBottom: 20,
+    };
+  }
+  if (density === 'comfortable') {
+    return {
+      nodesep: 46,
+      ranksep: 108,
+      macroNodesep: 54,
+      macroRanksep: 124,
+      padX: 26,
+      padTop: 50,
+      padBottom: 26,
+    };
+  }
+  // 'auto': tighten smoothly as visible node count increases
+  const t = Math.min(1, Math.max(0, (visibleCount - 4) / 8));
+  return {
+    nodesep: Math.round(38 - t * 10),
+    ranksep: Math.round(92 - t * 24),
+    macroNodesep: Math.round(46 - t * 12),
+    macroRanksep: Math.round(108 - t * 28),
+    padX: Math.round(24 - t * 4),
+    padTop: 46,
+    padBottom: Math.round(24 - t * 4),
+  };
+}
 
 function buildEdgeVisual(kind: EdgeKind): {
   animated: boolean;
@@ -1012,25 +1157,39 @@ interface LayoutResult {
   exportZones: ExportZoneRect[];
   exportNodes: ExportNodeRect[];
   exportEdges: ArchEdge[];
+  boundsWidth: number;
+  boundsHeight: number;
 }
 
 function layoutProgressiveGraph(params: {
   graph: ArchitectureGraph;
   macroGroups: MacroGroup[];
   expandedGroupIds: Set<string>;
-  direction: LayoutDirection;
+  outerDirection: LayoutDirection;
+  innerDirection: LayoutDirection;
+  autoWrap: boolean;
+  density: GraphDensity;
+  canvasRatio: number;
+  enableDrilldown: boolean;
   domainProfile: DomainUiProfile;
   onExpandGroup: (groupId: string) => void;
   onCollapseGroup: (groupId: string) => void;
+  onDrilldownGroup: (groupId: string) => void;
 }): LayoutResult {
   const {
     graph,
     macroGroups,
     expandedGroupIds,
-    direction,
+    outerDirection,
+    innerDirection,
+    autoWrap,
+    density,
+    canvasRatio,
+    enableDrilldown,
     domainProfile,
     onExpandGroup,
     onCollapseGroup,
+    onDrilldownGroup,
   } = params;
 
   const validIds = new Set(graph.nodes.map((n) => n.id));
@@ -1043,9 +1202,17 @@ function layoutProgressiveGraph(params: {
     for (const n of g.nodes) nodeToGroup.set(n.id, g);
   }
 
-  const PAD_X = 26;
-  const PAD_TOP = 50;
-  const PAD_BOTTOM = 28;
+  let visibleCount = 0;
+  for (const g of macroGroups) {
+    visibleCount += expandedGroupIds.has(g.groupId) ? g.nodes.length : 1;
+  }
+  const spacing = computeLayoutSpacing(density, visibleCount);
+  const isCompact = density === 'compact';
+
+  const nodeHeightMap = new Map<string, number>();
+  for (const n of graph.nodes) {
+    nodeHeightMap.set(n.id, computeArchNodeHeight(n, domainProfile, density));
+  }
 
   const macroBoxes = new Map<
     string,
@@ -1065,63 +1232,100 @@ function layoutProgressiveGraph(params: {
         group: grp,
         expanded: false,
         width: SUMMARY_WIDTH,
-        height: SUMMARY_HEIGHT,
+        height: computeSummaryHeight(grp, domainProfile, density),
         localPositions: new Map(),
       });
       continue;
     }
 
-    const sub = new dagre.graphlib.Graph();
-    sub.setDefaultEdgeLabel(() => ({}));
-    sub.setGraph({
-      rankdir: direction,
-      nodesep: 46,
-      ranksep: 122,
-      edgesep: 26,
-      marginx: 0,
-      marginy: 0,
-    });
+    const internalEdges = validEdges.filter(
+      (e) => grp.nodeIds.has(e.source) && grp.nodeIds.has(e.target)
+    );
 
-    for (const m of grp.nodes) {
-      sub.setNode(m.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
-    }
-    for (const e of validEdges) {
-      if (grp.nodeIds.has(e.source) && grp.nodeIds.has(e.target)) {
-        sub.setEdge(e.source, e.target);
-      }
-    }
-    dagre.layout(sub);
+    // Wide fanout / parallel siblings packing (e.g. survey multi-branch groups)
+    const shouldGridPack =
+      autoWrap &&
+      grp.nodes.length >= 4 &&
+      internalEdges.length < Math.ceil(grp.nodes.length * 0.55);
 
+    const rawPos = new Map<string, { x: number; y: number }>();
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    const rawPos = new Map<string, { x: number; y: number }>();
 
-    for (const m of grp.nodes) {
-      const p = sub.node(m.id);
-      const x = (p?.x ?? 0) - NODE_WIDTH / 2;
-      const y = (p?.y ?? 0) - NODE_HEIGHT / 2;
-      rawPos.set(m.id, { x, y });
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x + NODE_WIDTH);
-      maxY = Math.max(maxY, y + NODE_HEIGHT);
+    if (shouldGridPack) {
+      const cols = 2;
+      const colGap = spacing.nodesep + 6;
+      const rowGap = Math.max(24, Math.round(spacing.ranksep * 0.48));
+      const rows = Math.ceil(grp.nodes.length / cols);
+      let cursorY = 0;
+      for (let r = 0; r < rows; r += 1) {
+        let rowMaxH = 0;
+        for (let c = 0; c < cols; c += 1) {
+          const m = grp.nodes[r * cols + c];
+          if (!m) continue;
+          const mh = nodeHeightMap.get(m.id) ?? 96;
+          const x = c * (NODE_WIDTH + colGap);
+          const y = cursorY;
+          rawPos.set(m.id, { x, y });
+          minX = Math.min(minX, x);
+          minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x + NODE_WIDTH);
+          maxY = Math.max(maxY, y + mh);
+          rowMaxH = Math.max(rowMaxH, mh);
+        }
+        cursorY += rowMaxH + rowGap;
+      }
+    } else {
+      const sub = new dagre.graphlib.Graph();
+      sub.setDefaultEdgeLabel(() => ({}));
+      sub.setGraph({
+        rankdir: innerDirection,
+        nodesep: spacing.nodesep,
+        ranksep: spacing.ranksep,
+        edgesep: 22,
+        marginx: 0,
+        marginy: 0,
+      });
+
+      for (const m of grp.nodes) {
+        sub.setNode(m.id, { width: NODE_WIDTH, height: nodeHeightMap.get(m.id) ?? 96 });
+      }
+      for (const e of internalEdges) {
+        sub.setEdge(e.source, e.target);
+      }
+      dagre.layout(sub);
+
+      for (const m of grp.nodes) {
+        const p = sub.node(m.id);
+        const mh = nodeHeightMap.get(m.id) ?? 96;
+        const x = (p?.x ?? 0) - NODE_WIDTH / 2;
+        const y = (p?.y ?? 0) - mh / 2;
+        rawPos.set(m.id, { x, y });
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x + NODE_WIDTH);
+        maxY = Math.max(maxY, y + mh);
+      }
     }
 
     const localPositions = new Map<string, { x: number; y: number }>();
     for (const [id, p] of rawPos.entries()) {
       localPositions.set(id, {
-        x: p.x - minX + PAD_X,
-        y: p.y - minY + PAD_TOP,
+        x: p.x - minX + spacing.padX,
+        y: p.y - minY + spacing.padTop,
       });
     }
 
     macroBoxes.set(grp.groupId, {
       group: grp,
       expanded: true,
-      width: Math.max(NODE_WIDTH + PAD_X * 2, maxX - minX + PAD_X * 2),
-      height: Math.max(NODE_HEIGHT + PAD_TOP + PAD_BOTTOM, maxY - minY + PAD_TOP + PAD_BOTTOM),
+      width: Math.max(NODE_WIDTH + spacing.padX * 2, maxX - minX + spacing.padX * 2),
+      height: Math.max(
+        96 + spacing.padTop + spacing.padBottom,
+        maxY - minY + spacing.padTop + spacing.padBottom
+      ),
       localPositions,
     });
   }
@@ -1129,12 +1333,12 @@ function layoutProgressiveGraph(params: {
   const macroDag = new dagre.graphlib.Graph();
   macroDag.setDefaultEdgeLabel(() => ({}));
   macroDag.setGraph({
-    rankdir: direction,
-    nodesep: 56,
-    ranksep: 132,
-    edgesep: 30,
-    marginx: 28,
-    marginy: 28,
+    rankdir: outerDirection,
+    nodesep: spacing.macroNodesep,
+    ranksep: spacing.macroRanksep,
+    edgesep: 26,
+    marginx: 24,
+    marginy: 24,
   });
 
   for (const [gId, box] of macroBoxes.entries()) {
@@ -1161,18 +1365,82 @@ function layoutProgressiveGraph(params: {
 
   dagre.layout(macroDag);
 
+  const macroOrigins = new Map<string, { x: number; y: number }>();
+  let dagMinX = Infinity;
+  let dagMinY = Infinity;
+  let dagMaxX = -Infinity;
+  let dagMaxY = -Infinity;
+  for (const grp of macroGroups) {
+    const box = macroBoxes.get(grp.groupId)!;
+    const mp = macroDag.node(grp.groupId);
+    const ox = (mp?.x ?? 0) - box.width / 2;
+    const oy = (mp?.y ?? 0) - box.height / 2;
+    macroOrigins.set(grp.groupId, { x: ox, y: oy });
+    dagMinX = Math.min(dagMinX, ox);
+    dagMinY = Math.min(dagMinY, oy);
+    dagMaxX = Math.max(dagMaxX, ox + box.width);
+    dagMaxY = Math.max(dagMaxY, oy + box.height);
+  }
+
+  const dagW = Math.max(1, dagMaxX - dagMinX);
+  const dagH = Math.max(1, dagMaxY - dagMinY);
+  const dagAR = dagW / dagH;
+  const shouldWrapMacro =
+    autoWrap &&
+    macroGroups.length >= 4 &&
+    (dagAR > 2.45 || dagAR < 0.4);
+
+  if (shouldWrapMacro) {
+    // Sort groups by topological order along the primary Dagre axis
+    const ordered = [...macroGroups].sort((a, b) => {
+      const pa = macroOrigins.get(a.groupId)!;
+      const pb = macroOrigins.get(b.groupId)!;
+      return outerDirection === 'LR'
+        ? pa.x - pb.x || pa.y - pb.y
+        : pa.y - pb.y || pa.x - pb.x;
+    });
+    const cols = ordered.length >= 5 && canvasRatio >= 1.35 ? 3 : 2;
+    const rows = Math.ceil(ordered.length / cols);
+    const colGap = Math.max(60, Math.round(spacing.macroRanksep * 0.8));
+    const rowGap = Math.max(54, Math.round(spacing.macroRanksep * 0.72));
+
+    let curY = 24;
+    for (let r = 0; r < rows; r += 1) {
+      let curX = 24;
+      let rowMaxH = 0;
+      for (let c = 0; c < cols; c += 1) {
+        const grp = ordered[r * cols + c];
+        if (!grp) continue;
+        const box = macroBoxes.get(grp.groupId)!;
+        macroOrigins.set(grp.groupId, { x: curX, y: curY });
+        curX += box.width + colGap;
+        rowMaxH = Math.max(rowMaxH, box.height);
+      }
+      curY += rowMaxH + rowGap;
+    }
+  }
+
   const flowNodes: CombinedFlowNode[] = [];
   const exportZones: ExportZoneRect[] = [];
   const exportNodes: ExportNodeRect[] = [];
   const visibleNodeRects = new Map<string, BoxRect>();
+  const nodeHandleDirMap = new Map<string, LayoutDirection>();
   const allOccupiedRects: BoxRect[] = [];
+  let totalMinX = Infinity;
+  let totalMinY = Infinity;
+  let totalMaxX = -Infinity;
+  let totalMaxY = -Infinity;
 
   for (const grp of macroGroups) {
     const box = macroBoxes.get(grp.groupId)!;
-    const mp = macroDag.node(grp.groupId);
-    const originX = (mp?.x ?? 0) - box.width / 2;
-    const originY = (mp?.y ?? 0) - box.height / 2;
+    const origin = macroOrigins.get(grp.groupId) ?? { x: 0, y: 0 };
+    const originX = origin.x;
+    const originY = origin.y;
     const palette = ZONE_PALETTES[grp.paletteIndex % ZONE_PALETTES.length];
+    totalMinX = Math.min(totalMinX, originX);
+    totalMinY = Math.min(totalMinY, originY);
+    totalMaxX = Math.max(totalMaxX, originX + box.width);
+    totalMaxY = Math.max(totalMaxY, originY + box.height);
 
     if (!box.expanded) {
       // Explicit numeric width/height/initialWidth/initialHeight fixes React Flow v12 MiniMap!
@@ -1180,16 +1448,19 @@ function layoutProgressiveGraph(params: {
         id: grp.groupId,
         type: 'macroSummaryNode',
         position: { x: originX, y: originY },
-        width: SUMMARY_WIDTH,
-        height: SUMMARY_HEIGHT,
-        initialWidth: SUMMARY_WIDTH,
-        initialHeight: SUMMARY_HEIGHT,
+        width: box.width,
+        height: box.height,
+        initialWidth: box.width,
+        initialHeight: box.height,
         zIndex: 5,
         data: {
           group: grp,
-          direction,
+          direction: outerDirection,
+          compact: isCompact,
+          enableDrilldown,
           domainProfile,
           onExpandGroup,
+          onDrilldownGroup,
         },
       });
 
@@ -1197,10 +1468,11 @@ function layoutProgressiveGraph(params: {
         id: grp.groupId,
         x: originX,
         y: originY,
-        width: SUMMARY_WIDTH,
-        height: SUMMARY_HEIGHT,
+        width: box.width,
+        height: box.height,
       };
       visibleNodeRects.set(grp.groupId, rect);
+      nodeHandleDirMap.set(grp.groupId, outerDirection);
       allOccupiedRects.push(rect);
 
       exportNodes.push({
@@ -1215,8 +1487,8 @@ function layoutProgressiveGraph(params: {
         },
         x: originX,
         y: originY,
-        width: SUMMARY_WIDTH,
-        height: SUMMARY_HEIGHT,
+        width: box.width,
+        height: box.height,
       });
     } else {
       flowNodes.push({
@@ -1239,7 +1511,9 @@ function layoutProgressiveGraph(params: {
           badgeClass: palette.badgeClass,
           width: box.width,
           height: box.height,
+          enableDrilldown,
           onCollapseGroup,
+          onDrilldownGroup,
         },
       });
 
@@ -1257,23 +1531,25 @@ function layoutProgressiveGraph(params: {
       });
 
       for (const archNode of grp.nodes) {
-        const lp = box.localPositions.get(archNode.id) ?? { x: PAD_X, y: PAD_TOP };
+        const lp = box.localPositions.get(archNode.id) ?? { x: spacing.padX, y: spacing.padTop };
         const nx = originX + lp.x;
         const ny = originY + lp.y;
+        const nh = nodeHeightMap.get(archNode.id) ?? 96;
         flowNodes.push({
           id: archNode.id,
           type: 'archNode',
           position: { x: nx, y: ny },
           width: NODE_WIDTH,
-          height: NODE_HEIGHT,
+          height: nh,
           initialWidth: NODE_WIDTH,
-          initialHeight: NODE_HEIGHT,
+          initialHeight: nh,
           zIndex: 5,
           data: {
             archNode,
-            direction,
+            direction: innerDirection,
             isHighlighted: false,
             isSelected: false,
+            compact: isCompact,
             domainProfile,
           },
         });
@@ -1283,9 +1559,10 @@ function layoutProgressiveGraph(params: {
           x: nx,
           y: ny,
           width: NODE_WIDTH,
-          height: NODE_HEIGHT,
+          height: nh,
         };
         visibleNodeRects.set(archNode.id, rect);
+        nodeHandleDirMap.set(archNode.id, innerDirection);
         allOccupiedRects.push(rect);
 
         exportNodes.push({
@@ -1293,7 +1570,7 @@ function layoutProgressiveGraph(params: {
           x: nx,
           y: ny,
           width: NODE_WIDTH,
-          height: NODE_HEIGHT,
+          height: nh,
         });
       }
     }
@@ -1369,7 +1646,7 @@ function layoutProgressiveGraph(params: {
     let targetHandle = 'target-main';
     let archY: number | undefined;
 
-    if (direction === 'LR' && srcRect && dstRect) {
+    if (!shouldWrapMacro && outerDirection === 'LR' && srcRect && dstRect) {
       const srcRight = srcRect.x + srcRect.width;
       const dstLeft = dstRect.x;
       const backward = dstLeft < srcRect.x + 12;
@@ -1452,6 +1729,9 @@ function layoutProgressiveGraph(params: {
       let tx = 0;
       let ty = 0;
 
+      const srcDir = nodeHandleDirMap.get(item.source) ?? outerDirection;
+      const dstDir = nodeHandleDirMap.get(item.target) ?? outerDirection;
+
       if (routeChannel === 'top-arch') {
         sx = srcRect.x + srcRect.width / 2;
         sy = srcRect.y;
@@ -1462,22 +1742,17 @@ function layoutProgressiveGraph(params: {
         sy = srcRect.y + srcRect.height;
         tx = dstRect.x + dstRect.width / 2;
         ty = dstRect.y + dstRect.height;
-      } else if (direction === 'LR') {
-        sx = srcRect.x + srcRect.width;
-        sy = srcRect.y + srcRect.height / 2;
-        tx = dstRect.x;
-        ty = dstRect.y + dstRect.height / 2;
       } else {
-        sx = srcRect.x + srcRect.width / 2;
-        sy = srcRect.y + srcRect.height;
-        tx = dstRect.x + dstRect.width / 2;
-        ty = dstRect.y;
+        sx = srcDir === 'LR' ? srcRect.x + srcRect.width : srcRect.x + srcRect.width / 2;
+        sy = srcDir === 'LR' ? srcRect.y + srcRect.height / 2 : srcRect.y + srcRect.height;
+        tx = dstDir === 'LR' ? dstRect.x : dstRect.x + dstRect.width / 2;
+        ty = dstDir === 'LR' ? dstRect.y + dstRect.height / 2 : dstRect.y;
       }
 
       const pos = pickEdgeAnchoredLabelPos({
         label: combinedLabel,
         routeChannel,
-        direction,
+        direction: srcDir,
         sx,
         sy,
         tx,
@@ -1519,12 +1794,20 @@ function layoutProgressiveGraph(params: {
     });
   }
 
-  return { flowNodes, flowEdges, exportZones, exportNodes, exportEdges };
+  return {
+    flowNodes,
+    flowEdges,
+    exportZones,
+    exportNodes,
+    exportEdges,
+    boundsWidth: Number.isFinite(totalMaxX - totalMinX) ? Math.max(1, totalMaxX - totalMinX) : 1,
+    boundsHeight: Number.isFinite(totalMaxY - totalMinY) ? Math.max(1, totalMaxY - totalMinY) : 1,
+  };
 }
 
 interface ArchCanvasBodyProps extends ArchGraphProps {
-  direction: LayoutDirection;
-  onToggleDirection: () => void;
+  manualDirection: LayoutDirection | null;
+  onToggleDirection: (currentEffectiveDir: LayoutDirection) => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   expandedGroupIds: Set<string>;
@@ -1532,6 +1815,9 @@ interface ArchCanvasBodyProps extends ArchGraphProps {
   onCollapseGroup: (groupId: string) => void;
   onExpandAll: () => void;
   onCollapseAll: () => void;
+  drilldownGroupId: string | null;
+  onDrilldownGroup: (groupId: string) => void;
+  onExitDrilldown: () => void;
   lastFocusedGroupId: string | null;
   focusTrigger: number;
   graphIdentity: string;
@@ -1550,6 +1836,8 @@ function ArchGraphInner({
   onSelectInnovation,
   onEditGraph,
   onReviseGraph,
+  graphSettings,
+  onOpenGraphSettings,
   isStreaming,
   elapsedText,
   stageMessage,
@@ -1559,7 +1847,7 @@ function ArchGraphInner({
   onRestartAnalysis,
   onOpenSettings,
   isDark = false,
-  direction,
+  manualDirection,
   onToggleDirection,
   isFullscreen,
   onToggleFullscreen,
@@ -1568,15 +1856,48 @@ function ArchGraphInner({
   onCollapseGroup,
   onExpandAll,
   onCollapseAll,
+  drilldownGroupId,
+  onDrilldownGroup,
+  onExitDrilldown,
   lastFocusedGroupId,
   focusTrigger,
   graphIdentity,
 }: ArchCanvasBodyProps) {
   const { fitView } = useReactFlow();
+  const effectiveSettings = graphSettings ?? DEFAULT_GRAPH_SETTINGS;
   const domainProfile = useMemo(
     () => getEffectiveUiProfile(domain, paperType),
     [domain, paperType]
   );
+
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const [canvasRatio, setCanvasRatio] = useState<number>(1.5);
+
+  // Measure canvas container aspect ratio (debounced & quantized so layout never thrashes)
+  useEffect(() => {
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    let timer: number | null = null;
+    const updateRatio = (w: number, h: number) => {
+      if (w < 80 || h < 80) return;
+      const raw = w / h;
+      const quantized = raw >= 1.35 ? 1.65 : raw <= 0.85 ? 0.68 : 1.1;
+      setCanvasRatio((prev) => (Math.abs(prev - quantized) >= 0.05 ? quantized : prev));
+    };
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => updateRatio(rect.width, rect.height), 140);
+    });
+    ro.observe(el);
+    const initRect = el.getBoundingClientRect();
+    updateRatio(initRect.width, initRect.height);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, []);
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'svg' | 'png' | null>(null);
@@ -1626,35 +1947,94 @@ function ArchGraphInner({
     return buildMacroGroups(graph);
   }, [graph]);
 
+  const drilldownGroup = useMemo(
+    () => (drilldownGroupId ? macroGroups.find((g) => g.groupId === drilldownGroupId) ?? null : null),
+    [drilldownGroupId, macroGroups]
+  );
+
   const highlightedSet = useMemo(() => new Set(highlightedNodeIds), [highlightedNodeIds]);
 
-  const baseLayout = useMemo(() => {
+  const { baseLayout, effectiveOuterDir } = useMemo(() => {
+    const emptyLayout: LayoutResult = {
+      flowNodes: [],
+      flowEdges: [],
+      exportZones: [],
+      exportNodes: [],
+      exportEdges: [],
+      boundsWidth: 1,
+      boundsHeight: 1,
+    };
     if (!graph || graph.nodes.length === 0) {
-      return {
-        flowNodes: [] as CombinedFlowNode[],
-        flowEdges: [] as AcademicEdgeType[],
-        exportZones: [] as ExportZoneRect[],
-        exportNodes: [] as ExportNodeRect[],
-        exportEdges: [] as ArchEdge[],
-      };
+      return { baseLayout: emptyLayout, effectiveOuterDir: (manualDirection ?? 'LR') as LayoutDirection };
     }
-    return layoutProgressiveGraph({
-      graph,
-      macroGroups,
-      expandedGroupIds,
-      direction,
-      domainProfile,
-      onExpandGroup,
-      onCollapseGroup,
-    });
+
+    const activeGraph: ArchitectureGraph = drilldownGroup
+      ? {
+          ...graph,
+          nodes: drilldownGroup.nodes,
+          edges: graph.edges.filter(
+            (e) => drilldownGroup.nodeIds.has(e.source) && drilldownGroup.nodeIds.has(e.target)
+          ),
+        }
+      : graph;
+
+    const activeGroups = drilldownGroup ? [drilldownGroup] : macroGroups;
+    const activeExpanded = drilldownGroup
+      ? new Set<string>([drilldownGroup.groupId])
+      : expandedGroupIds;
+
+    const runCandidate = (outerDir: LayoutDirection, innerDir: LayoutDirection) =>
+      layoutProgressiveGraph({
+        graph: activeGraph,
+        macroGroups: activeGroups,
+        expandedGroupIds: activeExpanded,
+        outerDirection: outerDir,
+        innerDirection: innerDir,
+        autoWrap: effectiveSettings.autoWrap,
+        density: effectiveSettings.density,
+        canvasRatio,
+        enableDrilldown: effectiveSettings.doubleClickDrilldown && !drilldownGroup,
+        domainProfile,
+        onExpandGroup,
+        onCollapseGroup,
+        onDrilldownGroup,
+      });
+
+    if (effectiveSettings.layoutStrategy === 'classic') {
+      const dir = manualDirection ?? 'LR';
+      return { baseLayout: runCandidate(dir, dir), effectiveOuterDir: dir };
+    }
+
+    if (effectiveSettings.layoutStrategy === 'orthogonal' || manualDirection !== null) {
+      const outerDir = manualDirection ?? 'LR';
+      const innerDir: LayoutDirection = outerDir === 'LR' ? 'TB' : 'LR';
+      return { baseLayout: runCandidate(outerDir, innerDir), effectiveOuterDir: outerDir };
+    }
+
+    // 'auto': compare LR+innerTB vs TB+innerLR bounding-box aspect ratio against container canvasRatio
+    const candLR = runCandidate('LR', 'TB');
+    const candTB = runCandidate('TB', 'LR');
+    const errLR = Math.abs(Math.log(candLR.boundsWidth / candLR.boundsHeight / canvasRatio));
+    const errTB = Math.abs(Math.log(candTB.boundsWidth / candTB.boundsHeight / canvasRatio));
+    if (errTB + 0.12 < errLR) {
+      return { baseLayout: candTB, effectiveOuterDir: 'TB' as LayoutDirection };
+    }
+    return { baseLayout: candLR, effectiveOuterDir: 'LR' as LayoutDirection };
   }, [
     graph,
     macroGroups,
+    drilldownGroup,
     expandedGroupIds,
-    direction,
+    manualDirection,
+    effectiveSettings.layoutStrategy,
+    effectiveSettings.autoWrap,
+    effectiveSettings.density,
+    effectiveSettings.doubleClickDrilldown,
+    canvasRatio,
     domainProfile,
     onExpandGroup,
     onCollapseGroup,
+    onDrilldownGroup,
   ]);
 
   const flowNodes = useMemo(() => {
@@ -1680,6 +2060,7 @@ function ArchGraphInner({
   }, [baseLayout.flowNodes, highlightedSet, selectedNodeId]);
 
   const { flowEdges, exportZones, exportNodes, exportEdges } = baseLayout;
+  const autoFitMinZoom = effectiveSettings.minReadableZoom ? 0.55 : 0.35;
 
   const flowNodesRef = useRef<CombinedFlowNode[]>([]);
   flowNodesRef.current = flowNodes;
@@ -1689,6 +2070,31 @@ function ArchGraphInner({
   expandedGroupIdsRef.current = expandedGroupIds;
   const lastFocusedGroupIdRef = useRef<string | null>(lastFocusedGroupId);
   lastFocusedGroupIdRef.current = lastFocusedGroupId;
+  const autoFitMinZoomRef = useRef<number>(autoFitMinZoom);
+  autoFitMinZoomRef.current = autoFitMinZoom;
+
+  const handleJumpToStage = useCallback(
+    (groupId: string) => {
+      const currentNodes = flowNodesRef.current;
+      const grp = macroGroupsRef.current.find((g) => g.groupId === groupId);
+      if (!grp || currentNodes.length === 0) return;
+      const isExp = expandedGroupIdsRef.current.has(groupId);
+      const targetIds = isExp
+        ? new Set<string>([`zone_${groupId}`, ...grp.nodeIds])
+        : new Set<string>([groupId]);
+      const targets = currentNodes.filter((n) => targetIds.has(n.id));
+      if (targets.length > 0) {
+        fitView({
+          nodes: targets,
+          padding: 0.24,
+          minZoom: autoFitMinZoomRef.current,
+          maxZoom: 1.15,
+          duration: 380,
+        });
+      }
+    },
+    [fitView]
+  );
 
   useEffect(() => {
     if (flowNodesRef.current.length === 0) return;
@@ -1696,6 +2102,7 @@ function ArchGraphInner({
     const timer = window.setTimeout(() => {
       const currentNodes = flowNodesRef.current;
       if (currentNodes.length === 0) return;
+      const minZ = autoFitMinZoomRef.current;
       const focusedId = lastFocusedGroupIdRef.current;
       const currentExpanded = expandedGroupIdsRef.current;
       if (focusedId && currentExpanded.has(focusedId)) {
@@ -1704,16 +2111,16 @@ function ArchGraphInner({
           const targetIds = new Set<string>([`zone_${grp.groupId}`, ...grp.nodeIds]);
           const targets = currentNodes.filter((n) => targetIds.has(n.id));
           if (targets.length > 0) {
-            fitView({ nodes: targets, padding: 0.24, minZoom: 0.52, maxZoom: 1.15, duration: 420 });
+            fitView({ nodes: targets, padding: 0.24, minZoom: minZ, maxZoom: 1.15, duration: 420 });
             return;
           }
         }
       }
-      fitView({ padding: 0.18, minZoom: 0.42, maxZoom: 1.12, duration: 360 });
+      fitView({ padding: 0.18, minZoom: minZ, maxZoom: 1.12, duration: 360 });
     }, 65);
 
     return () => window.clearTimeout(timer);
-  }, [focusTrigger, direction, isFullscreen, graphIdentity, fitView]);
+  }, [focusTrigger, effectiveOuterDir, isFullscreen, graphIdentity, drilldownGroupId, fitView]);
 
   useEffect(() => {
     if (highlightedNodeIds.length === 0) return;
@@ -1722,7 +2129,13 @@ function ArchGraphInner({
         (n) => n.type === 'archNode' && highlightedNodeIds.includes(n.id)
       );
       if (targets.length === 0) return;
-      fitView({ nodes: targets, padding: 0.36, duration: 400, maxZoom: 1.18 });
+      fitView({
+        nodes: targets,
+        padding: 0.36,
+        minZoom: autoFitMinZoomRef.current,
+        duration: 400,
+        maxZoom: 1.18,
+      });
     }, 90);
     return () => window.clearTimeout(t);
   }, [highlightedNodeIds, fitView]);
@@ -1744,7 +2157,7 @@ function ArchGraphInner({
     try {
       const svgStr = buildArchitectureSvgString({
         title: graph.diagram_title || domainProfile.graph.defaultTitle,
-        direction,
+        direction: effectiveOuterDir,
         zones: exportZones,
         nodes: exportNodes,
         edges: exportEdges,
@@ -1967,11 +2380,11 @@ function ArchGraphInner({
 
           <button
             type="button"
-            onClick={onToggleDirection}
+            onClick={() => onToggleDirection(effectiveOuterDir)}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[11px] font-medium text-ink-700 dark:text-slate-200 transition-colors whitespace-nowrap"
-            title="切换横向(LR) / 纵向(TB)分阶段排布"
+            title="切换横向(LR) / 纵向(TB)外层排布方向"
           >
-            {direction === 'LR' ? (
+            {effectiveOuterDir === 'LR' ? (
               <>
                 <ArrowLeftRight className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
                 <span className="hidden md:inline">横向 LR</span>
@@ -1983,6 +2396,18 @@ function ArchGraphInner({
               </>
             )}
           </button>
+
+          {onOpenGraphSettings && (
+            <button
+              type="button"
+              onClick={onOpenGraphSettings}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[11px] font-medium text-ink-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+              title="打开流程图排版策略、密度与展开偏好设置"
+            >
+              <SlidersHorizontal className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden xl:inline">图谱设置</span>
+            </button>
+          )}
 
           {onReviseGraph && (
             <button
@@ -2239,8 +2664,65 @@ function ArchGraphInner({
         </div>
       )}
 
+      {/* Drill-down Breadcrumb Bar (Item 5B) */}
+      {drilldownGroup && (
+        <div className="shrink-0 px-3.5 py-1.5 bg-indigo-50/90 dark:bg-indigo-950/55 border-b border-indigo-200/80 dark:border-indigo-500/35 flex items-center justify-between gap-2 text-xs z-10">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={onExitDrilldown}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 hover:bg-indigo-100/70 dark:hover:bg-slate-700 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 text-[11px] font-medium transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>返回总览</span>
+            </button>
+            <span className="text-ink-400 dark:text-slate-500 text-[11px] hidden sm:inline">
+              全局总览
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 shrink-0 hidden sm:inline" />
+            <span className="font-semibold text-indigo-950 dark:text-indigo-100 truncate">
+              {drilldownGroup.label}
+            </span>
+            <span className="font-mono text-[10.5px] text-indigo-700/80 dark:text-indigo-300/80 shrink-0">
+              ({drilldownGroup.nodes.length} 个子{domainProfile.graph.nodeUnitLabel})
+            </span>
+          </div>
+          <span className="text-[10.5px] text-indigo-700/75 dark:text-indigo-300/75 hidden md:inline shrink-0">
+            独立子图钻取视图 · 按 Esc 返回
+          </span>
+        </div>
+      )}
+
+      {/* Stage Quick-Jump Navigation Strip (Item 4C) */}
+      {effectiveSettings.showStageNav && !drilldownGroup && macroGroups.length >= 2 && (
+        <div className="shrink-0 px-3.5 py-1.5 bg-white/85 dark:bg-slate-900/85 border-b border-paper-200/75 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto z-10">
+          <span className="text-[10.5px] font-medium text-ink-400 dark:text-slate-500 shrink-0 whitespace-nowrap mr-0.5">
+            阶段跳转:
+          </span>
+          {macroGroups.map((grp, idx) => {
+            const isExp = expandedGroupIds.has(grp.groupId);
+            return (
+              <button
+                key={grp.groupId}
+                type="button"
+                onClick={() => handleJumpToStage(grp.groupId)}
+                title={`点击定位到「${grp.label}」（${grp.nodes.length} 个子${domainProfile.graph.nodeUnitLabel}）`}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  isExp
+                    ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/50 text-indigo-800 dark:text-indigo-200'
+                    : 'bg-paper-50 dark:bg-slate-800/80 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:text-indigo-700 dark:hover:text-indigo-300'
+                }`}
+              >
+                <span className="font-mono text-[10px] opacity-75">{idx + 1}.</span>
+                <span className="max-w-[140px] truncate">{grp.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* ReactFlow Canvas */}
-      <div className="flex-1 relative">
+      <div ref={canvasWrapRef} className="flex-1 relative">
         {/* Export Feedback Toast */}
         {exportToast && (
           <div
@@ -2273,7 +2755,7 @@ function ArchGraphInner({
           }}
           onPaneClick={() => onSelectNode(null)}
           fitView
-          fitViewOptions={{ padding: 0.18, minZoom: 0.42, maxZoom: 1.12 }}
+          fitViewOptions={{ padding: 0.18, minZoom: autoFitMinZoom, maxZoom: 1.12 }}
           minZoom={0.22}
           maxZoom={2.0}
           nodesDraggable={false}
@@ -2469,10 +2951,12 @@ function ArchGraphInner({
 }
 
 export function ArchGraph(props: ArchGraphProps) {
-  const [direction, setDirection] = useState<LayoutDirection>('LR');
+  const effectiveSettings = props.graphSettings ?? DEFAULT_GRAPH_SETTINGS;
+  const [manualDirection, setManualDirection] = useState<LayoutDirection | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
 
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() => new Set());
+  const [drilldownGroupId, setDrilldownGroupId] = useState<string | null>(null);
   const [lastFocusedGroupId, setLastFocusedGroupId] = useState<string | null>(null);
   const [focusTrigger, setFocusTrigger] = useState(0);
 
@@ -2488,12 +2972,31 @@ export function ArchGraph(props: ArchGraphProps) {
 
   useEffect(() => {
     setExpandedGroupIds(new Set());
+    setDrilldownGroupId(null);
     setLastFocusedGroupId(null);
     setFocusTrigger((v) => v + 1);
   }, [graphIdentity]);
 
+  // Clear drill-down mode if the setting is turned OFF
+  useEffect(() => {
+    if (!effectiveSettings.doubleClickDrilldown && drilldownGroupId) {
+      setDrilldownGroupId(null);
+      setFocusTrigger((v) => v + 1);
+    }
+  }, [effectiveSettings.doubleClickDrilldown, drilldownGroupId]);
+
+  // Clear manual direction override when switching back to 'auto' layout strategy
+  useEffect(() => {
+    if (effectiveSettings.layoutStrategy === 'auto') {
+      setManualDirection(null);
+    }
+  }, [effectiveSettings.layoutStrategy]);
+
   useEffect(() => {
     if (props.highlightedNodeIds.length === 0 || macroGroups.length === 0) return;
+    if (drilldownGroupId) {
+      setDrilldownGroupId(null);
+    }
     const needed = new Set<string>();
     for (const grp of macroGroups) {
       if (props.highlightedNodeIds.some((nid) => grp.nodeIds.has(nid))) {
@@ -2512,20 +3015,30 @@ export function ArchGraph(props: ArchGraphProps) {
       });
       return changed ? next : prev;
     });
-  }, [props.highlightedNodeIds, macroGroups]);
+  }, [props.highlightedNodeIds, macroGroups, drilldownGroupId]);
 
   useEffect(() => {
-    if (!fullscreen) return;
+    if ((!fullscreen && !drilldownGroupId) || props.suppressEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFullscreen(false);
+      if (e.key === 'Escape') {
+        if (drilldownGroupId) {
+          setDrilldownGroupId(null);
+          setFocusTrigger((v) => v + 1);
+        } else if (fullscreen) {
+          setFullscreen(false);
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [fullscreen]);
+  }, [fullscreen, drilldownGroupId, props.suppressEscape]);
+
+  const focusExpandRef = useRef(effectiveSettings.focusExpandMode);
+  focusExpandRef.current = effectiveSettings.focusExpandMode;
 
   const handleExpandGroup = useCallback((groupId: string) => {
     setExpandedGroupIds((prev) => {
-      const next = new Set(prev);
+      const next = focusExpandRef.current ? new Set<string>() : new Set(prev);
       next.add(groupId);
       return next;
     });
@@ -2544,29 +3057,48 @@ export function ArchGraph(props: ArchGraphProps) {
   }, []);
 
   const handleExpandAll = useCallback(() => {
+    setDrilldownGroupId(null);
     setExpandedGroupIds(new Set(macroGroups.map((g) => g.groupId)));
     setLastFocusedGroupId(null);
     setFocusTrigger((v) => v + 1);
   }, [macroGroups]);
 
   const handleCollapseAll = useCallback(() => {
+    setDrilldownGroupId(null);
     setExpandedGroupIds(new Set());
     setLastFocusedGroupId(null);
     props.onSelectNode(null);
     setFocusTrigger((v) => v + 1);
   }, [props.onSelectNode]);
 
-  const toggleDirection = () => setDirection((d) => (d === 'LR' ? 'TB' : 'LR'));
+  const handleDrilldownGroup = useCallback((groupId: string) => {
+    setDrilldownGroupId(groupId);
+    setLastFocusedGroupId(null);
+    setFocusTrigger((v) => v + 1);
+  }, []);
+
+  const handleExitDrilldown = useCallback(() => {
+    setDrilldownGroupId(null);
+    setLastFocusedGroupId(null);
+    setFocusTrigger((v) => v + 1);
+  }, []);
+
+  const toggleDirection = useCallback((currentEffectiveDir: LayoutDirection) => {
+    setManualDirection(currentEffectiveDir === 'LR' ? 'TB' : 'LR');
+  }, []);
 
   const sharedBodyProps = {
     ...props,
-    direction,
+    manualDirection,
     onToggleDirection: toggleDirection,
     expandedGroupIds,
     onExpandGroup: handleExpandGroup,
     onCollapseGroup: handleCollapseGroup,
     onExpandAll: handleExpandAll,
     onCollapseAll: handleCollapseAll,
+    drilldownGroupId,
+    onDrilldownGroup: handleDrilldownGroup,
+    onExitDrilldown: handleExitDrilldown,
     lastFocusedGroupId,
     focusTrigger,
     graphIdentity,

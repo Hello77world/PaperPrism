@@ -1,9 +1,81 @@
-import type { DomainPreset, LlmProvider, LlmSettings, ReasoningEffort } from '../types';
+import type {
+  DomainPreset,
+  GraphDensity,
+  GraphDisplaySettings,
+  GraphLayoutStrategy,
+  LlmProvider,
+  LlmSettings,
+  ReasoningEffort,
+} from '../types';
 import { isValidDomainPreset } from './domainProfiles';
 
 const LEGACY_STORAGE_KEY = 'paperlens_llm_settings_v1';
 const PROFILES_STORAGE_KEY = 'paperlens_llm_profiles_v2';
 const DOMAIN_PRESET_STORAGE_KEY = 'paperlens_domain_preset_v1';
+const GRAPH_SETTINGS_STORAGE_KEY = 'paperlens_graph_settings_v1';
+
+export const DEFAULT_GRAPH_SETTINGS: GraphDisplaySettings = {
+  layoutStrategy: 'auto',
+  autoWrap: true,
+  density: 'auto',
+  minReadableZoom: true,
+  showStageNav: true,
+  focusExpandMode: false,
+  doubleClickDrilldown: false,
+};
+
+function isValidGraphLayoutStrategy(v: unknown): v is GraphLayoutStrategy {
+  return v === 'auto' || v === 'orthogonal' || v === 'classic';
+}
+
+function isValidGraphDensity(v: unknown): v is GraphDensity {
+  return v === 'auto' || v === 'compact' || v === 'comfortable';
+}
+
+export function loadGraphSettings(): GraphDisplaySettings {
+  try {
+    const raw = window.localStorage.getItem(GRAPH_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_GRAPH_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<GraphDisplaySettings>;
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_GRAPH_SETTINGS };
+    return {
+      layoutStrategy: isValidGraphLayoutStrategy(parsed.layoutStrategy)
+        ? parsed.layoutStrategy
+        : DEFAULT_GRAPH_SETTINGS.layoutStrategy,
+      autoWrap:
+        typeof parsed.autoWrap === 'boolean' ? parsed.autoWrap : DEFAULT_GRAPH_SETTINGS.autoWrap,
+      density: isValidGraphDensity(parsed.density)
+        ? parsed.density
+        : DEFAULT_GRAPH_SETTINGS.density,
+      minReadableZoom:
+        typeof parsed.minReadableZoom === 'boolean'
+          ? parsed.minReadableZoom
+          : DEFAULT_GRAPH_SETTINGS.minReadableZoom,
+      showStageNav:
+        typeof parsed.showStageNav === 'boolean'
+          ? parsed.showStageNav
+          : DEFAULT_GRAPH_SETTINGS.showStageNav,
+      focusExpandMode:
+        typeof parsed.focusExpandMode === 'boolean'
+          ? parsed.focusExpandMode
+          : DEFAULT_GRAPH_SETTINGS.focusExpandMode,
+      doubleClickDrilldown:
+        typeof parsed.doubleClickDrilldown === 'boolean'
+          ? parsed.doubleClickDrilldown
+          : DEFAULT_GRAPH_SETTINGS.doubleClickDrilldown,
+    };
+  } catch {
+    return { ...DEFAULT_GRAPH_SETTINGS };
+  }
+}
+
+export function saveGraphSettings(next: GraphDisplaySettings): void {
+  try {
+    window.localStorage.setItem(GRAPH_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export interface ProviderPreset {
   provider: LlmProvider;

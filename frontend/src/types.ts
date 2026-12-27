@@ -480,6 +480,19 @@ export interface LlmSettings {
   reasoningEffort: ReasoningEffort;
 }
 
+export type GraphLayoutStrategy = 'auto' | 'orthogonal' | 'classic';
+export type GraphDensity = 'auto' | 'compact' | 'comfortable';
+
+export interface GraphDisplaySettings {
+  layoutStrategy: GraphLayoutStrategy;
+  autoWrap: boolean;
+  density: GraphDensity;
+  minReadableZoom: boolean;
+  showStageNav: boolean;
+  focusExpandMode: boolean;
+  doubleClickDrilldown: boolean;
+}
+
 export interface RemoteModelItem {
   id: string;
   display_name: string;

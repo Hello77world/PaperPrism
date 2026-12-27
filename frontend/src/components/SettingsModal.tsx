@@ -7,12 +7,14 @@ import {
   EyeOff,
   ExternalLink,
   FolderOpen,
+  GitBranch,
   Info,
   KeyRound,
   Loader2,
   Palette,
   PenLine,
   RefreshCw,
+  RotateCcw,
   Server,
   ShieldCheck,
   Sparkles,
@@ -22,6 +24,9 @@ import {
 } from 'lucide-react';
 import type {
   AccountBalanceResponse,
+  GraphDensity,
+  GraphDisplaySettings,
+  GraphLayoutStrategy,
   HealthResponse,
   LlmProvider,
   LlmSettings,
@@ -31,6 +36,7 @@ import type {
 } from '../types';
 import {
   clearAllApiKeys,
+  DEFAULT_GRAPH_SETTINGS,
   hasDesktopSecureStorage,
   isDpapiProtected,
   loadAllProviderProfiles,
@@ -47,10 +53,13 @@ import { ThemeToggle } from './ThemeToggle';
 
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: 'model' | 'graph';
   onClose: () => void;
   settings: LlmSettings;
   onSave: (next: LlmSettings) => void;
   onClearAllKeys?: () => void;
+  graphSettings?: GraphDisplaySettings;
+  onChangeGraphSettings?: (next: GraphDisplaySettings) => void;
   health: HealthResponse | null;
   cachedBalance: AccountBalanceResponse | null;
   onBalanceLoaded: (balance: AccountBalanceResponse | null) => void;
@@ -140,16 +149,20 @@ function inferModelSupportsThinking(
 
 export function SettingsModal({
   open,
+  initialTab = 'model',
   onClose,
   settings,
   onSave,
   onClearAllKeys,
+  graphSettings,
+  onChangeGraphSettings,
   health,
   cachedBalance,
   onBalanceLoaded,
   themeMode,
   onChangeTheme,
 }: SettingsModalProps) {
+  const [activeTab, setActiveTab] = useState<'model' | 'graph'>(initialTab);
   const [configDraft, setConfigDraft] = useState<StoredLlmConfig>(() => loadAllProviderProfiles());
   const [initialSnapshotStr, setInitialSnapshotStr] = useState<string>('');
   const [unsavedPromptOpen, setUnsavedPromptOpen] = useState(false);
@@ -206,6 +219,7 @@ export function SettingsModal({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       wasOpenRef.current = true;
+      setActiveTab(initialTab);
       const loaded = loadAllProviderProfiles();
       loaded.activeProvider = settings.provider;
       loaded.profiles[settings.provider] = {
@@ -252,7 +266,7 @@ export function SettingsModal({
       modelSeqRef.current += 1;
       balanceSeqRef.current += 1;
     }
-  }, [open, settings, cachedBalance]);
+  }, [open, initialTab, settings, cachedBalance]);
 
   const isDirty = useMemo(() => {
     if (!initialSnapshotStr) return false;
@@ -563,38 +577,385 @@ export function SettingsModal({
     /* Backdrop intentionally has NO onClick so accidental outside clicks never close SettingsModal */
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 dark:bg-black/65 backdrop-blur-[2px] p-4">
       <div className="relative w-full max-w-2xl rounded-2xl bg-paper-50 dark:bg-slate-900 border border-paper-200 dark:border-slate-700/90 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-700 dark:text-indigo-300">
-              <KeyRound className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-ink-900 dark:text-slate-100">
-                  模型与外观设置
-                </h2>
-                {isDirty && (
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-500/30 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
-                    有未保存更改
-                  </span>
+        {/* Header + 2-Tab Switcher */}
+        <div className="bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800">
+          <div className="flex items-center justify-between px-6 pt-4 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-700 dark:text-indigo-300">
+                {activeTab === 'graph' ? (
+                  <GitBranch className="w-4 h-4" />
+                ) : (
+                  <KeyRound className="w-4 h-4" />
                 )}
               </div>
-              <p className="text-xs text-ink-500 dark:text-slate-400">
-                每个厂商独立保存各自的 API Key、模型与思考强度，来回切换永不丢失
-              </p>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-semibold text-ink-900 dark:text-slate-100">
+                    设置中心
+                  </h2>
+                  {isDirty && (
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-500/30 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
+                      模型配置未保存
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-ink-500 dark:text-slate-400">
+                  {activeTab === 'graph'
+                    ? '自定义流程图排版策略、紧凑密度、缩放保护与交互展开偏好（即时生效）'
+                    : '每个厂商独立保存各自的 API Key、模型与思考强度，来回切换永不丢失'}
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={handleRequestClose}
+              className="p-1.5 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+              aria-label="关闭设置"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleRequestClose}
-            className="p-1.5 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
-            aria-label="关闭设置"
-          >
-            <X className="w-4 h-4" />
-          </button>
+
+          {graphSettings && onChangeGraphSettings && (
+            <div className="px-6 pb-3">
+              <div
+                role="tablist"
+                aria-label="设置分类"
+                className="inline-flex items-center rounded-xl bg-paper-100 dark:bg-slate-800/90 p-1 border border-paper-200/80 dark:border-slate-700"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'model'}
+                  onClick={() => setActiveTab('model')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    activeTab === 'model'
+                      ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                      : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>模型与 API</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'graph'}
+                  onClick={() => setActiveTab('graph')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    activeTab === 'graph'
+                      ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                      : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  <span>流程图与视图</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
+        {activeTab === 'graph' && graphSettings && onChangeGraphSettings ? (
+          <div className="overflow-y-auto px-6 py-5 space-y-4">
+            {/* 1. Layout Strategy */}
+            <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-4 space-y-2.5">
+              <div>
+                <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                  1. 布局策略（内外层排布方向）
+                </div>
+                <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                  解决大块展开后整张图变得过宽或过长、不得不频繁缩放拖拽的问题
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      value: 'auto' as GraphLayoutStrategy,
+                      label: '自动适配画布',
+                      desc: '按当前画布宽高比自动选择最匹配的正交排布',
+                    },
+                    {
+                      value: 'orthogonal' as GraphLayoutStrategy,
+                      label: '内外正交混排',
+                      desc: '外层横向(LR)时内部纵向(TB)，反之亦然',
+                    },
+                    {
+                      value: 'classic' as GraphLayoutStrategy,
+                      label: '经典同向',
+                      desc: '内外层保持同一方向，延续旧版经典排布',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = graphSettings.layoutStrategy === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() =>
+                        onChangeGraphSettings({ ...graphSettings, layoutStrategy: opt.value })
+                      }
+                      className={`text-left p-3 rounded-xl border transition-all ${
+                        active
+                          ? 'bg-indigo-50/75 dark:bg-indigo-500/15 border-indigo-400 dark:border-indigo-500 ring-1 ring-indigo-500/20'
+                          : 'bg-paper-50/70 dark:bg-slate-900/50 border-paper-200 dark:border-slate-700 hover:border-paper-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-ink-900 dark:text-slate-100">
+                          {opt.label}
+                        </span>
+                        {active && (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
+                        {opt.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 2. Auto-Wrap & Wide Fanout Packing */}
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5">
+              <div>
+                <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                  2. 长链自动折行与多分支网格化
+                </div>
+                <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  当阶段大块 ≥ 4 个或画布比例过宽/过瘦时自动 2–3 列折行；平行分支（如综述多流派）自动 2 列网格排布。
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={graphSettings.autoWrap}
+                onClick={() =>
+                  onChangeGraphSettings({ ...graphSettings, autoWrap: !graphSettings.autoWrap })
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                  graphSettings.autoWrap
+                    ? 'bg-indigo-600'
+                    : 'bg-paper-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                    graphSettings.autoWrap ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 3. Layout Density */}
+            <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-4 space-y-2.5">
+              <div>
+                <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                  3. 排版密度与卡片高度
+                </div>
+                <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                  无张量维度的节点自动收紧高度，并根据可见节点数动态调节层间距与卡片间距
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-paper-100 dark:bg-slate-900/80 border border-paper-200/80 dark:border-slate-700">
+                {(
+                  [
+                    { value: 'auto' as GraphDensity, label: '智能自适应' },
+                    { value: 'compact' as GraphDensity, label: '紧凑高密度' },
+                    { value: 'comfortable' as GraphDensity, label: '舒展清晰' },
+                  ] as const
+                ).map((opt) => {
+                  const active = graphSettings.density === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() =>
+                        onChangeGraphSettings({ ...graphSettings, density: opt.value })
+                      }
+                      className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-all ${
+                        active
+                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-sm border border-indigo-200/80 dark:border-indigo-500/30'
+                          : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 4. Min Readable Zoom & Stage Quick-Nav */}
+            <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 divide-y divide-paper-100 dark:divide-slate-700/80">
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    4a. 最小可读缩放保护
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                    自动适配视野时保证缩放不低于 55%（避免节点文字缩成蚂蚁字），仍支持手动滚轮缩小查看全貌。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={graphSettings.minReadableZoom}
+                  onClick={() =>
+                    onChangeGraphSettings({
+                      ...graphSettings,
+                      minReadableZoom: !graphSettings.minReadableZoom,
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                    graphSettings.minReadableZoom
+                      ? 'bg-indigo-600'
+                      : 'bg-paper-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      graphSettings.minReadableZoom ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    4b. 顶部阶段快速导航条
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                    在图谱顶部显示各宏观阶段胶囊标签，点击即可平滑定位至对应阶段，无需手动拖画布。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={graphSettings.showStageNav}
+                  onClick={() =>
+                    onChangeGraphSettings({
+                      ...graphSettings,
+                      showStageNav: !graphSettings.showStageNav,
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                    graphSettings.showStageNav
+                      ? 'bg-indigo-600'
+                      : 'bg-paper-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      graphSettings.showStageNav ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* 5. Optional Expand & Drill-down Preferences (OFF by default) */}
+            <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 divide-y divide-paper-100 dark:divide-slate-700/80">
+              <div className="px-4 py-2.5 bg-paper-50/75 dark:bg-slate-800/90 flex items-center justify-between">
+                <span className="text-xs font-semibold text-ink-700 dark:text-slate-200">
+                  5. 展开与钻取偏好（默认关闭，按需开启）
+                </span>
+                <span className="text-[10.5px] text-ink-400 dark:text-slate-500">
+                  进阶专注阅读选项
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    单块聚焦展开（手风琴模式）
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                    展开一个大块时自动收起其他已展开大块，保持视野整洁（仍可通过「一键展开全部块」全部展开）。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={graphSettings.focusExpandMode}
+                  onClick={() =>
+                    onChangeGraphSettings({
+                      ...graphSettings,
+                      focusExpandMode: !graphSettings.focusExpandMode,
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                    graphSettings.focusExpandMode
+                      ? 'bg-indigo-600'
+                      : 'bg-paper-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      graphSettings.focusExpandMode ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    双击大块进入子图钻取
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                    双击任意宏观大块（或点击钻取按钮）进入独立子图视图，专注精读该阶段内部细节并支持面包屑返回。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={graphSettings.doubleClickDrilldown}
+                  onClick={() =>
+                    onChangeGraphSettings({
+                      ...graphSettings,
+                      doubleClickDrilldown: !graphSettings.doubleClickDrilldown,
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                    graphSettings.doubleClickDrilldown
+                      ? 'bg-indigo-600'
+                      : 'bg-paper-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      graphSettings.doubleClickDrilldown ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Graph Tab Footer */}
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-paper-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => onChangeGraphSettings({ ...DEFAULT_GRAPH_SETTINGS })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-700 dark:text-slate-200 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>恢复默认</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-5">
           {/* Provider Preset Cards */}
           <div>
@@ -1183,6 +1544,7 @@ export function SettingsModal({
             </button>
           </div>
         </form>
+        )}
 
         {/* Clear All API Keys Secondary Confirmation Dialog */}
         {clearConfirmOpen && (
