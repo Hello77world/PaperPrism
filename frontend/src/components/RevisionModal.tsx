@@ -32,6 +32,7 @@ interface RevisionModalProps {
   open: boolean;
   initialTarget: RevisionTarget;
   initialMode?: RevisionMode;
+  initialInstruction?: string;
   paperTitle: string;
   domain?: string | null;
   paperType?: string | null;
@@ -149,6 +150,7 @@ export function RevisionModal({
   open,
   initialTarget,
   initialMode,
+  initialInstruction,
   paperTitle,
   domain,
   paperType,
@@ -182,17 +184,17 @@ export function RevisionModal({
   const abortRef = useRef<AbortController | null>(null);
   const lastRequestRef = useRef<RevisePaperRequest | null>(null);
 
-  // Sync initial target/mode whenever modal opens
+  // Sync initial target/mode/instruction whenever modal opens
   useEffect(() => {
     if (!open) return;
     setTarget(initialTarget);
     setMode(initialMode ?? (initialTarget === 'terms' ? 'supplement' : 'revise'));
-    setInstruction('');
+    setInstruction(initialInstruction ?? '');
     setTermChips([]);
     setTermDraft('');
     setErrorDiag(null);
     setLastResult(null);
-  }, [open, initialTarget, initialMode]);
+  }, [open, initialTarget, initialMode, initialInstruction]);
 
   // Abort any in-flight request on unmount
   useEffect(() => {

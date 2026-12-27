@@ -141,6 +141,7 @@ class PdfRenderQueue {
   }
 
   clearAll() {
+    this.paused = false;
     this.jobs.clear();
     this.activeJob = null;
     if (this.activeCancel) {
@@ -318,6 +319,9 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
 
   const [baseDims, setBaseDims] = useState<{ width: number; height: number } | null>(null);
   const [renderedZoom, setRenderedZoom] = useState(zoom);
+  const [hasPainted, setHasPainted] = useState(false);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [textLayerVersion, setTextLayerVersion] = useState(0);
   const [phraseRects, setPhraseRects] = useState<NormalizedRect[]>([]);
   const [searchMatchRects, setSearchMatchRects] = useState<NormalizedRect[][]>([]);
@@ -350,12 +354,15 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       if (textLayerRef.current) {
         textLayerRef.current.innerHTML = '';
       }
+      setHasPainted(false);
+      setRenderError(null);
       setPhraseRects([]);
       setSearchMatchRects([]);
       return;
     }
 
     let unmounted = false;
+    setRenderError(null);
 
     renderQueue.enqueue({
       pageNumber,
@@ -409,12 +416,14 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
           offscreen.width = Math.max(1, Math.floor(viewport.width * dpr));
           offscreen.height = Math.max(1, Math.floor(viewport.height * dpr));
           const offCtx = offscreen.getContext('2d');
-          if (!offCtx) return;
+          if (!offCtx) {
+            throw new Error('无法获取 Canvas 2D 渲染上下文');
+          }
 
-          offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
           renderTask = page.render({
             canvasContext: offCtx,
             viewport,
+            transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
           });
           await renderTask.promise;
           if (cancelled || unmounted) return;
@@ -429,34 +438,58 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
               vCtx.drawImage(offscreen, 0, 0);
             }
             setRenderedZoom(zoom);
+            setHasPainted(true);
+            setRenderError(null);
           }
 
           const textContainer = textLayerRef.current;
           if (textContainer) {
-            textContainer.innerHTML = '';
-            textContainer.style.setProperty('--scale-factor', String(viewport.scale));
-            const textContent = await page.getTextContent();
-            if (cancelled || unmounted) return;
+            try {
+              textContainer.innerHTML = '';
+              textContainer.style.setProperty('--scale-factor', String(viewport.scale));
+              const textContent = await page.getTextContent();
+              if (cancelled || unmounted) return;
 
-            textLayerInstance = new pdfjsLib.TextLayer({
-              textContentSource: textContent,
-              container: textContainer,
-              viewport,
-            });
-            await textLayerInstance.render();
-            if (!cancelled && !unmounted) {
-              setTextLayerVersion((v) => v + 1);
+              textLayerInstance = new pdfjsLib.TextLayer({
+                textContentSource: textContent,
+                container: textContainer,
+                viewport,
+              });
+              await textLayerInstance.render();
+              if (!cancelled && !unmounted) {
+                setTextLayerVersion((v) => v + 1);
+              }
+            } catch (textErr) {
+              if (
+                !cancelled &&
+                !unmounted &&
+                !(
+                  textErr &&
+                  typeof textErr === 'object' &&
+                  'name' in textErr &&
+                  ((textErr as { name: string }).name === 'RenderingCancelledException' ||
+                    (textErr as { name: string }).name === 'AbortException')
+                )
+              ) {
+                console.warn(`[PdfViewer] TextLayer render failed on page ${pageNumber}:`, textErr);
+              }
             }
           }
         } catch (err) {
           if (
-            err &&
-            typeof err === 'object' &&
-            'name' in err &&
-            ((err as { name: string }).name === 'RenderingCancelledException' ||
-              (err as { name: string }).name === 'AbortException')
+            cancelled ||
+            unmounted ||
+            (err &&
+              typeof err === 'object' &&
+              'name' in err &&
+              ((err as { name: string }).name === 'RenderingCancelledException' ||
+                (err as { name: string }).name === 'AbortException'))
           ) {
             return;
+          }
+          console.error(`[PdfViewer] Failed to render page ${pageNumber}:`, err);
+          if (!unmounted) {
+            setRenderError(err instanceof Error ? err.message : 'PDF 页面渲染失败');
           }
         }
       },
@@ -466,7 +499,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       unmounted = true;
       renderQueue.remove(pageNumber);
     };
-  }, [pdfDoc, pageNumber, shouldRender, containerWidth, zoom, fitWidth, renderQueue]);
+  }, [pdfDoc, pageNumber, shouldRender, containerWidth, zoom, fitWidth, renderQueue, retryNonce]);
 
   useEffect(() => {
     const el = textLayerRef.current;
@@ -513,6 +546,27 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             }
             className={`pdf-text-layer ${panMode ? 'pointer-events-none select-none' : ''}`}
           />
+          {!hasPainted && !renderError && (
+            <div className="pointer-events-none absolute inset-0 z-[6] flex items-center justify-center gap-1.5 text-[11px] font-mono text-ink-400 bg-white/80">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+              <span>正在渲染第 {pageNumber} 页...</span>
+            </div>
+          )}
+          {renderError && (
+            <div className="absolute inset-0 z-[22] flex flex-col items-center justify-center gap-2 p-4 bg-white/95 text-center">
+              <AlertCircle className="w-5 h-5 text-rose-500" />
+              <p className="text-xs font-medium text-ink-800">第 {pageNumber} 页渲染失败</p>
+              <p className="text-[11px] text-ink-500 max-w-xs break-words">{renderError}</p>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>重新渲染本页</span>
+              </button>
+            </div>
+          )}
         </>
       ) : (
         <div className="w-full h-full flex items-center justify-center text-[11px] font-mono text-ink-400 bg-paper-50/60 dark:bg-slate-900">
@@ -1275,6 +1329,19 @@ export function PdfViewer({
 
   useEffect(() => {
     let cancelled = false;
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+    isGpuZoomingRef.current = false;
+    gpuAnchorRef.current = null;
+    pendingCommitAnchorRef.current = null;
+    if (pagesContentRef.current) {
+      pagesContentRef.current.style.transform = '';
+      pagesContentRef.current.style.transformOrigin = '';
+      pagesContentRef.current.style.willChange = '';
+      pagesContentRef.current.style.pointerEvents = '';
+    }
     renderQueue.clearAll();
     setLoading(true);
     setError(null);
@@ -1289,6 +1356,9 @@ export function PdfViewer({
     const loadingTask = pdfjsLib.getDocument({
       url: pdfUrl,
       withCredentials: false,
+      cMapUrl: '/pdfjs/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: '/pdfjs/standard_fonts/',
     });
 
     loadingTask.promise

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpenCheck, ChevronDown, ChevronUp, ExternalLink, Wand2 } from 'lucide-react';
+import { BookOpenCheck, ChevronDown, ChevronUp, ExternalLink, Sparkles, Wand2 } from 'lucide-react';
 import type { PaperListItem, PaperMeta } from '../types';
 import { isSurveyPaperType, resolvePaperSourceDisplay } from '../lib/domainProfiles';
 import { MathText } from './MathText';
@@ -7,12 +7,22 @@ import { MathText } from './MathText';
 interface SummaryBannerProps {
   meta: PaperMeta;
   paper?: PaperListItem | null;
+  paperType?: string | null;
+  hasSurveyOverview?: boolean;
+  onGenerateSurveyOverview?: () => void;
   onReviseSummary?: () => void;
 }
 
-export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerProps) {
+export function SummaryBanner({
+  meta,
+  paper,
+  paperType,
+  hasSurveyOverview = false,
+  onGenerateSurveyOverview,
+  onReviseSummary,
+}: SummaryBannerProps) {
   const [expanded, setExpanded] = useState(false);
-  const isSurvey = isSurveyPaperType(meta.paper_type ?? paper?.paper_type);
+  const isSurvey = isSurveyPaperType(paperType ?? meta.paper_type ?? paper?.paper_type);
 
   const source = resolvePaperSourceDisplay({
     arxiv_id: meta.arxiv_id ?? paper?.arxiv_id,
@@ -35,6 +45,17 @@ export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerPro
                 <BookOpenCheck className="w-2.5 h-2.5" />
                 <span>综述精读</span>
               </span>
+            )}
+            {isSurvey && !hasSurveyOverview && onGenerateSurveyOverview && (
+              <button
+                type="button"
+                onClick={onGenerateSurveyOverview}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-600 hover:bg-teal-700 text-white text-[10.5px] font-medium shadow-sm transition-colors shrink-0"
+                title="AI 单独生成主流方法族横向对比表与开放挑战，无需整篇重跑"
+              >
+                <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                <span>补生成方法族对比表</span>
+              </button>
             )}
             {source &&
               (source.href ? (

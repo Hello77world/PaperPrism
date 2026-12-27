@@ -191,6 +191,7 @@ export default function App() {
   const [settings, setSettings] = useState<LlmSettings>(() => loadLlmSettings());
   const [domainPreset, setDomainPreset] = useState<DomainPreset>(() => loadDefaultDomainPreset());
   const [importSurveyMode, setImportSurveyMode] = useState(false);
+  const [activeAnalyzeSurveyMode, setActiveAnalyzeSurveyMode] = useState(false);
   const [togglingSurveyMode, setTogglingSurveyMode] = useState(false);
   const [reanalyzeSurveyMode, setReanalyzeSurveyMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -198,9 +199,12 @@ export default function App() {
   const [incompletePromptOpen, setIncompletePromptOpen] = useState(false);
   const [cachedBalance, setCachedBalance] = useState<AccountBalanceResponse | null>(null);
   const [actualSpent, setActualSpent] = useState<ActualSpentInfo | null>(null);
-  const [workbenchToast, setWorkbenchToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(
-    null
-  );
+  const [workbenchToast, setWorkbenchToast] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
   const [windowFileDragOver, setWindowFileDragOver] = useState(false);
 
   const [papers, setPapers] = useState<PaperListItem[]>([]);
@@ -260,6 +264,7 @@ export default function App() {
     open: boolean;
     target: RevisionTarget;
     mode?: RevisionMode;
+    initialInstruction?: string;
   }>({ open: false, target: 'flow_graph' });
   const [undoingRevision, setUndoingRevision] = useState(false);
 
@@ -280,16 +285,31 @@ export default function App() {
     saveDefaultDomainPreset(next);
   }, []);
 
-  const showWorkbenchToast = useCallback((type: 'ok' | 'err', text: string) => {
-    setWorkbenchToast({ type, text });
-    if (workbenchToastTimerRef.current) {
-      window.clearTimeout(workbenchToastTimerRef.current);
-    }
-    workbenchToastTimerRef.current = window.setTimeout(() => {
-      setWorkbenchToast(null);
-      workbenchToastTimerRef.current = null;
-    }, 4200);
-  }, []);
+  const showWorkbenchToast = useCallback(
+    (
+      type: 'ok' | 'err',
+      text: string,
+      action?: { label: string; onClick: () => void }
+    ) => {
+      setWorkbenchToast({
+        type,
+        text,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      if (workbenchToastTimerRef.current) {
+        window.clearTimeout(workbenchToastTimerRef.current);
+      }
+      workbenchToastTimerRef.current = window.setTimeout(
+        () => {
+          setWorkbenchToast(null);
+          workbenchToastTimerRef.current = null;
+        },
+        action ? 7500 : 4200
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     saveLayoutPrefs(pdfWidthPct, termDrawerWidth);
@@ -549,6 +569,7 @@ export default function App() {
       }
 
       const startedAt = Date.now();
+      setActiveAnalyzeSurveyMode(Boolean(surveyMode));
 
       setStageState({
         running: true,
@@ -624,6 +645,7 @@ export default function App() {
                   : prev
               );
               setPartialAnalysis({});
+              setActiveAnalyzeSurveyMode(false);
               setStageState(INITIAL_STAGE);
               refreshPapers();
               if (!meta?.cached) {
@@ -631,6 +653,7 @@ export default function App() {
               }
             },
             onError: (diagnostic) => {
+              setActiveAnalyzeSurveyMode(false);
               setStageState({
                 running: false,
                 stage: 'error',
@@ -642,10 +665,12 @@ export default function App() {
           }
         );
 
+        setActiveAnalyzeSurveyMode(false);
         setStageState((prev) => (prev.running ? { ...prev, running: false } : prev));
       } catch (err) {
         if (controller.signal.aborted) return;
         const diagnostic = normalizeErrorDiagnostic(err, { defaultTitle: 'AI 论文解析失败' });
+        setActiveAnalyzeSurveyMode(false);
         setStageState({
           running: false,
           stage: 'error',
@@ -661,6 +686,7 @@ export default function App() {
   const handleStopAnalysis = useCallback(() => {
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
+    setActiveAnalyzeSurveyMode(false);
     setStageState((prev) => ({
       ...INITIAL_STAGE,
       running: false,
@@ -758,6 +784,7 @@ export default function App() {
     ) => {
       streamAbortRef.current?.abort();
       quickTermAbortRef.current?.abort();
+      setActiveAnalyzeSurveyMode(false);
       setRevisionModalState({ open: false, target: 'flow_graph' });
       setHomeDiagnostic(null);
       setActiveHighlight(null);
@@ -1190,6 +1217,7 @@ export default function App() {
       if (wasActive) {
         streamAbortRef.current?.abort();
         quickTermAbortRef.current?.abort();
+        setActiveAnalyzeSurveyMode(false);
         setRevisionModalState({ open: false, target: 'flow_graph' });
         setActivePaperDetail(null);
         setPartialAnalysis({});
@@ -1219,6 +1247,7 @@ export default function App() {
   const handleGoHome = () => {
     streamAbortRef.current?.abort();
     quickTermAbortRef.current?.abort();
+    setActiveAnalyzeSurveyMode(false);
     setRevisionModalState({ open: false, target: 'flow_graph' });
     setActivePaperDetail(null);
     setPartialAnalysis({});
@@ -1337,8 +1366,28 @@ export default function App() {
     );
   }, []);
 
-  const handleOpenRevision = useCallback((target: RevisionTarget, mode?: RevisionMode) => {
-    setRevisionModalState({ open: true, target, mode });
+  const handleOpenRevision = useCallback(
+    (target: RevisionTarget, mode?: RevisionMode, initialInstruction?: string) => {
+      setRevisionModalState({ open: true, target, mode, initialInstruction });
+    },
+    []
+  );
+
+  const handleOpenGenerateSurveyOverview = useCallback(() => {
+    setInnovationCollapsed(false);
+    handleOpenRevision(
+      'survey_overview',
+      'revise',
+      '请结合论文全文生成完整的「主流方法族横向对比表」（涵盖各主流方法流派、核心思想、代表工作、核心优势、主要局限与适用场景）以及「开放挑战与未来研究方向」。'
+    );
+  }, [handleOpenRevision]);
+
+  const handleClearHighlight = useCallback(() => {
+    setActiveHighlight(null);
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
   }, []);
 
   const handleSubmitRevision = useCallback(
@@ -1491,12 +1540,14 @@ export default function App() {
     effectiveMeta?.domain ?? activePaperDetail?.paper.domain ?? 'ai_cs';
   const effectivePaperType =
     effectiveMeta?.paper_type ?? activePaperDetail?.paper.paper_type ?? null;
-  const effectiveIsSurveyMode = isSurveyPaperType(effectivePaperType);
+  const effectivePaperTypeForUi =
+    stageState.running && activeAnalyzeSurveyMode ? 'review_survey' : effectivePaperType;
+  const effectiveIsSurveyMode = isSurveyPaperType(effectivePaperTypeForUi);
   const effectiveSurveyOverview =
     activePaperDetail?.analysis?.survey_overview ?? partialAnalysis.survey_overview ?? null;
   const effectiveDomainProfile = useMemo(
-    () => getEffectiveUiProfile(effectiveDomain, effectivePaperType),
-    [effectiveDomain, effectivePaperType]
+    () => getEffectiveUiProfile(effectiveDomain, effectivePaperTypeForUi),
+    [effectiveDomain, effectivePaperTypeForUi]
   );
 
   const handleTogglePaperSurveyMode = useCallback(async () => {
@@ -1541,12 +1592,18 @@ export default function App() {
         prev.map((p) => (p.id === paperId ? { ...p, paper_type: res.paper_type } : p))
       );
       if (res.survey_mode) {
-        showWorkbenchToast(
-          'ok',
-          res.analysis && !res.analysis.survey_overview
-            ? '已开启综述模式（可点击下方「AI 补生成方法族对比表」，或重新解析按综述全章重跑）'
-            : '已开启综述模式'
-        );
+        if (res.analysis && !res.analysis.survey_overview) {
+          showWorkbenchToast(
+            'ok',
+            '已开启综述模式（尚未生成主流方法族横向对比表）',
+            {
+              label: '立即补生成对比表',
+              onClick: handleOpenGenerateSurveyOverview,
+            }
+          );
+        } else {
+          showWorkbenchToast('ok', '已开启综述模式');
+        }
       } else {
         showWorkbenchToast('ok', '已切回常规论文模式');
       }
@@ -1562,6 +1619,7 @@ export default function App() {
     stageState.running,
     effectiveIsSurveyMode,
     showWorkbenchToast,
+    handleOpenGenerateSurveyOverview,
   ]);
   const effectiveGraph =
     activePaperDetail?.analysis?.architecture_graph ?? partialAnalysis.architecture_graph ?? null;
@@ -1825,6 +1883,19 @@ export default function App() {
                   <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
                 )}
                 <span className="truncate">{workbenchToast.text}</span>
+                {workbenchToast.actionLabel && workbenchToast.onAction && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const action = workbenchToast.onAction;
+                      setWorkbenchToast(null);
+                      action?.();
+                    }}
+                    className="px-2.5 py-0.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold shadow-sm transition-colors shrink-0 whitespace-nowrap"
+                  >
+                    {workbenchToast.actionLabel}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setWorkbenchToast(null)}
@@ -1903,10 +1974,10 @@ export default function App() {
                     pdfUrl={getPaperPdfUrl(activePaperDetail.paper.id)}
                     blocks={activePaperDetail.blocks}
                     activeHighlight={activeHighlight}
-                    onClearHighlight={() => setActiveHighlight(null)}
+                    onClearHighlight={handleClearHighlight}
                     llmSettings={settings}
                     externalExplainRequest={externalPdfExplainRequest}
-                    onOpenSettings={() => setSettingsOpen(true)}
+                    onOpenSettings={handleOpenSettings}
                     onUsageUpdated={handleUsageUpdated}
                   />
                 </Suspense>
@@ -1991,6 +2062,13 @@ export default function App() {
                       <SummaryBanner
                         meta={effectiveMeta}
                         paper={activePaperDetail.paper}
+                        paperType={effectivePaperTypeForUi}
+                        hasSurveyOverview={Boolean(effectiveSurveyOverview)}
+                        onGenerateSurveyOverview={
+                          activePaperDetail.analysis && !stageState.running
+                            ? handleOpenGenerateSurveyOverview
+                            : undefined
+                        }
                         onReviseSummary={
                           activePaperDetail.analysis && !stageState.running
                             ? () => handleOpenRevision('summary')
@@ -2013,7 +2091,7 @@ export default function App() {
                         <ArchGraph
                           graph={effectiveGraph}
                           domain={effectiveDomain}
-                          paperType={effectivePaperType}
+                          paperType={effectivePaperTypeForUi}
                           innovations={effectiveInnovations}
                           highlightedNodeIds={highlightedNodeIds}
                           selectedNodeId={selectedNodeId}
@@ -2087,7 +2165,7 @@ export default function App() {
                         <InnovationPanel
                           innovations={effectiveInnovations}
                           domain={effectiveDomain}
-                          paperType={effectivePaperType}
+                          paperType={effectivePaperTypeForUi}
                           surveyOverview={effectiveSurveyOverview}
                           collapsed={innovationCollapsed}
                           onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
@@ -2105,7 +2183,10 @@ export default function App() {
                           }
                           onReviseSurveyOverview={
                             activePaperDetail.analysis && !stageState.running
-                              ? () => handleOpenRevision('survey_overview')
+                              ? () =>
+                                  effectiveSurveyOverview
+                                    ? handleOpenRevision('survey_overview')
+                                    : handleOpenGenerateSurveyOverview()
                               : undefined
                           }
                           isStreaming={stageState.running}
@@ -2230,6 +2311,7 @@ export default function App() {
             open={revisionModalState.open}
             initialTarget={revisionModalState.target}
             initialMode={revisionModalState.mode}
+            initialInstruction={revisionModalState.initialInstruction}
             paperTitle={
               effectiveMeta?.title ||
               activePaperDetail.paper.title ||

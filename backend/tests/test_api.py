@@ -4149,6 +4149,57 @@ def test_manual_survey_mode_toggle_and_analyze_force_override(
     assert len(captured) == 2
 
 
+def test_spa_static_asset_mime_types_and_missing_asset_404(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_dist = tmp_path / "fake_frontend_dist"
+    (fake_dist / "assets").mkdir(parents=True)
+    (fake_dist / "pdfjs" / "cmaps").mkdir(parents=True)
+    (fake_dist / "pdfjs" / "standard_fonts").mkdir(parents=True)
+    (fake_dist / "index.html").write_text("<!doctype html><html><body>SPA</body></html>", encoding="utf-8")
+    (fake_dist / "assets" / "worker.mjs").write_text("export default 1;", encoding="utf-8")
+    (fake_dist / "assets" / "decoder.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+    (fake_dist / "pdfjs" / "cmaps" / "UniGB-UTF16-H.bcmap").write_bytes(b"\x01\x02\x03")
+    (fake_dist / "pdfjs" / "standard_fonts" / "FoxitSerif.pfb").write_bytes(b"%!PS-AdobeFont")
+    (fake_dist / "pdfjs" / "standard_fonts" / "LiberationSans-Regular.ttf").write_bytes(b"\x00\x01\x00\x00")
+
+    monkeypatch.setattr("backend.main._resolve_frontend_dist_dir", lambda: fake_dist)
+
+    r_mjs = client.get("/assets/worker.mjs")
+    assert r_mjs.status_code == 200
+    assert "javascript" in r_mjs.headers["content-type"]
+
+    r_wasm = client.get("/assets/decoder.wasm")
+    assert r_wasm.status_code == 200
+    assert r_wasm.headers["content-type"].startswith("application/wasm")
+
+    r_bcmap = client.get("/pdfjs/cmaps/UniGB-UTF16-H.bcmap")
+    assert r_bcmap.status_code == 200
+    assert r_bcmap.headers["content-type"].startswith("application/octet-stream")
+
+    r_pfb = client.get("/pdfjs/standard_fonts/FoxitSerif.pfb")
+    assert r_pfb.status_code == 200
+    assert r_pfb.headers["content-type"].startswith("application/octet-stream")
+
+    r_ttf = client.get("/pdfjs/standard_fonts/LiberationSans-Regular.ttf")
+    assert r_ttf.status_code == 200
+    assert r_ttf.headers["content-type"].startswith("font/ttf")
+
+    # Missing static assets must return 404 (never 200 text/html SPA fallback)
+    assert client.get("/assets/nonexistent.js").status_code == 404
+    assert client.get("/pdfjs/cmaps/Missing.bcmap").status_code == 404
+    assert client.get("/missing_decoder.wasm").status_code == 404
+
+    # Extensionless SPA client route still falls back to index.html
+    r_spa = client.get("/papers/demo-gsca-v1")
+    assert r_spa.status_code == 200
+    assert "text/html" in r_spa.headers["content-type"]
+    assert "SPA" in r_spa.text
+
+
+
 
 
 

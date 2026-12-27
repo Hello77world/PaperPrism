@@ -107,17 +107,21 @@ export function InnovationPanel({
     setExpandedIds(new Set());
   }, [listSig]);
 
-  // Switch default sub-tab cleanly when survey_overview arrives or paper switches
+  // Switch default sub-tab cleanly when survey_overview arrives, paper switches, or Survey Mode toggles ON
+  const prevIsSurveyRef = useRef(isSurvey);
   const surveySig = surveyOverview
     ? `${surveyOverview.taxonomy_summary.slice(0, 24)}:${surveyOverview.method_families.length}`
     : '';
   useEffect(() => {
-    if (hasSurveyTableData) {
+    const justEnabledSurvey = isSurvey && !prevIsSurveyRef.current;
+    prevIsSurveyRef.current = isSurvey;
+
+    if (hasSurveyTableData || justEnabledSurvey) {
       setSurveySubTab('overview');
-    } else {
+    } else if (!isSurvey) {
       setSurveySubTab('insights');
     }
-  }, [surveySig, hasSurveyTableData]);
+  }, [surveySig, hasSurveyTableData, isSurvey]);
 
   // Auto-expand & scroll when externally selected (e.g. clicking related insight from ArchGraph)
   useEffect(() => {
@@ -622,7 +626,26 @@ export function InnovationPanel({
               )}
             </div>
           ) : (
-            innovations.map((item, idx) => {
+            <>
+              {isSurvey && !hasSurveyTableData && !isStreaming && onReviseSurveyOverview && (
+                <div className="rounded-xl border border-teal-200/90 dark:border-teal-500/35 bg-teal-50/75 dark:bg-teal-950/35 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0 text-teal-950 dark:text-teal-100">
+                    <Table2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                    <span className="truncate">
+                      尚未生成「主流方法族横向对比表」，可一键 AI 补生成
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onReviseSurveyOverview}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-medium shadow-sm transition-colors shrink-0 whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>AI 补生成对比表</span>
+                  </button>
+                </div>
+              )}
+              {innovations.map((item, idx) => {
               const isVerified = item.status === 'verified';
               const isExpanded = expandedIds.has(item.id);
               const isSelected = item.id === selectedInnovationId;
@@ -854,7 +877,8 @@ export function InnovationPanel({
                   )}
                 </div>
               );
-            })
+            })}
+            </>
           )}
         </div>
       )}

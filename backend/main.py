@@ -98,7 +98,7 @@ from backend.storage import db
 
 parser = PyMuPDFParser()
 
-# Ensure Windows MIME registry never serves ES modules (.mjs) or fonts with wrong Content-Type
+# Ensure Windows MIME registry never serves ES modules (.mjs), PDF.js assets, or fonts with wrong Content-Type
 mimetypes.add_type("application/javascript", ".mjs")
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
@@ -106,6 +106,36 @@ mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("font/woff", ".woff")
 mimetypes.add_type("font/ttf", ".ttf")
+mimetypes.add_type("font/otf", ".otf")
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("application/octet-stream", ".bcmap")
+mimetypes.add_type("application/octet-stream", ".pfb")
+
+_STATIC_ASSET_PREFIXES: tuple[str, ...] = ("assets/", "pdfjs/")
+_STATIC_ASSET_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".js",
+        ".mjs",
+        ".css",
+        ".map",
+        ".wasm",
+        ".bcmap",
+        ".pfb",
+        ".ttf",
+        ".otf",
+        ".woff",
+        ".woff2",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".svg",
+        ".ico",
+        ".json",
+        ".pdf",
+    }
+)
 
 FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
 
@@ -1073,6 +1103,12 @@ async def serve_frontend_spa(full_path: str) -> FileResponse:
     if candidate.is_file():
         media_type, _ = mimetypes.guess_type(str(candidate))
         return FileResponse(path=str(candidate), media_type=media_type)
+
+    # Never serve index.html (200 text/html) for missing static assets (e.g. PDF.js cmaps/fonts/wasm or JS bundles)
+    norm_lower = normalized.lower()
+    suffix = Path(norm_lower).suffix
+    if norm_lower.startswith(_STATIC_ASSET_PREFIXES) or suffix in _STATIC_ASSET_EXTENSIONS:
+        raise HTTPException(status_code=404, detail="Static asset not found.")
 
     # SPA history fallback for non-file routes
     return FileResponse(path=str(index_file), media_type="text/html; charset=utf-8")
