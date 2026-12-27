@@ -793,14 +793,14 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
 }
 
 /**
- * Estimate rendered label pill width based on character width (CJK ~11px, Latin ~7px).
+ * Estimate rendered label pill width based on real font metrics (CJK ~12.5px, Latin ~8px + 28px padding).
  */
 function estimatePillSize(label: string, maxWidth = 148): { width: number; height: number } {
-  let w = 18;
+  let w = 28;
   for (const ch of label) {
-    w += /[\u4e00-\u9fff]/.test(ch) ? 11.5 : 7.2;
+    w += /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 12.5 : 8;
   }
-  return { width: Math.min(maxWidth, Math.max(46, Math.ceil(w))), height: 22 };
+  return { width: Math.min(maxWidth, Math.max(52, Math.ceil(w))), height: 26 };
 }
 
 function rectsOverlap(
@@ -940,26 +940,52 @@ function pickEdgeAnchoredLabelPos(params: {
         : routeChannel === 'top-arch'
           ? Math.min(sy, ty) - 44
           : Math.max(sy, ty) + 44;
-    for (const t of [0.5, 0.36, 0.64, 0.25, 0.75, 0.18, 0.82]) {
+    const primaryDy = routeChannel === 'top-arch' ? -16 : 16;
+    const secondaryDy = -primaryDy;
+    for (const t of [0.5, 0.32, 0.68, 0.2, 0.8, 0.14, 0.86]) {
       candidates.push({ x: x1 + (x2 - x1) * t, y: ay });
+    }
+    for (const t of [0.5, 0.32, 0.68, 0.2, 0.8]) {
+      candidates.push({ x: x1 + (x2 - x1) * t, y: ay + primaryDy });
+      candidates.push({ x: x1 + (x2 - x1) * t, y: ay + secondaryDy });
     }
   } else if (routeChannel === 'corridor') {
     const cy = typeof corridorY === 'number' ? corridorY : (sy + ty) / 2;
-    for (const t of [0.5, 0.35, 0.65, 0.22, 0.78]) {
+    for (const t of [0.5, 0.32, 0.68, 0.2, 0.8, 0.14, 0.86]) {
       candidates.push({ x: sx + (tx - sx) * t, y: cy });
+    }
+    for (const t of [0.5, 0.32, 0.68, 0.2, 0.8]) {
+      candidates.push({ x: sx + (tx - sx) * t, y: cy - 16 });
+      candidates.push({ x: sx + (tx - sx) * t, y: cy + 16 });
     }
   } else {
     const lx = typeof smoothLabelX === 'number' ? smoothLabelX : (sx + tx) / 2;
     const ly = typeof smoothLabelY === 'number' ? smoothLabelY : (sy + ty) / 2;
-    candidates.push(
-      { x: lx, y: ly },
-      { x: lx, y: ly - 14 },
-      { x: lx, y: ly + 14 },
-      { x: (sx + lx) / 2, y: sy },
-      { x: (lx + tx) / 2, y: ty },
-      { x: (sx + lx) / 2, y: sy - 14 },
-      { x: (lx + tx) / 2, y: ty - 14 }
-    );
+    const isHorizontalMain = Math.abs(sy - ty) < 14;
+    if (isHorizontalMain) {
+      const midX = (sx + tx) / 2;
+      const lineY = (sy + ty) / 2;
+      candidates.push(
+        { x: midX, y: lineY - 16 },
+        { x: midX, y: lineY + 16 },
+        { x: sx + (tx - sx) * 0.35, y: lineY - 16 },
+        { x: sx + (tx - sx) * 0.65, y: lineY - 16 },
+        { x: sx + (tx - sx) * 0.35, y: lineY + 16 },
+        { x: sx + (tx - sx) * 0.65, y: lineY + 16 },
+        { x: midX, y: lineY - 22 },
+        { x: midX, y: lineY + 22 }
+      );
+    } else {
+      candidates.push(
+        { x: lx, y: ly - 16 },
+        { x: lx, y: ly + 16 },
+        { x: lx, y: ly },
+        { x: (sx + lx) / 2, y: sy - 16 },
+        { x: (lx + tx) / 2, y: ty - 16 },
+        { x: (sx + lx) / 2, y: sy + 16 },
+        { x: (lx + tx) / 2, y: ty + 16 }
+      );
+    }
   }
 
   let best = candidates[0];
@@ -978,7 +1004,7 @@ function pickEdgeAnchoredLabelPos(params: {
       }
     }
     for (const lr of placedLabels) {
-      if (rectsOverlap(c.x, c.y, pw, ph, lr, 8)) {
+      if (rectsOverlap(c.x, c.y, pw, ph, lr, 12)) {
         penalty += 90;
       }
     }
@@ -1001,7 +1027,9 @@ function pickEdgeAnchoredLabelPos(params: {
     }
   }
 
-  if (!bestHitsNode) {
+  // Hide pill until hover whenever EVERY candidate overlaps a node OR an already-placed pill
+  const hasConflict = bestHitsNode || bestPenalty >= 80;
+  if (!hasConflict) {
     placedLabels.push({
       id: `lbl_${placedLabels.length}`,
       x: best.x - pw / 2,
@@ -1010,7 +1038,7 @@ function pickEdgeAnchoredLabelPos(params: {
       height: ph,
     });
   }
-  return { x: best.x, y: best.y, hideUntilHover: bestHitsNode };
+  return { x: best.x, y: best.y, hideUntilHover: hasConflict };
 }
 
 /**
@@ -1474,53 +1502,89 @@ function layoutProgressiveGraph(params: {
   dagre.layout(macroDag);
 
   const macroOrigins = new Map<string, { x: number; y: number }>();
-  let dagMinX = Infinity;
-  let dagMinY = Infinity;
-  let dagMaxX = -Infinity;
-  let dagMaxY = -Infinity;
   for (const grp of macroGroups) {
     const box = macroBoxes.get(grp.groupId)!;
     const mp = macroDag.node(grp.groupId);
     const ox = (mp?.x ?? 0) - box.width / 2;
     const oy = (mp?.y ?? 0) - box.height / 2;
     macroOrigins.set(grp.groupId, { x: ox, y: oy });
-    dagMinX = Math.min(dagMinX, ox);
-    dagMinY = Math.min(dagMinY, oy);
-    dagMaxX = Math.max(dagMaxX, ox + box.width);
-    dagMaxY = Math.max(dagMaxY, oy + box.height);
   }
 
-  const dagW = Math.max(1, dagMaxX - dagMinX);
-  const dagH = Math.max(1, dagMaxY - dagMinY);
-  const dagAR = dagW / dagH;
+  // Compute canonical collapsed macro-group order & aspect ratio INDEPENDENT of expandedGroupIds
+  // so expanding/collapsing any group in autoWrap expands strictly IN PLACE without swapping rows!
+  const canonicalDag = new dagre.graphlib.Graph();
+  canonicalDag.setDefaultEdgeLabel(() => ({}));
+  canonicalDag.setGraph({
+    rankdir: outerDirection,
+    nodesep: 48,
+    ranksep: 120,
+    edgesep: 26,
+    marginx: 24,
+    marginy: 24,
+  });
+  for (const grp of macroGroups) {
+    canonicalDag.setNode(grp.groupId, { width: SUMMARY_WIDTH, height: 200 });
+  }
+  for (const pair of macroEdgePairs) {
+    const [srcG, dstG] = pair.split('->');
+    if (srcG && dstG) canonicalDag.setEdge(srcG, dstG);
+  }
+  if (macroEdgePairs.size === 0 && macroGroups.length > 1) {
+    for (let i = 0; i < macroGroups.length - 1; i += 1) {
+      canonicalDag.setEdge(macroGroups[i].groupId, macroGroups[i + 1].groupId);
+    }
+  }
+  dagre.layout(canonicalDag);
+
+  const canonicalOrigins = new Map<string, { x: number; y: number }>();
+  let canonMinX = Infinity;
+  let canonMinY = Infinity;
+  let canonMaxX = -Infinity;
+  let canonMaxY = -Infinity;
+  for (const grp of macroGroups) {
+    const cp = canonicalDag.node(grp.groupId);
+    const ox = (cp?.x ?? 0) - SUMMARY_WIDTH / 2;
+    const oy = (cp?.y ?? 0) - 100;
+    canonicalOrigins.set(grp.groupId, { x: ox, y: oy });
+    canonMinX = Math.min(canonMinX, ox);
+    canonMinY = Math.min(canonMinY, oy);
+    canonMaxX = Math.max(canonMaxX, ox + SUMMARY_WIDTH);
+    canonMaxY = Math.max(canonMaxY, oy + 200);
+  }
+  const canonDagAR = Math.max(1, canonMaxX - canonMinX) / Math.max(1, canonMaxY - canonMinY);
   const shouldWrapMacro =
     autoWrap &&
     macroGroups.length >= 4 &&
-    (dagAR > 2.45 || dagAR < 0.4);
+    (canonDagAR > 2.45 || canonDagAR < 0.4);
 
   const wrappedRowBounds: { top: number; bottom: number }[] = [];
   const groupRowIndex = new Map<string, number>();
 
   if (shouldWrapMacro) {
-    // Sort groups by topological order along the primary Dagre axis
-    const ordered = [...macroGroups].sort((a, b) => {
-      const pa = macroOrigins.get(a.groupId)!;
-      const pb = macroOrigins.get(b.groupId)!;
-      return outerDirection === 'LR'
-        ? pa.x - pb.x || pa.y - pb.y
-        : pa.y - pb.y || pa.x - pb.x;
+    // Deterministic canonical slot order independent of expandedGroupIds
+    const groupIndexMap = new Map<string, number>(
+      macroGroups.map((g, idx) => [g.groupId, idx])
+    );
+    const orderedMacroGroups = [...macroGroups].sort((a, b) => {
+      const pa = canonicalOrigins.get(a.groupId)!;
+      const pb = canonicalOrigins.get(b.groupId)!;
+      const primary = outerDirection === 'LR' ? pa.x - pb.x : pa.y - pb.y;
+      if (Math.abs(primary) > 1) return primary;
+      const secondary = outerDirection === 'LR' ? pa.y - pb.y : pa.x - pb.x;
+      if (Math.abs(secondary) > 1) return secondary;
+      return (groupIndexMap.get(a.groupId) ?? 0) - (groupIndexMap.get(b.groupId) ?? 0);
     });
-    const cols = ordered.length >= 5 && canvasRatio >= 1.35 ? 3 : 2;
-    const rows = Math.ceil(ordered.length / cols);
-    const colGap = Math.max(96, Math.round(spacing.macroRanksep * 0.92));
-    const rowGap = Math.max(92, Math.round(spacing.macroRanksep * 0.92));
+    const cols = orderedMacroGroups.length >= 5 && canvasRatio >= 1.35 ? 3 : 2;
+    const rows = Math.ceil(orderedMacroGroups.length / cols);
+    const colGap = Math.max(116, Math.round(spacing.macroRanksep * 0.96));
+    const rowGap = Math.max(96, Math.round(spacing.macroRanksep * 0.92));
 
     let curY = 24;
     for (let r = 0; r < rows; r += 1) {
       let curX = 24;
       let rowMaxH = 0;
       for (let c = 0; c < cols; c += 1) {
-        const grp = ordered[r * cols + c];
+        const grp = orderedMacroGroups[r * cols + c];
         if (!grp) continue;
         const box = macroBoxes.get(grp.groupId)!;
         macroOrigins.set(grp.groupId, { x: curX, y: curY });
