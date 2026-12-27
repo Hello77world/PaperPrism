@@ -49,12 +49,12 @@ def build_stage1_system_prompt(domain_preset: str = "auto") -> str:
 2. 所有引用的 `first_anchor` 必须是原文中真实存在的区块 ID（例如 "p1_b3"），严禁编造不存在的 ID。
 3. `paper_type` 必须从以下标准枚举值中选一（贴合判定出的学科性质）：
 {all_types_bullets}
-4. `glossary_and_symbols` 必须严格区分：
-   - `kind: "paper_term"`: 仅收录**本论文提出或核心依赖的专有方法、模型、靶点、材料、机制、指标或研究设计概念**。
-   - `kind: "symbol"`: 仅收录**本论文公式、实验参数、计量模型或机制推导中的关键数学符号、变量或核心专业缩写**。
-   - 若判定为 `"ai_cs"` 学科，**绝对禁止**收录深度学习通用常识词（如 MLP、Softmax、ReLU、GELU、Adam、AdamW、SGD、Dropout、BatchNorm、LayerNorm、Backpropagation、CNN、RNN、GPU、Cross-Entropy 等），除非本文做了特殊重定义；若为其他学科，请保留该论文真正核心的专有术语与符号，跳过极基础通识词即可。
+4. `glossary_and_symbols` 必须全面覆盖、高召回率且严格区分：
+   - `kind: "paper_term"`: 全面收录（1）**本论文提出的核心方法、模块、模型、机制或研究设计**；（2）**本文核心依赖的领域专有概念与高频缩写**（如 RoPE、KV Cache、FlashAttention、SwiGLU、DID、IV、CMH、DFT 等，以「全称 (缩写)」优先呈现）；（3）**关键评测指标、基准数据集、临床终点、材料体系或表征手段**。
+   - `kind: "symbol"`: 全面收录**本论文公式、实验参数、计量模型或机制推导中的关键数学符号、变量、超参数与核心专业缩写**。
+   - 若判定为 `"ai_cs"` 学科，仅过滤极入门级深度学习通用常识词（如 MLP、Softmax、ReLU、GELU、Adam、AdamW、SGD、Dropout、BatchNorm、LayerNorm、Backpropagation、CNN、RNN、GPU、Cross-Entropy 等），除非本文做了特殊重定义；**切勿遗漏**文中以「全称 (缩写)」首次定义的重要方法/机制/指标/数据集；若为其他学科，请全面保留该论文真正核心的专有术语、指标与符号，仅跳过极基础通识词。
    - 每条必须明确区分 `plain_meaning`（通俗直白含义）与 `context_meaning`（在本论文具体语境下的作用）。
-   - 控制数量在 6–14 条左右，精炼高信息密度。
+   - 推荐输出 **12–22 条**（若短文核心概念较少可酌情精简，若密集论文重要术语较多可适当增加至 24 条），宁可多覆盖真正影响理解的关键术语与缩写，也不要遗漏核心方法名、缩写、指标或关键符号。
 """
 
     profile = get_domain_profile(preset)
@@ -69,10 +69,10 @@ def build_stage1_system_prompt(domain_preset: str = "auto") -> str:
 3. 所有引用的 `first_anchor` 必须是原文中真实存在的区块 ID（例如 "p1_b3"），严禁编造不存在的 ID。
 4. `paper_type` 优先从以下枚举值中选一：
 {pref_types}
-5. `glossary_and_symbols` 必须严格遵循本学科要求：
+5. `glossary_and_symbols` 必须严格遵循本学科要求并追求高召回率：
 {profile.stage1_glossary_guidance}
    - 每条必须明确区分 `plain_meaning`（通俗直白含义）与 `context_meaning`（在本论文具体语境下的作用）。
-   - 控制数量在 6–14 条左右，精炼高信息密度。
+   - 推荐输出 **12–22 条**（优先覆盖「全称 (缩写)」定义的核心概念、核心方法/模块、关键评测指标/数据集、以及核心数学符号/超参数，若密集论文可适当增加至 24 条），避免漏掉影响精读理解的重要术语。
 """
 
 
@@ -80,6 +80,7 @@ def build_stage1_user_prompt(
     paper_context: str,
     language: str = "zh",
     domain_preset: str = "auto",
+    candidate_terms_hint: str = "",
 ) -> str:
     preset = normalize_domain_preset(domain_preset)
     lang_hint = (
@@ -94,6 +95,13 @@ def build_stage1_user_prompt(
         profile = get_domain_profile(preset)
         domain_schema = f'"{profile.id}"'
         paper_type_schema = " | ".join(profile.preferred_paper_types)
+
+    hint_block = (
+        f"\n【全文扫描到的高频缩写与候选术语参考（仅作防遗漏核对，请筛选真正对理解本文有价值的条目收录，剔除无关通用词）】\n"
+        f"{candidate_terms_hint}\n"
+        if candidate_terms_hint.strip()
+        else ""
+    )
 
     return f"""{lang_hint}
 
@@ -113,7 +121,7 @@ def build_stage1_user_prompt(
   "glossary_and_symbols": [
     {{
       "id": "term_1",
-      "term": "术语、关键缩写或数学符号",
+      "term": "术语（建议全称+缩写如 Adaptive Router Gate (ARG)）或数学符号",
       "kind": "paper_term | symbol",
       "plain_meaning": "通俗直白含义",
       "context_meaning": "在本文具体语境中的作用与位置",
@@ -122,7 +130,7 @@ def build_stage1_user_prompt(
     }}
   ]
 }}
-
+{hint_block}
 以下是带区块编号的论文文本：
 ---
 {paper_context}
@@ -430,6 +438,359 @@ def build_paper_chat_user_prompt(
 """
 
 
+# ---- Targeted AI Revision Prompts (flow_graph / terms / innovations / summary / auto) ----
+
+
+def build_revise_flow_graph_system_prompt(domain: str = "ai_cs") -> str:
+    profile = get_domain_profile(domain)
+    return f"""{profile.editor_role_zh}
+用户指出当前 `architecture_graph`（核心流程图/架构图）存在错误、遗漏或结构问题，请你严格依据论文原文进行**局部纠错修正**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明本次具体修正了哪些节点、连线或标注",
+  "architecture_graph": {{ ...修订后的完整 architecture_graph 对象... }}
+}}
+2. **局部精准修正**：只修改用户反馈涉及的节点、连线、分组或详情；未提及的正确节点务必保留原有 `id`、`group`、`anchor_ids` 与语义，避免破坏与创新点面板的关联。
+3. 保持宏观节点清晰美观：`label` 简洁（≤ 10 中文字或简短专有名词）、每个节点均需有清晰 `group`（全图 2–4 组）、`formula_ref` 仅填短编号（如 `Eq. (1)` / `Fig. 2` 或 `null`，完整公式写入 `details`）、`param_state` 为 `trainable | frozen | none`、`diff_tag` 为 `backbone | proposed | modified | loss | io`、`edges.kind` 为 `flow | skip | cross | loss`。
+4. 所有 `anchor_ids` 必须是下方论文原文中真实存在的 `[pX_bY]` 区块 ID（若原文无文本区块则保留原有或留空），所有边的 `source`/`target` 必须指向 `nodes` 中真实存在的 `id`。
+"""
+
+
+def build_revise_flow_graph_user_prompt(
+    *,
+    current_graph: dict[str, Any],
+    instruction: str,
+    paper_context: str,
+    domain: str = "ai_cs",
+    language: str = "zh",
+) -> str:
+    profile = get_domain_profile(domain)
+    lang_hint = "请使用简洁专业的中文输出描述性字段与 change_summary。" if language.lower().startswith("zh") else "Use concise academic English."
+    return f"""{lang_hint}
+【学科领域】{profile.name_zh} ({profile.id})
+
+【用户纠错反馈】
+{instruction}
+
+【当前 architecture_graph JSON】
+{json.dumps(current_graph, ensure_ascii=False)}
+
+【论文原文上下文（用于核对事实与真实 anchor_ids）】
+---
+{paper_context}
+---
+
+请仅输出合法 JSON：`{{"change_summary": "...", "architecture_graph": {{...}}}}`。
+"""
+
+
+def build_revise_terms_system_prompt(domain: str = "ai_cs", mode: str = "revise") -> str:
+    profile = get_domain_profile(domain)
+    if mode == "supplement":
+        return f"""{profile.reviewer_role_zh}
+当前论文已有初步提取的 `glossary_and_symbols`（关键术语与符号表），用户请求执行**「关键术语补漏」**（在不改动已有术语的前提下，发现并补充原文中遗漏的关键术语、缩写、指标、数据集、核心方法概念或数学符号，或解释用户指定的术语）。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明补充了哪些术语（若确实无遗漏则如实说明）",
+  "added_glossary_items": [
+    {{
+      "id": "term_new_1",
+      "term": "术语（建议全称+缩写如 KV Cache / RoPE）或数学符号",
+      "kind": "paper_term | symbol",
+      "plain_meaning": "通俗直白含义",
+      "context_meaning": "在本文具体语境中的作用、参数或位置",
+      "first_anchor": "p1_b2",
+      "quote": "原文中首次定义或提及该术语/符号的短句"
+    }}
+  ]
+}}
+2. **只输出新增项**：`added_glossary_items` 中严禁重复输出「已有术语列表」里已经包含的同义/同名术语。
+3. **优先满足用户指定**：若用户列出了具体需要补充的术语名，必须逐一给出精准解释（即使属于常见技术概念也必须按用户要求收录，严禁自行过滤掉用户点名的词！）；若用户未指定具体词，请系统扫描原文与候选高频词，补漏 **4–12 条**最有价值的遗漏术语/缩写/指标/符号。
+4. `first_anchor` 必须是下方论文原文中真实存在的 `[pX_bY]` 区块 ID（若原文无文本区块则填空字符串 `""`），严禁编造不存在的 ID。
+"""
+
+    return f"""{profile.reviewer_role_zh}
+用户指出当前 `glossary_and_symbols`（关键术语与符号表）存在遗漏、解释不准确或冗余条目，请你严格依据论文原文进行**局部纠错与补全**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明具体新增、修正或移除了哪些术语",
+  "glossary_and_symbols": [
+    {{
+      "id": "term_1",
+      "term": "术语或数学符号",
+      "kind": "paper_term | symbol",
+      "plain_meaning": "通俗直白含义",
+      "context_meaning": "在本文具体语境中的作用与位置",
+      "first_anchor": "p1_b2",
+      "quote": "原文短句"
+    }}
+  ]
+}}
+2. **局部精准修正**：保留所有未被用户指出有误的已有术语（保持其原有 `id` 和正确内容），仅针对用户反馈进行补充、修改解释或删除错误条目。
+3. 若用户明确指定要补充或保留某个术语，必须完整收录并给出结合本文的清晰解释，不要自行过滤掉用户点名的术语。
+4. `first_anchor` 必须是原文真实存在的 `[pX_bY]` 区块 ID（无文本区块时保留原有或填空字符串）。
+"""
+
+
+def build_revise_terms_user_prompt(
+    *,
+    current_glossary: list[dict[str, Any]],
+    instruction: str,
+    terms_to_add: list[str],
+    paper_context: str,
+    candidate_terms_hint: str = "",
+    domain: str = "ai_cs",
+    mode: str = "revise",
+    language: str = "zh",
+) -> str:
+    profile = get_domain_profile(domain)
+    lang_hint = "请使用简洁专业的中文输出解释与 change_summary（专有名词/缩写/符号保留英文）。" if language.lower().startswith("zh") else "Use concise academic English."
+    existing_compact = [
+        {
+            "id": g.get("id"),
+            "term": g.get("term"),
+            "kind": g.get("kind"),
+            "plain_meaning": g.get("plain_meaning"),
+            "context_meaning": g.get("context_meaning"),
+            "first_anchor": g.get("first_anchor"),
+        }
+        for g in current_glossary
+        if isinstance(g, dict)
+    ]
+    terms_req_block = (
+        f"\n【用户明确要求补充的术语列表】\n{', '.join(terms_to_add)}\n"
+        if terms_to_add
+        else ""
+    )
+    hint_block = (
+        f"\n【全文扫描到的尚未收录高频缩写/候选术语提示（供防遗漏参考）】\n{candidate_terms_hint}\n"
+        if candidate_terms_hint.strip()
+        else ""
+    )
+    instr_text = instruction.strip() or (
+        "请全面扫描论文原文与候选术语提示，找出目前术语表中遗漏的高价值核心术语、专业缩写、评测指标/数据集及关键数学符号并补充。"
+        if mode == "supplement"
+        else "请核对并优化术语表。"
+    )
+    out_hint = (
+        '{"change_summary": "...", "added_glossary_items": [...]}'
+        if mode == "supplement"
+        else '{"change_summary": "...", "glossary_and_symbols": [...]}'
+    )
+    return f"""{lang_hint}
+【学科领域】{profile.name_zh} ({profile.id})
+【操作模式】{"增量补漏（仅输出新增条目）" if mode == "supplement" else "局部纠错与补全（输出修订后的完整术语表）"}
+
+【用户反馈/指令】
+{instr_text}
+{terms_req_block}
+【当前已有 glossary_and_symbols（共 {len(existing_compact)} 条）】
+{json.dumps(existing_compact, ensure_ascii=False)}
+{hint_block}
+【论文原文上下文】
+---
+{paper_context}
+---
+
+请仅输出合法 JSON：`{out_hint}`。
+"""
+
+
+def build_revise_innovations_system_prompt(domain: str = "ai_cs") -> str:
+    profile = get_domain_profile(domain)
+    return f"""{profile.reviewer_role_zh}
+用户指出当前 `innovations`（核心创新点与证据核验列表）存在判断偏差、遗漏或事实错误，请你严格依据论文原文进行**局部纠错修正**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明修正了哪些创新点或核验状态",
+  "innovations": [
+    {{
+      "id": "inn_1",
+      "title": "核心创新点标题",
+      "claim": "作者宣称的贡献与效果",
+      "diff_from_baseline": "与现有基线/对照的具体差异",
+      "related_node_ids": ["n_proposed_1"],
+      "ablation_evidence": "具体消融/对照/统计验证数据；若无则说明缺失",
+      "limitations_or_cost": "额外开销或局限性（可选）",
+      "status": "verified | unverified",
+      "verification_reason": "1–2 句明确的审稿核验依据",
+      "claim_anchors": ["p1_b4"],
+      "ablation_anchors": ["p2_b7"],
+      "quote": "支撑原文关键句"
+    }}
+  ]
+}}
+2. **局部精准修正**：保留所有未被用户指出有误的已有创新点（保持其原有 `id` 与内容），仅按用户反馈修正、增补或删除对应条目。
+3. 严格依据原文证据判定 `status`（`verified` 或 `unverified`），并必须填写清晰的 `verification_reason`。
+4. `related_node_ids` 只能引用下方「当前图谱节点 ID 列表」中真实存在的节点 `id`；`claim_anchors` 与 `ablation_anchors` 必须为原文真实存在的 `[pX_bY]` 区块 ID。
+"""
+
+
+def build_revise_innovations_user_prompt(
+    *,
+    current_innovations: list[dict[str, Any]],
+    graph_nodes_summary: list[dict[str, str]],
+    instruction: str,
+    paper_context: str,
+    domain: str = "ai_cs",
+    language: str = "zh",
+) -> str:
+    profile = get_domain_profile(domain)
+    lang_hint = "请使用简洁专业的中文输出。" if language.lower().startswith("zh") else "Use concise academic English."
+    return f"""{lang_hint}
+【学科领域】{profile.name_zh} ({profile.id})
+
+【用户纠错反馈】
+{instruction}
+
+【当前图谱节点 ID 列表（供 related_node_ids 引用）】
+{json.dumps(graph_nodes_summary, ensure_ascii=False)}
+
+【当前 innovations JSON】
+{json.dumps(current_innovations, ensure_ascii=False)}
+
+【论文原文上下文】
+---
+{paper_context}
+---
+
+请仅输出合法 JSON：`{{"change_summary": "...", "innovations": [...]}}`。
+"""
+
+
+def build_revise_summary_system_prompt(domain: str = "ai_cs") -> str:
+    profile = get_domain_profile(domain)
+    all_types = " | ".join(VALID_PAPER_TYPES)
+    return f"""{profile.reviewer_role_zh}
+用户指出当前论文速览元信息 `paper_meta`（标题、作者、学科/类型、一句话总结、核心问题、核心方法）或论文标签 `tags` 存在错误或不够准确，请你严格依据论文原文进行**局部纠错修正**。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "change_summary": "1–2 句简明中文说明具体修正了哪些速览字段或标签",
+  "paper_meta": {{
+    "title": "论文完整标题",
+    "authors": ["作者1", "作者2"],
+    "domain": "ai_cs | biomed | phys_chem_mat | engineering | econ_social | general",
+    "paper_type": "{all_types}",
+    "one_line_summary": "一句话总结",
+    "core_problem": "核心痛点与瓶颈",
+    "core_method": "核心方法概述"
+  }},
+  "tags": null
+}}
+2. **局部精准修正**：只修改用户反馈指出的字段，未提及的字段严格保留原值！
+3. `tags` 字段：仅当用户明确要求修改、新增或删除论文标签时，才返回更新后的完整字符串数组（如 `["LLM", "稀疏注意力"]`）；若用户未提及标签，请填 `null` 以保持原标签不变。
+"""
+
+
+def build_revise_summary_user_prompt(
+    *,
+    current_meta: dict[str, Any],
+    current_tags: list[str],
+    instruction: str,
+    paper_context: str,
+    domain: str = "ai_cs",
+    language: str = "zh",
+) -> str:
+    profile = get_domain_profile(domain)
+    lang_hint = "请使用简洁专业的中文输出描述性字段与 change_summary。" if language.lower().startswith("zh") else "Use concise academic English."
+    return f"""{lang_hint}
+【学科领域】{profile.name_zh} ({profile.id})
+
+【用户纠错反馈】
+{instruction}
+
+【当前 paper_meta JSON】
+{json.dumps(current_meta, ensure_ascii=False)}
+
+【当前论文 tags】
+{json.dumps(current_tags, ensure_ascii=False)}
+
+【论文原文上下文】
+---
+{paper_context}
+---
+
+请仅输出合法 JSON：`{{"change_summary": "...", "paper_meta": {{...}}, "tags": null 或 [...]}}`。
+"""
+
+
+def build_revise_auto_system_prompt(domain: str = "ai_cs") -> str:
+    profile = get_domain_profile(domain)
+    return f"""{profile.reviewer_role_zh}
+用户对已生成的论文结构化解析提出了纠错或补充意见，但未手动限定具体模块。请你先判断用户反馈涉及哪一个或多个模块（可多选，取值限定为 `"flow_graph"`、`"terms"`、`"innovations"`、`"summary"`），然后**仅修订受影响的模块**，未涉及的模块严禁输出或改动。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象，格式严格如下，不要输出额外解释：
+{{
+  "revised_targets": ["flow_graph", "terms"],
+  "change_summary": "1–2 句简明中文说明修订了哪些模块及具体修改点",
+  "architecture_graph": null,
+  "glossary_and_symbols": null,
+  "innovations": null,
+  "paper_meta": null,
+  "tags": null
+}}
+2. **最小必要修改原则**：
+   - 仅当 `"flow_graph"` 在 `revised_targets` 中时，返回完整的修订后 `architecture_graph`（否则填 `null`）；
+   - 仅当 `"terms"` 在 `revised_targets` 中时，返回完整的修订后 `glossary_and_symbols`（保留未提及的已有术语，否则填 `null`）；
+   - 仅当 `"innovations"` 在 `revised_targets` 中时，返回完整的修订后 `innovations`（保留未提及的已有创新点，否则填 `null`）；
+   - 仅当 `"summary"` 在 `revised_targets` 中时，返回完整的修订后 `paper_meta`（若涉及标签则同时返回 `tags` 数组，否则填 `null`）。
+3. 严格保持各模块字段 Schema 与原有解析一致，所有 `anchor_ids` / `first_anchor` / `claim_anchors` / `ablation_anchors` 必须来自原文真实 `[pX_bY]` 区块 ID。
+"""
+
+
+def build_revise_auto_user_prompt(
+    *,
+    current_analysis: dict[str, Any],
+    current_tags: list[str],
+    instruction: str,
+    terms_to_add: list[str],
+    paper_context: str,
+    candidate_terms_hint: str = "",
+    domain: str = "ai_cs",
+    language: str = "zh",
+) -> str:
+    profile = get_domain_profile(domain)
+    lang_hint = "请使用简洁专业的中文输出描述性字段与 change_summary。" if language.lower().startswith("zh") else "Use concise academic English."
+    compact_analysis = {
+        "paper_meta": current_analysis.get("paper_meta"),
+        "architecture_graph": current_analysis.get("architecture_graph"),
+        "innovations": current_analysis.get("innovations"),
+        "glossary_and_symbols": current_analysis.get("glossary_and_symbols"),
+    }
+    terms_req = f"\n【用户点名补充的术语】{', '.join(terms_to_add)}\n" if terms_to_add else ""
+    hint_block = f"\n【全文候选术语参考】{candidate_terms_hint}\n" if candidate_terms_hint.strip() else ""
+    return f"""{lang_hint}
+【学科领域】{profile.name_zh} ({profile.id})
+
+【用户纠错反馈】
+{instruction}
+{terms_req}
+【当前论文解析 JSON】
+{json.dumps(compact_analysis, ensure_ascii=False)}
+
+【当前论文 tags】
+{json.dumps(current_tags, ensure_ascii=False)}
+{hint_block}
+【论文原文上下文】
+---
+{paper_context}
+---
+
+请仅输出合法 JSON（未修改的模块填 null）。
+"""
+
+
 # Backward-compatible default prompt constants
 STAGE1_SYSTEM_PROMPT = build_stage1_system_prompt("auto")
 STAGE2_SYSTEM_PROMPT = build_stage2_system_prompt("ai_cs")
@@ -452,6 +813,16 @@ __all__ = [
     "build_graph_edit_user_prompt",
     "build_paper_chat_system_prompt",
     "build_paper_chat_user_prompt",
+    "build_revise_auto_system_prompt",
+    "build_revise_auto_user_prompt",
+    "build_revise_flow_graph_system_prompt",
+    "build_revise_flow_graph_user_prompt",
+    "build_revise_innovations_system_prompt",
+    "build_revise_innovations_user_prompt",
+    "build_revise_summary_system_prompt",
+    "build_revise_summary_user_prompt",
+    "build_revise_terms_system_prompt",
+    "build_revise_terms_user_prompt",
     "build_stage1_system_prompt",
     "build_stage1_user_prompt",
     "build_stage2_system_prompt",

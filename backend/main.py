@@ -29,6 +29,7 @@ from backend.pipeline.extractor import (
     estimate_paper_analysis_cost,
     explain_paper_selection,
     format_sse,
+    revise_paper_analysis,
 )
 from backend.schemas import (
     AccountBalanceResponse,
@@ -54,6 +55,9 @@ from backend.schemas import (
     PaperEstimateResponse,
     PaperListItem,
     PaperMetaUpdateRequest,
+    PaperReviseRequest,
+    PaperReviseResponse,
+    PaperReviseUndoResponse,
     PaperUploadResponse,
     PartialAnalysis,
 )
@@ -440,6 +444,8 @@ async def get_paper_detail(paper_id: str) -> PaperDetailResponse:
         analysis=record.get("analysis"),
         partial_analysis=_extract_partial_analysis(record),
         interaction_usage=InteractionUsageStats(**(record.get("interaction_usage") or {})),
+        can_undo=bool(record.get("can_undo", False)),
+        revision_history_count=int(record.get("revision_history_count") or 0),
         tags=list_item.tags,
         is_favorite=list_item.is_favorite,
         is_scanned=list_item.is_scanned,
@@ -834,6 +840,123 @@ async def edit_paper_graph(
         architecture_graph=revised_graph,
         usage_stats=usage_stats,
         interaction_usage=InteractionUsageStats(**interaction_usage),
+    )
+
+
+@app.post("/api/papers/{paper_id}/revise", response_model=PaperReviseResponse)
+async def revise_paper(
+    paper_id: str,
+    request: Request,
+    payload: PaperReviseRequest,
+) -> PaperReviseResponse:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+    if record.get("analysis") is None:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=ErrorDiagnostic(
+                code="analysis_not_ready",
+                title="尚未完成初始解析",
+                message="该论文尚未生成结构化解析结果，请先执行一次完整解析再进行局部纠错或术语补漏。",
+                causes=["论文仅完成 PDF 入库，尚未运行 AI 解析。"],
+                solutions=["点击顶部「开始解析」或「重新解析」完成首次解析。"],
+                retryable=False,
+                action="retry",
+            ),
+        )
+
+    # Validate required instruction upfront before touching LLM config
+    instr_stripped = (payload.instruction or "").strip()
+    has_terms_to_add = any(str(t or "").strip() for t in (payload.terms_to_add or []))
+    if payload.target != "terms" and not instr_stripped:
+        raise HTTPException(status_code=400, detail="请填写具体的纠错或修改说明。")
+    if payload.target == "terms" and payload.mode != "supplement" and not instr_stripped and not has_terms_to_add:
+        raise HTTPException(status_code=400, detail="请填写术语修改说明，或切换为「AI 补漏术语」模式。")
+
+    merged_headers = _merge_llm_headers(
+        dict(request.headers),
+        provider=payload.provider,
+        api_key=payload.api_key,
+        base_url=payload.base_url,
+        model=payload.model,
+        reasoning_effort=payload.reasoning_effort,
+    )
+    try:
+        llm_config = resolve_llm_config(merged_headers)
+    except LLMConfigurationError as exc:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=diag_missing_api_key(merged_headers.get("x-llm-provider", "大模型"), message=str(exc)),
+        ) from exc
+
+    try:
+        revised = await revise_paper_analysis(
+            paper_record=record,
+            target=payload.target,
+            instruction=payload.instruction,
+            mode=payload.mode,
+            terms_to_add=payload.terms_to_add,
+            language=payload.language,
+            llm_config=llm_config,
+        )
+    except ValueError as exc:
+        raise AppDiagnosticError(
+            status_code=400,
+            diagnostic=ErrorDiagnostic(
+                code="llm_json_parse_failed",
+                title="局部纠错未能生成有效结果",
+                message=str(exc),
+                causes=["模型返回的修订内容为空或格式不符合结构化约束。"],
+                solutions=["尝试将纠错反馈描述得更具体一些后重试。"],
+                retryable=True,
+                action="retry",
+            ),
+        ) from exc
+    except Exception as exc:
+        status_code, diagnostic = diagnose_llm_exception(
+            exc,
+            provider=llm_config.provider,
+            model=llm_config.model,
+            api_key=llm_config.api_key,
+        )
+        raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
+
+    interaction_usage = db.record_interaction_usage(
+        paper_id,
+        kind="revision",
+        usage=revised["usage_stats"].model_dump(),
+    )
+    return PaperReviseResponse(
+        **revised,
+        interaction_usage=InteractionUsageStats(**interaction_usage),
+    )
+
+
+@app.post("/api/papers/{paper_id}/revise/undo", response_model=PaperReviseUndoResponse)
+async def undo_paper_revision(paper_id: str) -> PaperReviseUndoResponse:
+    record = await asyncio.to_thread(ensure_fresh_demo_if_exists, paper_id, parser)
+    if record is None:
+        raise HTTPException(status_code=404, detail="论文不存在。")
+
+    restored = db.pop_revision_snapshot(paper_id)
+    if restored is None:
+        raise HTTPException(status_code=400, detail="当前没有可撤销的修正记录。")
+
+    snapshot = restored["snapshot"]
+    paper = restored["paper"]
+    restored_target = str(snapshot.get("target") or "auto")
+    prev_summary = str(snapshot.get("change_summary") or "").strip()
+    restored_summary = f"已撤销上一次修正（{prev_summary}）" if prev_summary else "已撤销上一次局部修正。"
+
+    return PaperReviseUndoResponse(
+        paper_id=paper_id,
+        restored_target=restored_target,
+        restored_summary=restored_summary,
+        analysis=paper["analysis"],
+        tags=list(paper.get("tags") or []),
+        can_undo=bool(paper.get("can_undo", False)),
+        revision_history_count=int(paper.get("revision_history_count") or 0),
     )
 
 

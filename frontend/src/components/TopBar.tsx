@@ -16,6 +16,8 @@ import {
   Sparkles,
   Square,
   Star,
+  Undo2,
+  Wand2,
 } from 'lucide-react';
 import type {
   ActualSpentInfo,
@@ -53,6 +55,11 @@ interface TopBarProps {
   onGoHome: () => void;
   onOpenHistory: () => void;
   onReanalyze: () => void;
+  onOpenRevision?: () => void;
+  canUndoRevision?: boolean;
+  revisionHistoryCount?: number;
+  undoingRevision?: boolean;
+  onUndoRevision?: () => void;
   onStopAnalysis: () => void;
   onExportMarkdown: () => void;
   onCopyBibTeX?: () => Promise<boolean> | boolean | void;
@@ -151,6 +158,11 @@ export function TopBar({
   onGoHome,
   onOpenHistory,
   onReanalyze,
+  onOpenRevision,
+  canUndoRevision = false,
+  revisionHistoryCount = 0,
+  undoingRevision = false,
+  onUndoRevision,
   onStopAnalysis,
   onExportMarkdown,
   onCopyBibTeX,
@@ -204,6 +216,9 @@ export function TopBar({
     if (interactionUsage.chat_calls > 0) parts.push(`追问 ${interactionUsage.chat_calls}`);
     if (interactionUsage.explain_calls > 0) parts.push(`划词 ${interactionUsage.explain_calls}`);
     if (interactionUsage.graph_edit_calls > 0) parts.push(`微调 ${interactionUsage.graph_edit_calls}`);
+    if ((interactionUsage.revision_calls ?? 0) > 0) {
+      parts.push(`纠错 ${interactionUsage.revision_calls}`);
+    }
     return parts.join(' · ') || `${interactionUsage.calls} 次`;
   })();
 
@@ -496,7 +511,7 @@ export function TopBar({
                   <div className="rounded-lg bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 px-2.5 py-2 space-y-1 text-[11.5px]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-indigo-900 dark:text-indigo-200">
-                        追问 / 划词 / 微调消耗
+                        追问 / 划词 / 纠错消耗
                       </span>
                       <span className="text-[10.5px] text-indigo-700 dark:text-indigo-300">
                         {interactionBreakdownLabel}
@@ -571,12 +586,41 @@ export function TopBar({
 
                 <p className="text-[10.5px] text-ink-400 dark:text-slate-400 leading-relaxed">
                   {hasInteractionUsage
-                    ? '已自动累计该论文的解析、追问、划词解释/翻译与图谱微调 API 真实 Token 消耗。'
+                    ? '已自动累计该论文的解析、追问、划词解释/翻译与 AI 局部纠错 API 真实 Token 消耗。'
                     : usageStats?.pricing_note || '仅展示接口返回的精确 Token 统计（费用请以服务商账单为准）。'}
                 </p>
               </div>
             )}
           </div>
+        )}
+
+        {onOpenRevision && analysis && !stageState.running && (
+          <button
+            type="button"
+            onClick={onOpenRevision}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-indigo-200/90 dark:border-indigo-500/40 bg-indigo-50/80 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors"
+            title="AI 局部纠错与术语补漏（只修正指定模块，无需整篇重跑）"
+          >
+            <Wand2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">AI 纠错</span>
+          </button>
+        )}
+
+        {canUndoRevision && onUndoRevision && !stageState.running && (
+          <button
+            type="button"
+            disabled={undoingRevision}
+            onClick={onUndoRevision}
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-amber-200/90 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-50 transition-colors"
+            title={`撤销上一次 AI 局部修正（可撤销 ${revisionHistoryCount} 步）`}
+          >
+            {undoingRevision ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Undo2 className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="hidden xl:inline">撤销修正</span>
+          </button>
         )}
 
         <button

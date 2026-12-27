@@ -11,6 +11,7 @@ import {
   HelpCircle,
   Info,
   Loader2,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { InnovationItem } from '../types';
@@ -28,6 +29,7 @@ interface InnovationPanelProps {
   onLocateClaim: (item: InnovationItem) => void;
   onLocateAblation: (item: InnovationItem) => void;
   onHighlightNodes: (item: InnovationItem) => void;
+  onReviseInnovations?: () => void;
   isStreaming: boolean;
 }
 
@@ -51,6 +53,7 @@ export function InnovationPanel({
   onLocateClaim,
   onLocateAblation,
   onHighlightNodes,
+  onReviseInnovations,
   isStreaming,
 }: InnovationPanelProps) {
   const profile = getDomainProfile(domain);
@@ -143,6 +146,20 @@ export function InnovationPanel({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onReviseInnovations && !isStreaming && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReviseInnovations();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:text-indigo-700 dark:hover:text-indigo-300 text-[10.5px] font-medium text-ink-600 dark:text-slate-300 transition-colors whitespace-nowrap"
+              title="AI 局部纠错：修正创新点描述、核验状态或补充遗漏创新点"
+            >
+              <Wand2 className="w-3 h-3" />
+              <span>AI 纠错</span>
+            </button>
+          )}
           {!collapsed && innovations.length > 0 && (
             <button
               type="button"

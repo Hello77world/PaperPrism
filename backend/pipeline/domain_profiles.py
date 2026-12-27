@@ -128,9 +128,9 @@ DOMAIN_PROFILES: dict[str, DomainProfile] = {
         default_diagram_mode="network_architecture",
         banned_terms=AI_CS_BANNED_TERMS,
         stage1_glossary_guidance=(
-            "- `kind: \"paper_term\"`: 仅收录**本论文提出或核心依赖的专有模块、概念、指标或方法名**。\n"
-            "- `kind: \"symbol\"`: 仅收录**本论文公式或方法推导中关键的数学符号、张量变量或超参数**。\n"
-            "- **绝对禁止**收录机器学习/深度学习通用常识词（如 MLP、Softmax、ReLU、GELU、Adam、AdamW、SGD、Dropout、BatchNorm、LayerNorm、Backpropagation、CNN、RNN、GPU、Cross-Entropy 等），除非本论文对其做了特殊重定义。"
+            "- `kind: \"paper_term\"`: 全面收录**本论文提出的核心模块/机制/方法名**、**本文重度依赖的关键领域技术与缩写**（如 RoPE、KV Cache、FlashAttention、SwiGLU、GQA、MoE、LoRA 等非入门级通识概念）、以及**关键评测指标、基准数据集与核心基线方法**（如 LongBench、PPL、Pass@k、HH-RLHF 等）。\n"
+            "- `kind: \"symbol\"`: 全面收录**本论文公式、架构推导或损失函数中的关键数学符号、张量/维度变量、超参数与核心专业缩写**。\n"
+            "- 仅过滤极入门级机器学习常识词（如 MLP、Softmax、ReLU、GELU、Adam、AdamW、SGD、Dropout、BatchNorm、LayerNorm、Backpropagation、CNN、RNN、GPU、Cross-Entropy 等），除非本文对其做了特殊重定义；**切勿遗漏**文中以「全称 (缩写)」首次定义的重要术语及核心指标/数据集。"
         ),
         stage2_graph_paradigm=(
             "- `diagram_mode` 优先在 `network_architecture`（新网络结构/模块改动）、`training_pipeline`（训练范式/对齐/损失函数）、`method_flow`（推理算法/Agent/理论综述）、`system_workflow`（系统与算子工程）中选择。\n"
@@ -173,9 +173,9 @@ DOMAIN_PROFILES: dict[str, DomainProfile] = {
         default_diagram_mode="experimental_protocol",
         banned_terms=BIOMED_BANNED_TERMS,
         stage1_glossary_guidance=(
-            "- `kind: \"paper_term\"`: 收录本论文核心研究的**关键基因/蛋白/靶点、细胞系/动物模型、临床队列、核心干预药物、关键检测方法与生物标志物**。\n"
-            "- `kind: \"symbol\"`: 收录本论文中频繁使用的**关键生化缩写、受体/通路简写、剂量/统计参数或指标符号**（如 IC50、HR、ORR、PFS 等）。\n"
-            "- 避免收录过于基础的通识缩写（如 DNA、RNA、PCR、PBS、p-value、ANOVA），除非本文对其进行特殊定义或改造。"
+            "- `kind: \"paper_term\"`: 全面收录本论文核心研究的**关键基因/蛋白/靶点、细胞系/动物模型、临床队列与试验名称、核心干预药物、关键检测/统计方法、临床终点评分与生物标志物**。\n"
+            "- `kind: \"symbol\"`: 全面收录本论文中频繁使用的**关键生化缩写、受体/通路简写、剂量/统计参数或疗效指标符号**（如 IC50、HR、OR、ORR、PFS、MMS、CMH、ITT 等）。\n"
+            "- 仅跳过极基础通识缩写（如 DNA、RNA、PCR、PBS、p-value、ANOVA），切勿遗漏文中以「全称 (缩写)」定义的核心概念与指标。"
         ),
         stage2_graph_paradigm=(
             "- `diagram_mode` 优先选择 `experimental_protocol`（体内外实验设计/临床试验分组流程）或 `mechanism_pathway`（分子信号通路/调控机制），综述或综合方法可选 `method_flow`。\n"
@@ -218,9 +218,9 @@ DOMAIN_PROFILES: dict[str, DomainProfile] = {
         default_diagram_mode="mechanism_pathway",
         banned_terms=PHYS_CHEM_MAT_BANNED_TERMS,
         stage1_glossary_guidance=(
-            "- `kind: \"paper_term\"`: 收录本文核心的**新材料体系/化合物简称、合成制备工艺、原位/非原位表征技术、核心物理效应或计算模型**。\n"
-            "- `kind: \"symbol\"`: 收录关键的**物理量符号、热力学/动力学参数、能带/晶格常数、电化学或光学指标**（如 $\\eta$、$E_g$、$J_{sc}$、$\\Delta G$、TOF 等）。\n"
-            "- 避免收录极基础常识词（如 pH、室温 RT），专注本文关键专有概念与符号。"
+            "- `kind: \"paper_term\"`: 全面收录本文核心的**新材料体系/化合物简称、合成制备工艺、原位/非原位表征技术（如 XRD/XPS/TEM/EIS）、核心物理效应、基准对照体系与计算模型（如 DFT/MD）**。\n"
+            "- `kind: \"symbol\"`: 全面收录关键的**物理量符号、热力学/动力学参数、能带/晶格常数、电化学或光学性能指标**（如 $\\eta$、$E_g$、$J_{sc}$、$\\Delta G$、TOF 等）。\n"
+            "- 仅跳过极基础常识词（如 pH、室温 RT），确保文中高频专业缩写与核心物理量无遗漏。"
         ),
         stage2_graph_paradigm=(
             "- `diagram_mode` 优先选择 `experimental_protocol`（材料合成-表征-性能测试流程）、`mechanism_pathway`（反应路径/载流子迁移/相变或催化机理）或 `method_flow`（理论推导与第一性原理计算流程）。\n"
@@ -263,9 +263,9 @@ DOMAIN_PROFILES: dict[str, DomainProfile] = {
         default_diagram_mode="system_workflow",
         banned_terms=ENGINEERING_BANNED_TERMS,
         stage1_glossary_guidance=(
-            "- `kind: \"paper_term\"`: 收录本文核心的**子系统/硬件模块、控制策略、制造工艺、通信协议、调度算法或评价指标**。\n"
-            "- `kind: \"symbol\"`: 收录控制系统、力学/电路/调度模型中的**状态变量、控制增益、约束边界与关键物理/工程参数**。\n"
-            "- 避免收录极常识性缩写（如 CPU、RAM、AC、DC）。"
+            "- `kind: \"paper_term\"`: 全面收录本文核心的**子系统/硬件模块、控制策略、制造工艺、通信协议、调度算法、测试基准与性能评价指标**。\n"
+            "- `kind: \"symbol\"`: 全面收录控制系统、力学/电路/调度模型中的**状态变量、控制增益、约束边界、专业缩写与关键物理/工程参数**。\n"
+            "- 仅跳过极常识性缩写（如 CPU、RAM、AC、DC），确保文中核心缩写与工程指标无遗漏。"
         ),
         stage2_graph_paradigm=(
             "- `diagram_mode` 优先选择 `system_workflow`（系统闭环/软硬件架构/制造与调度流程），偏算法推导可选 `method_flow`。\n"
@@ -308,9 +308,9 @@ DOMAIN_PROFILES: dict[str, DomainProfile] = {
         default_diagram_mode="research_framework",
         banned_terms=ECON_SOCIAL_BANNED_TERMS,
         stage1_glossary_guidance=(
-            "- `kind: \"paper_term\"`: 收录本文核心的**政策冲击/外生事件、核心解释与被解释变量、因果识别策略（如特定 IV/DID/RDD 设计）、核心理论机制与关键数据集**。\n"
-            "- `kind: \"symbol\"`: 收录计量模型或数理经济模型中的**关键变量、回归系数、固定效应与结构参数符号**（如 $\\beta_1$、$Treat_i \\times Post_t$、$\\gamma_i$、$\\lambda_t$ 等）。\n"
-            "- 避免收录极基础通识词（如 GDP、OLS、p-value、均值、方差），专注本文研究设计专属概念与变量。"
+            "- `kind: \"paper_term\"`: 全面收录本文核心的**政策冲击/外生事件、核心解释与被解释变量、因果识别策略与估计量（如 DID/IV/RDD/TWFE/Callaway-Sant'Anna ATT）、核心理论机制、稳健性检验方法与关键数据集**。\n"
+            "- `kind: \"symbol\"`: 全面收录计量模型或数理经济模型中的**关键变量、回归系数、固定效应、工具变量与结构参数符号**（如 $\\beta_1$、$Treat_i \\times Post_t$、$\\gamma_i$、$\\lambda_t$ 等）。\n"
+            "- 仅跳过极基础通识词（如 GDP、OLS、p-value、均值、方差），确保核心变量缩写、估计量与数据集无遗漏。"
         ),
         stage2_graph_paradigm=(
             "- `diagram_mode` 优先选择 `research_framework`（研究假设-数据与变量-因果识别-机制与稳健性检验框架）或 `method_flow`（数理经济/博弈理论推导流程）。\n"
@@ -360,9 +360,9 @@ DOMAIN_PROFILES: dict[str, DomainProfile] = {
         default_diagram_mode="method_flow",
         banned_terms=GENERAL_BANNED_TERMS,
         stage1_glossary_guidance=(
-            "- `kind: \"paper_term\"`: 收录本论文核心提出或依赖的**专有概念、方法名、研究对象、指标或框架**。\n"
-            "- `kind: \"symbol\"`: 收录本论文中关键的**数学符号、核心变量、专业缩写或参数**。\n"
-            "- 聚焦论文核心概念，避免收录与论文主旨无关的泛化日常词汇。"
+            "- `kind: \"paper_term\"`: 全面收录本论文核心提出或重度依赖的**专有概念、方法/框架名、研究对象、专业缩写、评测指标与关键数据集/基准**。\n"
+            "- `kind: \"symbol\"`: 全面收录本论文中关键的**数学符号、核心变量、专业缩写与超参数**。\n"
+            "- 聚焦对精读理解本论文有实质帮助的关键术语与缩写，确保无明显遗漏，仅跳过泛化日常词汇。"
         ),
         stage2_graph_paradigm=(
             "- `diagram_mode` 根据论文性质灵活选择 `method_flow`、`research_framework`、`experimental_protocol`、`mechanism_pathway`、`system_workflow` 等。\n"

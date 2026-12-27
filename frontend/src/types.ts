@@ -403,6 +403,7 @@ export interface InteractionUsageStats {
   chat_calls: number;
   explain_calls: number;
   graph_edit_calls: number;
+  revision_calls?: number;
 }
 
 export interface PaperDetailResponse {
@@ -412,6 +413,8 @@ export interface PaperDetailResponse {
   analysis: PaperAnalysisResult | null;
   partial_analysis?: PartialPaperAnalysis | null;
   interaction_usage?: InteractionUsageStats | null;
+  can_undo?: boolean;
+  revision_history_count?: number;
 }
 
 export interface ActiveHighlight {
@@ -473,6 +476,40 @@ export interface GraphEditResponse {
   architecture_graph: ArchitectureGraph;
   usage_stats?: UsageStats | null;
   interaction_usage?: InteractionUsageStats | null;
+}
+
+export type RevisionTarget = 'flow_graph' | 'terms' | 'innovations' | 'summary' | 'auto';
+export type RevisionMode = 'revise' | 'supplement';
+
+export interface RevisePaperRequest {
+  target: RevisionTarget;
+  instruction?: string;
+  mode?: RevisionMode;
+  terms_to_add?: string[];
+  language?: 'zh' | 'en';
+}
+
+export interface RevisePaperResponse {
+  paper_id: string;
+  target: RevisionTarget;
+  revised_targets: RevisionTarget[];
+  change_summary: string;
+  analysis: PaperAnalysisResult;
+  tags: string[];
+  can_undo: boolean;
+  revision_history_count: number;
+  usage_stats?: UsageStats | null;
+  interaction_usage?: InteractionUsageStats | null;
+}
+
+export interface UndoRevisionResponse {
+  paper_id: string;
+  restored_target: string;
+  restored_summary: string;
+  analysis: PaperAnalysisResult;
+  tags: string[];
+  can_undo: boolean;
+  revision_history_count: number;
 }
 
 export type ErrorAction = 'open_settings' | 'retry' | 'upload_local' | 'none';

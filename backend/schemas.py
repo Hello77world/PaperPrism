@@ -58,6 +58,8 @@ EdgeKind = Literal["flow", "skip", "cross", "loss"]
 InnovationStatus = Literal["verified", "unverified"]
 GlossaryKind = Literal["paper_term", "symbol"]
 DiagnosticAction = Literal["open_settings", "retry", "upload_local", "none"]
+RevisionTarget = Literal["flow_graph", "terms", "innovations", "summary", "auto"]
+RevisionMode = Literal["revise", "supplement"]
 
 
 def normalize_domain_preset_value(value: object) -> str:
@@ -366,6 +368,7 @@ class InteractionUsageStats(BaseModel):
     chat_calls: int = 0
     explain_calls: int = 0
     graph_edit_calls: int = 0
+    revision_calls: int = 0
 
 
 class PaperDetailResponse(BaseModel):
@@ -375,6 +378,8 @@ class PaperDetailResponse(BaseModel):
     analysis: PaperAnalysisResult | None = None
     partial_analysis: PartialAnalysis | None = None
     interaction_usage: InteractionUsageStats = Field(default_factory=InteractionUsageStats)
+    can_undo: bool = False
+    revision_history_count: int = 0
     tags: list[str] = Field(default_factory=list)
     is_favorite: bool = False
     is_scanned: bool = False
@@ -556,6 +561,42 @@ class GraphEditResponse(BaseModel):
     architecture_graph: ArchitectureGraph
     usage_stats: UsageStats
     interaction_usage: InteractionUsageStats | None = None
+
+
+class PaperReviseRequest(BaseModel):
+    target: RevisionTarget = "auto"
+    instruction: str = Field(default="", max_length=3000)
+    mode: RevisionMode = "revise"
+    terms_to_add: list[str] = Field(default_factory=list)
+    language: str = "zh"
+    provider: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+
+
+class PaperReviseResponse(BaseModel):
+    paper_id: str
+    target: RevisionTarget
+    revised_targets: list[str] = Field(default_factory=list)
+    change_summary: str
+    analysis: PaperAnalysisResult
+    tags: list[str] = Field(default_factory=list)
+    can_undo: bool = False
+    revision_history_count: int = 0
+    usage_stats: UsageStats
+    interaction_usage: InteractionUsageStats | None = None
+
+
+class PaperReviseUndoResponse(BaseModel):
+    paper_id: str
+    restored_target: str
+    restored_summary: str
+    analysis: PaperAnalysisResult
+    tags: list[str] = Field(default_factory=list)
+    can_undo: bool = False
+    revision_history_count: int = 0
 
 
 class ErrorDiagnostic(BaseModel):

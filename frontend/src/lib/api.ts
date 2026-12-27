@@ -21,6 +21,9 @@ import type {
   PaperMetaUpdateRequest,
   PaperUploadResponse,
   PartialPaperAnalysis,
+  RevisePaperRequest,
+  RevisePaperResponse,
+  UndoRevisionResponse,
 } from '../types';
 import { buildLlmHeaders } from './settings';
 
@@ -497,6 +500,47 @@ export async function editPaperGraph(
     throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '架构图局部微调失败'));
   }
   return (await res.json()) as GraphEditResponse;
+}
+
+export async function revisePaper(
+  paperId: string,
+  payload: RevisePaperRequest,
+  settings: LlmSettings,
+  signal?: AbortSignal
+): Promise<RevisePaperResponse> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/revise`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...buildLlmHeaders(settings),
+    },
+    body: JSON.stringify({
+      target: payload.target,
+      instruction: (payload.instruction ?? '').trim(),
+      mode: payload.mode ?? 'revise',
+      terms_to_add: payload.terms_to_add ?? [],
+      language: payload.language ?? 'zh',
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, 'AI 局部纠错修正失败'));
+  }
+  return (await res.json()) as RevisePaperResponse;
+}
+
+export async function undoPaperRevision(
+  paperId: string,
+  signal?: AbortSignal
+): Promise<UndoRevisionResponse> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/revise/undo`, {
+    method: 'POST',
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '撤销上次修正失败'));
+  }
+  return (await res.json()) as UndoRevisionResponse;
 }
 
 export interface AnalyzeStreamCallbacks {

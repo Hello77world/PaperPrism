@@ -77,6 +77,7 @@ interface ArchGraphProps {
   onLocateNode: (node: ArchNode) => void;
   onSelectInnovation: (innovationId: string) => void;
   onEditGraph?: (instruction: string) => Promise<{ usage_stats?: UsageStats | null }>;
+  onReviseGraph?: () => void;
   isStreaming: boolean;
   elapsedText?: string;
   stageMessage?: string;
@@ -1544,6 +1545,7 @@ function ArchGraphInner({
   onLocateNode,
   onSelectInnovation,
   onEditGraph,
+  onReviseGraph,
   isStreaming,
   elapsedText,
   stageMessage,
@@ -1951,7 +1953,22 @@ function ArchGraphInner({
             )}
           </button>
 
-          {onEditGraph && (
+          {onReviseGraph && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isFullscreen) onToggleFullscreen();
+                onReviseGraph();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200/80 dark:border-indigo-500/40 bg-indigo-50/75 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium transition-colors whitespace-nowrap"
+              title="打开 AI 局部纠错弹窗修正流程图错误（支持撤销，不重跑其他模块）"
+            >
+              <Wand2 className="w-3 h-3" />
+              <span className="hidden lg:inline">AI 纠错</span>
+            </button>
+          )}
+
+          {!onReviseGraph && onEditGraph && (
             <button
               type="button"
               onClick={() => setEditOpen((v) => !v)}

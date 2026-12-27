@@ -2826,4 +2826,530 @@ def test_v131_chat_sessions_persistence_and_interactive_token_accounting(
     assert remaining[0]["id"] == sess2_id
 
 
+def test_candidate_term_scanner_and_stage1_recall_prompt() -> None:
+    from backend.pipeline.extractor import extract_candidate_terms_hint
+    from backend.pipeline.prompts import build_stage1_system_prompt, build_stage1_user_prompt
+
+    blocks = {
+        "p1_b0": {"block_id": "p1_b0", "page": 1, "type": "heading", "text": "Abstract"},
+        "p1_b1": {
+            "block_id": "p1_b1",
+            "page": 1,
+            "type": "text",
+            "text": (
+                "We propose Adaptive Router Gate (ARG) and Rotary Position Embedding (RoPE) for FlashAttention-2. "
+                "SoftMax and MLP are standard layers. Evaluations on LongBench use KV-Cache compression."
+            ),
+        },
+        "p5_b2": {"block_id": "p5_b2", "page": 5, "type": "heading", "text": "Appendix A"},
+        "p5_b3": {
+            "block_id": "p5_b3",
+            "page": 5,
+            "type": "text",
+            "text": (
+                "In Appendix A, FlashAttention-2 and LongBench are paired with KV-Cache and SwiGLU. "
+                "SwiGLU improves perplexity while Modified Mayo Score (MMS) is noted in Table 2."
+            ),
+        },
+        "p9_b0": {"block_id": "p9_b0", "page": 9, "type": "heading", "text": "References"},
+        "p9_b1": {
+            "block_id": "p9_b1",
+            "page": 9,
+            "type": "text",
+            "text": "Reference Only Term (ROT) and RefOnlyToken RefOnlyToken.",
+        },
+    }
+
+    candidates = extract_candidate_terms_hint(
+        blocks,
+        existing_terms=["Adaptive Router Gate (ARG)"],
+        banned_terms={"softmax", "mlp"},
+        max_candidates=20,
+    )
+    joined_low = " | ".join(candidates).lower()
+
+    # Parenthetical defs from both front and appendix are captured
+    assert any("rope" in c.lower() for c in candidates)
+    assert any("mms" in c.lower() for c in candidates)
+    # Repeated technical identifiers are captured
+    assert "flashattention-2" in joined_low
+    assert "longbench" in joined_low
+    assert "kv-cache" in joined_low
+    assert "swiglu" in joined_low
+    # Already-existing term & its abbreviation are excluded
+    assert not any("(arg)" in c.lower() or c.lower() == "arg" for c in candidates)
+    # Banned terms and References section are excluded
+    assert "softmax" not in joined_low
+    assert "mlp" not in joined_low
+    assert "refonlytoken" not in joined_low
+    assert "(rot)" not in joined_low
+
+    sys_prompt = build_stage1_system_prompt("auto")
+    assert "12–22" in sys_prompt
+    usr_prompt = build_stage1_user_prompt("paper text", candidate_terms_hint=", ".join(candidates))
+    assert "候选术语参考" in usr_prompt
+    assert "RoPE" in usr_prompt
+
+
+def test_targeted_revision_terms_supplement_revise_and_undo(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    demo_id = client.post("/api/papers/demo").json()["id"]
+    detail0 = client.get(f"/api/papers/{demo_id}").json()
+    assert detail0["can_undo"] is False
+    assert detail0["revision_history_count"] == 0
+    orig_glossary = detail0["analysis"]["glossary_and_symbols"]
+    orig_graph = detail0["analysis"]["architecture_graph"]
+    orig_innovs = detail0["analysis"]["innovations"]
+    orig_meta = detail0["analysis"]["paper_meta"]
+    assert len(orig_glossary) == 10
+
+    captured_prompts: list[dict[str, str]] = []
+    call_num = {"n": 0}
+
+    class FakeTermReviseLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            call_num["n"] += 1
+            n = call_num["n"]
+            captured_prompts.append({"sys": system_prompt, "usr": user_prompt})
+            if n == 1:
+                # Auto-supplement: includes duplicate "ARG" (should be deduped) + 2 genuine new terms
+                return (
+                    {
+                        "change_summary": "补充了 RoPE 与 KV-Cache 两个遗漏核心术语。",
+                        "added_glossary_items": [
+                            {
+                                "id": "dup_arg",
+                                "term": "ARG",
+                                "kind": "paper_term",
+                                "plain_meaning": "重复项应被去重",
+                                "context_meaning": "重复项",
+                                "first_anchor": "p1_b0",
+                            },
+                            {
+                                "id": "term_rope",
+                                "term": "Rotary Position Embedding (RoPE)",
+                                "kind": "paper_term",
+                                "plain_meaning": "旋转位置编码",
+                                "context_meaning": "在 Q/K 投影后注入相对位置信息。",
+                                "first_anchor": "p99_bad_anchor",
+                                "quote": "Rotary Position Embedding (RoPE)",
+                            },
+                            {
+                                "id": "term_kv",
+                                "term": "KV-Cache",
+                                "kind": "paper_term",
+                                "plain_meaning": "键值缓存",
+                                "context_meaning": "自回归解码时缓存历史 K/V，GSCA 将其压缩 62%。",
+                                "first_anchor": "p1_b0",
+                                "quote": "KV-cache reduction",
+                            },
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=300, completion_tokens=200, total_tokens=500),
+                )
+            if n == 2:
+                # User explicitly asks for Softmax (normally banned in Stage 1) + LongBench
+                return (
+                    {
+                        "change_summary": "按要求补充了 Softmax 与 LongBench。",
+                        "added_glossary_items": [
+                            {
+                                "id": "term_sm",
+                                "term": "Softmax",
+                                "kind": "paper_term",
+                                "plain_meaning": "归一化指数函数",
+                                "context_meaning": "用于全局稀疏注意力权重归一化。",
+                                "first_anchor": "p1_b0",
+                            },
+                            {
+                                "id": "term_lb",
+                                "term": "LongBench",
+                                "kind": "paper_term",
+                                "plain_meaning": "长上下文评测基准",
+                                "context_meaning": "用于评估 32k-128k 检索准确率。",
+                                "first_anchor": "p1_b0",
+                            },
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=250, completion_tokens=150, total_tokens=400),
+                )
+            if n == 3:
+                # No-op supplement: model finds nothing new
+                return (
+                    {
+                        "change_summary": "",
+                        "added_glossary_items": [],
+                    },
+                    TokenUsage(prompt_tokens=200, completion_tokens=50, total_tokens=250),
+                )
+            # n == 4: revise mode modifying an existing term
+            updated_list = list(orig_glossary)
+            updated_list[0] = dict(updated_list[0], plain_meaning="修订后的自适应路由门控解释")
+            return (
+                {
+                    "change_summary": "修正了 Adaptive Router Gate (ARG) 的通俗解释。",
+                    "glossary_and_symbols": updated_list,
+                },
+                TokenUsage(prompt_tokens=280, completion_tokens=220, total_tokens=500),
+            )
+
+    monkeypatch.setattr("backend.pipeline.extractor.default_llm_client", FakeTermReviseLLM())
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-revise", "X-LLM-Model": "deepseek-chat"}
+
+    # 1. One-click supplement (empty instruction allowed in supplement mode)
+    r1 = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "terms", "mode": "supplement", "instruction": ""},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["revised_targets"] == ["terms"]
+    assert d1["can_undo"] is True
+    assert d1["revision_history_count"] == 1
+    assert d1["interaction_usage"]["revision_calls"] == 1
+    assert d1["interaction_usage"]["total_tokens"] == 500
+    assert "候选术语提示" in captured_prompts[0]["usr"]
+    terms1 = [g["term"] for g in d1["analysis"]["glossary_and_symbols"]]
+    assert len(terms1) == 12  # 10 original + 2 new ("ARG" duplicate skipped)
+    assert "Rotary Position Embedding (RoPE)" in terms1
+    assert "KV-Cache" in terms1
+    assert "ARG" not in terms1
+    # Repaired bad anchor to real block
+    rope_item = next(g for g in d1["analysis"]["glossary_and_symbols"] if "RoPE" in g["term"])
+    assert rope_item["first_anchor"] in detail0["blocks"]
+    # Untouched sections preserved verbatim
+    assert d1["analysis"]["architecture_graph"] == orig_graph
+    assert d1["analysis"]["innovations"] == orig_innovs
+    assert d1["analysis"]["paper_meta"] == orig_meta
+
+    # Verify reload preserves revision and does NOT reset demo paper
+    reloaded1 = client.get(f"/api/papers/{demo_id}").json()
+    assert len(reloaded1["analysis"]["glossary_and_symbols"]) == 12
+    assert reloaded1["can_undo"] is True
+    assert reloaded1["revision_history_count"] == 1
+
+    # 2. User-specified terms_to_add including normally banned term "Softmax"
+    r2 = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "terms", "mode": "supplement", "terms_to_add": ["Softmax, LongBench"]},
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    terms2 = [g["term"] for g in d2["analysis"]["glossary_and_symbols"]]
+    assert "Softmax" in terms2
+    assert "LongBench" in terms2
+    assert len(terms2) == 14
+    assert d2["revision_history_count"] == 2
+    assert d2["interaction_usage"]["revision_calls"] == 2
+    assert d2["interaction_usage"]["total_tokens"] == 900
+
+    # 3. No-op supplement does not push a redundant snapshot
+    r3 = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "terms", "mode": "supplement"},
+    )
+    assert r3.status_code == 200
+    d3 = r3.json()
+    assert d3["revision_history_count"] == 2
+    assert "未发现新的遗漏" in d3["change_summary"]
+
+    # 4. Revise mode edits existing term
+    r4 = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "terms", "mode": "revise", "instruction": "修正 ARG 的通俗解释"},
+    )
+    assert r4.status_code == 200
+    d4 = r4.json()
+    assert d4["revision_history_count"] == 3
+    assert d4["analysis"]["glossary_and_symbols"][0]["plain_meaning"] == "修订后的自适应路由门控解释"
+
+    # 5. Undo stack unwinds 3 -> 2 -> 1 -> 0 cleanly
+    u1 = client.post(f"/api/papers/{demo_id}/revise/undo")
+    assert u1.status_code == 200
+    assert u1.json()["revision_history_count"] == 2
+    assert len(u1.json()["analysis"]["glossary_and_symbols"]) == 14
+
+    u2 = client.post(f"/api/papers/{demo_id}/revise/undo")
+    assert u2.status_code == 200
+    assert u2.json()["revision_history_count"] == 1
+    assert len(u2.json()["analysis"]["glossary_and_symbols"]) == 12
+
+    u3 = client.post(f"/api/papers/{demo_id}/revise/undo")
+    assert u3.status_code == 200
+    assert u3.json()["can_undo"] is False
+    assert u3.json()["revision_history_count"] == 0
+    assert len(u3.json()["analysis"]["glossary_and_symbols"]) == 10
+
+    # Extra undo returns HTTP 400
+    u4 = client.post(f"/api/papers/{demo_id}/revise/undo")
+    assert u4.status_code == 400
+
+
+def test_targeted_revision_all_targets_edge_cases_and_clean_delete(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-rev2", "X-LLM-Model": "deepseek-chat"}
+
+    # 1. Unanalyzed uploaded paper rejects /revise with analysis_not_ready
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("unanalyzed.pdf", _make_sample_pdf_bytes("Unanalyzed Paper"), "application/pdf")},
+    ).json()
+    unanalyzed_id = up["id"]
+    err_un = client.post(
+        f"/api/papers/{unanalyzed_id}/revise",
+        headers=headers,
+        json={"target": "summary", "instruction": "修正标题"},
+    )
+    assert err_un.status_code == 400
+    assert err_un.json()["error"]["code"] == "analysis_not_ready"
+
+    demo_id = client.post("/api/papers/demo").json()["id"]
+    detail0 = client.get(f"/api/papers/{demo_id}").json()
+
+    # 2. Empty instruction validation
+    assert (
+        client.post(
+            f"/api/papers/{demo_id}/revise",
+            headers=headers,
+            json={"target": "flow_graph", "instruction": "   "},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/api/papers/{demo_id}/revise",
+            headers=headers,
+            json={"target": "terms", "mode": "revise", "instruction": ""},
+        ).status_code
+        == 400
+    )
+
+    # 3. Missing API key -> 400 missing_api_key
+    no_key = client.post(
+        f"/api/papers/{demo_id}/revise",
+        json={"target": "summary", "instruction": "修改一句话总结"},
+    )
+    assert no_key.status_code == 400
+    assert no_key.json()["error"]["code"] == "missing_api_key"
+
+    # 4. Multi-target fake LLM covering flow_graph, innovations, summary+tags, auto, and bad payload
+    step = {"name": ""}
+
+    class FakeMultiReviseLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            name = step["name"]
+            usage = TokenUsage(prompt_tokens=200, completion_tokens=100, total_tokens=300)
+            if name == "flow_graph":
+                nodes = list(detail0["analysis"]["architecture_graph"]["nodes"][:3])
+                # Omit group on node 0 to verify backend preserves/fills group cleanly
+                nodes[0] = dict(nodes[0], label="修正后输入", group="")
+                edges = [{"id": "e1", "source": nodes[0]["id"], "target": nodes[1]["id"], "kind": "flow"}]
+                return (
+                    {
+                        "change_summary": "精简流程图并修正输入节点名称。",
+                        "architecture_graph": {
+                            "diagram_title": "修订后 GSCA 流程图",
+                            "diagram_mode": "network_architecture",
+                            "nodes": nodes,
+                            "edges": edges,
+                        },
+                    },
+                    usage,
+                )
+            if name == "innovations":
+                inns = list(detail0["analysis"]["innovations"])
+                inns[-1] = dict(
+                    inns[-1],
+                    status="verified",
+                    ablation_evidence="补充了视频零样本对比实验数据。",
+                    verification_reason="用户已核实附录新增对照表。",
+                )
+                return ({"change_summary": "更新第 4 条创新点核验状态。", "innovations": inns}, usage)
+            if name == "summary":
+                meta = dict(detail0["analysis"]["paper_meta"])
+                meta["one_line_summary"] = "修订后的精准一句话总结。"
+                meta["title"] = "GSCA Revised Title"
+                return (
+                    {
+                        "change_summary": "修正了标题、一句话总结与标签。",
+                        "paper_meta": meta,
+                        "tags": ["稀疏注意力", "长上下文"],
+                    },
+                    usage,
+                )
+            if name == "auto":
+                meta_new = dict(detail0["analysis"]["paper_meta"], core_method="自动识别并修正的核心方法描述。")
+                terms_new = list(detail0["analysis"]["glossary_and_symbols"]) + [
+                    {
+                        "id": "term_auto_1",
+                        "term": "Sink Token",
+                        "kind": "paper_term",
+                        "plain_meaning": "注意力汇聚词元",
+                        "context_meaning": "句首容易吸走大量注意力的词元。",
+                        "first_anchor": "p1_b0",
+                    }
+                ]
+                return (
+                    {
+                        "revised_targets": ["summary", "terms"],
+                        "change_summary": "自动识别并同步修正了核心方法与 Sink Token 术语。",
+                        "paper_meta": meta_new,
+                        "glossary_and_symbols": terms_new,
+                        "architecture_graph": None,
+                        "innovations": None,
+                    },
+                    usage,
+                )
+            if name == "invalid":
+                return ({"change_summary": "oops", "architecture_graph": {"nodes": [], "edges": []}}, usage)
+            # textless paper fallback test
+            return (
+                {
+                    "change_summary": "无文本区块时优雅补充了术语。",
+                    "added_glossary_items": [
+                        {
+                            "id": "term_scan",
+                            "term": "ScanTerm",
+                            "kind": "paper_term",
+                            "plain_meaning": "扫描版测试术语",
+                            "context_meaning": "验证无 PDF 文本区块时不会崩溃。",
+                            "first_anchor": "",
+                        }
+                    ],
+                },
+                usage,
+            )
+
+    monkeypatch.setattr("backend.pipeline.extractor.default_llm_client", FakeMultiReviseLLM())
+
+    # 4a. flow_graph revision + dangling related_node_ids pruning
+    step["name"] = "flow_graph"
+    rf = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "flow_graph", "instruction": "精简节点并修正输入名"},
+    )
+    assert rf.status_code == 200
+    df = rf.json()
+    assert df["revised_targets"] == ["flow_graph"]
+    assert df["analysis"]["architecture_graph"]["nodes"][0]["label"] == "修正后输入"
+    assert df["analysis"]["architecture_graph"]["nodes"][0]["group"] != ""
+    remaining_node_ids = {n["id"] for n in df["analysis"]["architecture_graph"]["nodes"]}
+    for inn in df["analysis"]["innovations"]:
+        assert all(nid in remaining_node_ids for nid in inn["related_node_ids"])
+    assert df["analysis"]["glossary_and_symbols"] == detail0["analysis"]["glossary_and_symbols"]
+
+    # 4b. innovations revision
+    step["name"] = "innovations"
+    ri = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "innovations", "instruction": "第 4 条创新点实际已有消融验证"},
+    )
+    assert ri.status_code == 200
+    assert ri.json()["analysis"]["innovations"][-1]["status"] == "verified"
+
+    # 4c. summary + tags revision
+    step["name"] = "summary"
+    rs = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "summary", "instruction": "修改标题、总结并添加标签 稀疏注意力 和 长上下文"},
+    )
+    assert rs.status_code == 200
+    ds = rs.json()
+    assert ds["analysis"]["paper_meta"]["title"] == "GSCA Revised Title"
+    assert ds["analysis"]["paper_meta"]["one_line_summary"] == "修订后的精准一句话总结。"
+    assert ds["analysis"]["paper_meta"]["arxiv_id"] == detail0["analysis"]["paper_meta"]["arxiv_id"]
+    assert ds["tags"] == ["稀疏注意力", "长上下文"]
+
+    # 4d. auto multi-target revision
+    step["name"] = "auto"
+    ra = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "auto", "instruction": "修正核心方法并补充 Sink Token 术语"},
+    )
+    assert ra.status_code == 200
+    da = ra.json()
+    assert set(da["revised_targets"]) == {"summary", "terms"}
+    assert da["analysis"]["paper_meta"]["core_method"] == "自动识别并修正的核心方法描述。"
+    assert any(g["term"] == "Sink Token" for g in da["analysis"]["glossary_and_symbols"])
+
+    # 4e. Invalid LLM output -> 400 and does NOT mutate DB or undo stack
+    prev_hist_count = da["revision_history_count"]
+    step["name"] = "invalid"
+    rbad = client.post(
+        f"/api/papers/{demo_id}/revise",
+        headers=headers,
+        json={"target": "flow_graph", "instruction": "触发空节点返回"},
+    )
+    assert rbad.status_code == 400
+    assert rbad.json()["error"]["code"] == "llm_json_parse_failed"
+    after_bad = client.get(f"/api/papers/{demo_id}").json()
+    assert after_bad["revision_history_count"] == prev_hist_count
+    assert len(after_bad["analysis"]["architecture_graph"]["nodes"]) == 3
+
+    # 5. Paper without PDF text blocks degrades gracefully (no crash)
+    textless_id = "textless-paper-01"
+    db.upsert_paper(
+        paper_id=textless_id,
+        sha256="sha-textless-01",
+        title="Scanned Paper Without Text Blocks",
+        filename="scanned_no_text.pdf",
+        arxiv_id=None,
+        page_count=2,
+        status="analyzed",
+        is_scanned=True,
+        pdf_path=db.to_relative_pdf_path(textless_id),
+        blocks={},
+        figures=[],
+        method_pages=[1],
+        analysis=detail0["analysis"],
+    )
+    step["name"] = "textless"
+    rt = client.post(
+        f"/api/papers/{textless_id}/revise",
+        headers=headers,
+        json={"target": "terms", "mode": "supplement", "terms_to_add": ["ScanTerm"]},
+    )
+    assert rt.status_code == 200
+    dt = rt.json()
+    scan_item = next(g for g in dt["analysis"]["glossary_and_symbols"] if g["term"] == "ScanTerm")
+    assert scan_item["first_anchor"] == ""
+    assert dt["can_undo"] is True
+
+    # 6. Verify DELETE /api/papers/{id} cleans up DB row, chat sessions, and revision history
+    db.create_chat_session(textless_id, title="即将删除的对话")
+    assert len(db.list_chat_sessions(textless_id)) == 1
+    del_resp = client.delete(f"/api/papers/{textless_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json() == {"deleted": True, "id": textless_id}
+    assert client.get(f"/api/papers/{textless_id}").status_code == 404
+    assert db.list_chat_sessions(textless_id) == []
+
+
+
 

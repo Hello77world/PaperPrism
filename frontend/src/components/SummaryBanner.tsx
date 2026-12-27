@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, Wand2 } from 'lucide-react';
 import type { PaperListItem, PaperMeta } from '../types';
 import { resolvePaperSourceDisplay } from '../lib/domainProfiles';
 import { MathText } from './MathText';
@@ -7,9 +7,10 @@ import { MathText } from './MathText';
 interface SummaryBannerProps {
   meta: PaperMeta;
   paper?: PaperListItem | null;
+  onReviseSummary?: () => void;
 }
 
-export function SummaryBanner({ meta, paper }: SummaryBannerProps) {
+export function SummaryBanner({ meta, paper, onReviseSummary }: SummaryBannerProps) {
   const [expanded, setExpanded] = useState(false);
 
   const source = resolvePaperSourceDisplay({
@@ -56,14 +57,31 @@ export function SummaryBanner({ meta, paper }: SummaryBannerProps) {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-          >
-            <span>{expanded ? '收起详情' : '问题与方法'}</span>
-            {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onReviseSummary && (
+              <button
+                type="button"
+                onClick={onReviseSummary}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-ink-500 dark:text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-indigo-50/70 dark:hover:bg-indigo-500/15 transition-colors"
+                title="AI 局部纠错：修正摘要总结、核心问题或方法描述"
+              >
+                <Wand2 className="w-3 h-3" />
+                <span className="hidden sm:inline">AI 纠错</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <span>{expanded ? '收起详情' : '问题与方法'}</span>
+              {expanded ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* One-line Core Takeaway */}

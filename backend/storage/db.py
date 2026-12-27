@@ -51,6 +51,7 @@ def _default_interaction_usage() -> dict[str, Any]:
         "chat_calls": 0,
         "explain_calls": 0,
         "graph_edit_calls": 0,
+        "revision_calls": 0,
     }
 
 
@@ -73,6 +74,7 @@ def _parse_interaction_usage_json(raw: Any) -> dict[str, Any]:
         "chat_calls",
         "explain_calls",
         "graph_edit_calls",
+        "revision_calls",
     ):
         try:
             base[key] = max(0, int(raw.get(key) or 0))
@@ -95,6 +97,17 @@ def _parse_tags_json(raw: Any) -> list[str]:
     except Exception:
         pass
     return []
+
+
+def _parse_revision_history_json(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict) and isinstance(item.get("analysis"), dict)]
 
 
 def estimate_doc_tokens_from_blocks(
@@ -199,6 +212,7 @@ def init_db(db_path: Path | None = None) -> None:
                 analysis_provider TEXT,
                 analysis_model TEXT,
                 interaction_usage_json TEXT NOT NULL DEFAULT '{}',
+                revision_history_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -229,6 +243,8 @@ def init_db(db_path: Path | None = None) -> None:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
         if "interaction_usage_json" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN interaction_usage_json TEXT NOT NULL DEFAULT '{}'")
+        if "revision_history_json" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN revision_history_json TEXT NOT NULL DEFAULT '[]'")
         if "tags_json" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN tags_json TEXT DEFAULT '[]'")
         if "is_favorite" not in cols:
@@ -389,6 +405,13 @@ def _row_to_record(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "interaction_usage": _parse_interaction_usage_json(
             row["interaction_usage_json"] if "interaction_usage_json" in keys else None
         ),
+        "revision_history": (
+            rev_hist := _parse_revision_history_json(
+                row["revision_history_json"] if "revision_history_json" in keys else None
+            )
+        ),
+        "can_undo": len(rev_hist) > 0,
+        "revision_history_count": len(rev_hist),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -691,6 +714,7 @@ def save_analysis(
     domain: str | None = None,
     domain_preset: str | None = None,
     paper_type: str | None = None,
+    clear_revision_history: bool = False,
     db_path: Path | None = None,
 ) -> None:
     now = utc_now_iso()
@@ -704,10 +728,11 @@ def save_analysis(
     domain_preset = domain_preset or a_preset
     paper_type = paper_type or a_ptype
 
+    rev_clause = ", revision_history_json = '[]'" if clear_revision_history else ""
     with _connect(db_path) as conn:
         if title:
             conn.execute(
-                """
+                f"""
                 UPDATE papers
                 SET analysis_json = ?, partial_json = NULL, title = ?, status = ?,
                     domain = COALESCE(?, domain),
@@ -715,14 +740,14 @@ def save_analysis(
                     paper_type = COALESCE(?, paper_type),
                     analysis_provider = COALESCE(?, analysis_provider),
                     analysis_model = COALESCE(?, analysis_model),
-                    updated_at = ?
+                    updated_at = ?{rev_clause}
                 WHERE id = ?
                 """,
                 (analysis_json, title, status, domain, domain_preset, paper_type, provider, model, now, paper_id),
             )
         else:
             conn.execute(
-                """
+                f"""
                 UPDATE papers
                 SET analysis_json = ?, partial_json = NULL, status = ?,
                     domain = COALESCE(?, domain),
@@ -730,12 +755,156 @@ def save_analysis(
                     paper_type = COALESCE(?, paper_type),
                     analysis_provider = COALESCE(?, analysis_provider),
                     analysis_model = COALESCE(?, analysis_model),
-                    updated_at = ?
+                    updated_at = ?{rev_clause}
                 WHERE id = ?
                 """,
                 (analysis_json, status, domain, domain_preset, paper_type, provider, model, now, paper_id),
             )
         conn.commit()
+
+
+def apply_revision_to_paper(
+    paper_id: str,
+    *,
+    new_analysis: dict[str, Any],
+    new_tags: list[str] | None = None,
+    target: str,
+    change_summary: str,
+    push_snapshot: bool = True,
+    max_history: int = 10,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Atomically snapshot previous analysis/tags (optional) and persist a targeted revision."""
+    now = utc_now_iso()
+    a_dom, a_preset, a_ptype = _extract_meta_columns(new_analysis)
+    new_title = None
+    if isinstance(new_analysis.get("paper_meta"), dict):
+        t = str(new_analysis["paper_meta"].get("title") or "").strip()
+        if t:
+            new_title = t
+
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT analysis_json, tags_json, title, revision_history_json FROM papers WHERE id = ?",
+            (paper_id,),
+        ).fetchone()
+        if row is None:
+            return None
+
+        history = _parse_revision_history_json(row["revision_history_json"])
+        prev_analysis = json.loads(row["analysis_json"]) if row["analysis_json"] else None
+        prev_tags = _parse_tags_json(row["tags_json"])
+
+        if push_snapshot and isinstance(prev_analysis, dict):
+            history.append(
+                {
+                    "target": target,
+                    "change_summary": change_summary,
+                    "analysis": prev_analysis,
+                    "tags": prev_tags,
+                    "title": row["title"],
+                    "created_at": now,
+                }
+            )
+            if len(history) > max_history:
+                history = history[-max_history:]
+
+        effective_tags = sanitize_tags(new_tags) if new_tags is not None else prev_tags
+        effective_title = new_title or row["title"]
+
+        conn.execute(
+            """
+            UPDATE papers
+            SET analysis_json = ?,
+                tags_json = ?,
+                title = ?,
+                status = 'analyzed',
+                domain = COALESCE(?, domain),
+                domain_preset = COALESCE(?, domain_preset),
+                paper_type = COALESCE(?, paper_type),
+                revision_history_json = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                json.dumps(new_analysis, ensure_ascii=False),
+                json.dumps(effective_tags, ensure_ascii=False),
+                effective_title,
+                a_dom,
+                a_preset,
+                a_ptype,
+                json.dumps(history, ensure_ascii=False),
+                now,
+                paper_id,
+            ),
+        )
+        conn.commit()
+    return get_paper(paper_id, db_path=db_path)
+
+
+def pop_revision_snapshot(
+    paper_id: str,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Restore the most recent revision snapshot from SQLite and return the popped metadata + updated paper."""
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT revision_history_json, title FROM papers WHERE id = ?",
+            (paper_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        history = _parse_revision_history_json(row["revision_history_json"])
+        if not history:
+            return None
+
+        snapshot = history.pop()
+        restored_analysis = snapshot["analysis"]
+        restored_tags = sanitize_tags(snapshot.get("tags") if isinstance(snapshot.get("tags"), list) else [])
+        a_dom, a_preset, a_ptype = _extract_meta_columns(restored_analysis)
+        restored_title = None
+        if isinstance(restored_analysis.get("paper_meta"), dict):
+            restored_title = str(restored_analysis["paper_meta"].get("title") or "").strip() or None
+        effective_title = restored_title or str(snapshot.get("title") or row["title"])
+
+        conn.execute(
+            """
+            UPDATE papers
+            SET analysis_json = ?,
+                tags_json = ?,
+                title = ?,
+                status = 'analyzed',
+                domain = COALESCE(?, domain),
+                domain_preset = COALESCE(?, domain_preset),
+                paper_type = COALESCE(?, paper_type),
+                revision_history_json = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                json.dumps(restored_analysis, ensure_ascii=False),
+                json.dumps(restored_tags, ensure_ascii=False),
+                effective_title,
+                a_dom,
+                a_preset,
+                a_ptype,
+                json.dumps(history, ensure_ascii=False),
+                now,
+                paper_id,
+            ),
+        )
+        conn.commit()
+
+    updated = get_paper(paper_id, db_path=db_path)
+    if updated is None:
+        return None
+    return {
+        "snapshot": snapshot,
+        "paper": updated,
+        "remaining_count": len(history),
+    }
 
 
 def update_status(paper_id: str, status: str, db_path: Path | None = None) -> None:
@@ -800,6 +969,8 @@ def record_interaction_usage(
                 current["explain_calls"] += 1
             elif kind == "graph_edit":
                 current["graph_edit_calls"] += 1
+            elif kind == "revision":
+                current["revision_calls"] += 1
 
             conn.execute(
                 "UPDATE papers SET interaction_usage_json = ?, updated_at = ? WHERE id = ?",

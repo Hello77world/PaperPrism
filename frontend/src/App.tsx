@@ -37,11 +37,14 @@ import type {
   PaperDetailResponse,
   PaperListItem,
   PartialPaperAnalysis,
+  RevisePaperRequest,
+  RevisePaperResponse,
+  RevisionMode,
+  RevisionTarget,
 } from './types';
 import {
   analyzePaperStream,
   deletePaper,
-  editPaperGraph,
   estimatePaperCost,
   fetchAccountBalance,
   getHealth,
@@ -52,6 +55,8 @@ import {
   listPapers,
   normalizeErrorDiagnostic,
   openDemoPaper,
+  revisePaper,
+  undoPaperRevision,
   updatePaperMeta,
   uploadPaper,
 } from './lib/api';
@@ -69,6 +74,7 @@ import { downloadPaperMarkdown, generateBibTeX } from './lib/exportMarkdown';
 import { HomePage } from './components/HomePage';
 import { formatElapsedTime, TopBar } from './components/TopBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { DeletePaperModal } from './components/DeletePaperModal';
 import { ErrorDiagnosticBanner } from './components/ErrorDiagnosticBanner';
 import { ContextMenu, copyTextReliable } from './components/ContextMenu';
 import type { ExternalPdfExplainRequest } from './components/PdfViewer';
@@ -93,6 +99,9 @@ const PaperChatPanel = lazy(() =>
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const RevisionModal = lazy(() =>
+  import('./components/RevisionModal').then((m) => ({ default: m.RevisionModal }))
 );
 
 function WorkbenchPaneSkeleton({ label }: { label: string }) {
@@ -233,8 +242,20 @@ export default function App() {
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
   const lastHomeRetryRef = useRef<(() => void) | null>(null);
 
+  const [deleteTargetPaper, setDeleteTargetPaper] = useState<PaperListItem | null>(null);
+  const [deletingPaper, setDeletingPaper] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const [revisionModalState, setRevisionModalState] = useState<{
+    open: boolean;
+    target: RevisionTarget;
+    mode?: RevisionMode;
+  }>({ open: false, target: 'flow_graph' });
+  const [undoingRevision, setUndoingRevision] = useState(false);
+
   const streamAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
+  const quickTermAbortRef = useRef<AbortController | null>(null);
   const batchCancelRef = useRef(false);
   const stopRefreshTimerRef = useRef<number | null>(null);
   const workbenchToastTimerRef = useRef<number | null>(null);
@@ -353,6 +374,7 @@ export default function App() {
     return () => {
       streamAbortRef.current?.abort();
       importAbortRef.current?.abort();
+      quickTermAbortRef.current?.abort();
       if (stopRefreshTimerRef.current) {
         window.clearTimeout(stopRefreshTimerRef.current);
       }
@@ -507,6 +529,8 @@ export default function App() {
                 ...prev,
                 analysis: null,
                 partial_analysis: null,
+                can_undo: false,
+                revision_history_count: 0,
                 paper: { ...prev.paper, has_partial: false },
               }
             : prev
@@ -580,6 +604,9 @@ export default function App() {
                       },
                       analysis,
                       partial_analysis: null,
+                      ...(meta?.cached
+                        ? {}
+                        : { can_undo: false, revision_history_count: 0 }),
                     }
                   : prev
               );
@@ -702,6 +729,8 @@ export default function App() {
   const openPaperById = useCallback(
     async (paperId: string, incompleteMode: 'auto' | 'prompt' = 'auto') => {
       streamAbortRef.current?.abort();
+      quickTermAbortRef.current?.abort();
+      setRevisionModalState({ open: false, target: 'flow_graph' });
       setHomeDiagnostic(null);
       setActiveHighlight(null);
       setHighlightedNodeIds([]);
@@ -1075,23 +1104,60 @@ export default function App() {
     []
   );
 
-  const handleDeletePaper = async (paperId: string) => {
+  const handleRequestDeletePaper = useCallback(
+    (paperId: string) => {
+      const target =
+        papers.find((p) => p.id === paperId) ??
+        (activePaperDetail?.paper.id === paperId ? activePaperDetail.paper : null);
+      if (!target) return;
+      setDeleteError(null);
+      setDeleteTargetPaper(target);
+    },
+    [papers, activePaperDetail]
+  );
+
+  const handleConfirmDeletePaper = useCallback(async () => {
+    if (!deleteTargetPaper || deletingPaper) return;
+    const target = deleteTargetPaper;
+    setDeletingPaper(true);
+    setDeleteError(null);
     try {
-      await deletePaper(paperId);
-      setPapers((prev) => prev.filter((p) => p.id !== paperId));
-      if (activePaperDetail?.paper.id === paperId) {
+      await deletePaper(target.id);
+      setPapers((prev) => prev.filter((p) => p.id !== target.id));
+      const wasActive = activePaperDetail?.paper.id === target.id;
+      if (wasActive) {
         streamAbortRef.current?.abort();
+        quickTermAbortRef.current?.abort();
+        setRevisionModalState({ open: false, target: 'flow_graph' });
         setActivePaperDetail(null);
         setPartialAnalysis({});
         setStageState(INITIAL_STAGE);
+        setActiveHighlight(null);
+        setHighlightedNodeIds([]);
+        setHighlightedNodeGroupKey(null);
+        setSelectedNodeId(null);
+        setSelectedInnovationId(null);
+        setHistoryOpen(false);
+      }
+      setDeleteTargetPaper(null);
+      const label = target.title || target.filename;
+      if (wasActive || !activePaperDetail) {
+        setHomeNotice(`已永久删除论文「${label}」及其解析记录与对话历史。`);
+      } else {
+        showWorkbenchToast('ok', `已删除论文「${label}」`);
       }
     } catch (err) {
-      setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '删除论文失败' }));
+      const diag = normalizeErrorDiagnostic(err, { defaultTitle: '删除论文失败' });
+      setDeleteError(diag.message || diag.title || '删除论文失败，请稍后重试');
+    } finally {
+      setDeletingPaper(false);
     }
-  };
+  }, [deleteTargetPaper, deletingPaper, activePaperDetail, showWorkbenchToast]);
 
   const handleGoHome = () => {
     streamAbortRef.current?.abort();
+    quickTermAbortRef.current?.abort();
+    setRevisionModalState({ open: false, target: 'flow_graph' });
     setActivePaperDetail(null);
     setPartialAnalysis({});
     setStageState(INITIAL_STAGE);
@@ -1209,26 +1275,153 @@ export default function App() {
     );
   }, []);
 
-  const handleEditGraph = async (instruction: string) => {
-    if (!activePaperDetail) throw new Error('当前未打开论文');
-    const res = await editPaperGraph(activePaperDetail.paper.id, instruction, settings);
-    setActivePaperDetail((prev) => {
-      if (!prev || !prev.analysis) return prev;
-      return {
-        ...prev,
-        analysis: {
-          ...prev.analysis,
-          architecture_graph: res.architecture_graph,
-        },
-        interaction_usage: res.interaction_usage ?? prev.interaction_usage,
-      };
-    });
-    setSelectedNodeId(null);
-    setHighlightedNodeIds([]);
-    setHighlightedNodeGroupKey(null);
-    silentlyRefreshBalanceIfSupported(settings);
-    return { usage_stats: res.usage_stats };
-  };
+  const handleOpenRevision = useCallback((target: RevisionTarget, mode?: RevisionMode) => {
+    setRevisionModalState({ open: true, target, mode });
+  }, []);
+
+  const handleSubmitRevision = useCallback(
+    async (req: RevisePaperRequest, signal?: AbortSignal): Promise<RevisePaperResponse> => {
+      if (!activePaperDetail) {
+        throw new Error('当前未打开论文');
+      }
+      const paperId = activePaperDetail.paper.id;
+      const res = await revisePaper(paperId, req, settings, signal);
+
+      setActivePaperDetail((prev) => {
+        if (!prev || prev.paper.id !== paperId) return prev;
+        return {
+          ...prev,
+          paper: {
+            ...prev.paper,
+            title: res.analysis.paper_meta.title || prev.paper.title,
+            domain: res.analysis.paper_meta.domain || prev.paper.domain,
+            paper_type: res.analysis.paper_meta.paper_type || prev.paper.paper_type,
+            tags: res.tags ?? prev.paper.tags,
+          },
+          analysis: res.analysis,
+          can_undo: res.can_undo,
+          revision_history_count: res.revision_history_count,
+          interaction_usage: res.interaction_usage ?? prev.interaction_usage,
+        };
+      });
+
+      setPapers((prev) =>
+        prev.map((p) =>
+          p.id === paperId
+            ? {
+                ...p,
+                title: res.analysis.paper_meta.title || p.title,
+                domain: res.analysis.paper_meta.domain || p.domain,
+                paper_type: res.analysis.paper_meta.paper_type || p.paper_type,
+                tags: res.tags ?? p.tags,
+              }
+            : p
+        )
+      );
+
+      if (res.revised_targets.includes('flow_graph')) {
+        const nextNodeIds = new Set(res.analysis.architecture_graph.nodes.map((n) => n.id));
+        setSelectedNodeId((cur) => (cur && nextNodeIds.has(cur) ? cur : null));
+        setHighlightedNodeIds((cur) => cur.filter((id) => nextNodeIds.has(id)));
+      }
+      if (res.revised_targets.includes('innovations')) {
+        const nextInnIds = new Set(res.analysis.innovations.map((i) => i.id));
+        setSelectedInnovationId((cur) => (cur && nextInnIds.has(cur) ? cur : null));
+      }
+
+      silentlyRefreshBalanceIfSupported(settings);
+      return res;
+    },
+    [activePaperDetail, settings, silentlyRefreshBalanceIfSupported]
+  );
+
+  const handleQuickSupplementTerms = useCallback(
+    async (termsToAdd?: string[]) => {
+      if (!activePaperDetail?.analysis) {
+        throw new Error('请等待论文完成解析后再补漏术语');
+      }
+      quickTermAbortRef.current?.abort();
+      const controller = new AbortController();
+      quickTermAbortRef.current = controller;
+
+      const beforeCount = activePaperDetail.analysis.glossary_and_symbols.length;
+      try {
+        const res = await handleSubmitRevision(
+          {
+            target: 'terms',
+            mode: 'supplement',
+            instruction: '',
+            terms_to_add: termsToAdd ?? [],
+            language: 'zh',
+          },
+          controller.signal
+        );
+        const addedCount = Math.max(
+          0,
+          res.analysis.glossary_and_symbols.length - beforeCount
+        );
+        showWorkbenchToast(
+          'ok',
+          res.change_summary ||
+            (addedCount > 0 ? `已补漏 ${addedCount} 个术语/符号` : '已完成术语扫描补漏')
+        );
+        return { change_summary: res.change_summary, addedCount };
+      } finally {
+        if (quickTermAbortRef.current === controller) {
+          quickTermAbortRef.current = null;
+        }
+      }
+    },
+    [activePaperDetail, handleSubmitRevision, showWorkbenchToast]
+  );
+
+  const handleUndoRevision = useCallback(async () => {
+    if (!activePaperDetail || undoingRevision || !activePaperDetail.can_undo) return;
+    const paperId = activePaperDetail.paper.id;
+    setUndoingRevision(true);
+    try {
+      const res = await undoPaperRevision(paperId);
+      setActivePaperDetail((prev) => {
+        if (!prev || prev.paper.id !== paperId) return prev;
+        return {
+          ...prev,
+          paper: {
+            ...prev.paper,
+            title: res.analysis.paper_meta.title || prev.paper.title,
+            domain: res.analysis.paper_meta.domain || prev.paper.domain,
+            paper_type: res.analysis.paper_meta.paper_type || prev.paper.paper_type,
+            tags: res.tags ?? prev.paper.tags,
+          },
+          analysis: res.analysis,
+          can_undo: res.can_undo,
+          revision_history_count: res.revision_history_count,
+        };
+      });
+      setPapers((prev) =>
+        prev.map((p) =>
+          p.id === paperId
+            ? {
+                ...p,
+                title: res.analysis.paper_meta.title || p.title,
+                domain: res.analysis.paper_meta.domain || p.domain,
+                paper_type: res.analysis.paper_meta.paper_type || p.paper_type,
+                tags: res.tags ?? p.tags,
+              }
+            : p
+        )
+      );
+      setSelectedNodeId(null);
+      setHighlightedNodeIds([]);
+      setHighlightedNodeGroupKey(null);
+      showWorkbenchToast('ok', res.restored_summary || '已撤销上一次 AI 局部修正');
+    } catch (err) {
+      const diag = normalizeErrorDiagnostic(err, { defaultTitle: '撤销上次修正失败' });
+      showWorkbenchToast('err', diag.message || diag.title);
+      throw err;
+    } finally {
+      setUndoingRevision(false);
+    }
+  }, [activePaperDetail, undoingRevision, showWorkbenchToast]);
 
   const effectiveMeta =
     activePaperDetail?.analysis?.paper_meta ?? partialAnalysis.paper_meta ?? null;
@@ -1401,7 +1594,7 @@ export default function App() {
           onImportUrl={handleImportUrl}
           onOpenDemo={handleOpenDemo}
           onSelectPaper={(id) => openPaperById(id, 'prompt')}
-          onDeletePaper={handleDeletePaper}
+          onDeletePaper={handleRequestDeletePaper}
           onToggleFavorite={handleToggleFavorite}
           onUpdatePaperTags={handleUpdatePaperTags}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -1427,6 +1620,19 @@ export default function App() {
             onGoHome={handleGoHome}
             onOpenHistory={() => setHistoryOpen(true)}
             onReanalyze={() => setReanalyzeConfirmOpen(true)}
+            onOpenRevision={
+              activePaperDetail.analysis && !stageState.running
+                ? () => handleOpenRevision('auto')
+                : undefined
+            }
+            canUndoRevision={Boolean(activePaperDetail.can_undo)}
+            revisionHistoryCount={activePaperDetail.revision_history_count ?? 0}
+            undoingRevision={undoingRevision}
+            onUndoRevision={() => {
+              void handleUndoRevision().catch(() => {
+                // Toast already shown by handleUndoRevision
+              });
+            }}
             onStopAnalysis={handleStopAnalysis}
             onExportMarkdown={handleExportMarkdown}
             onCopyBibTeX={handleCopyBibTeX}
@@ -1619,7 +1825,15 @@ export default function App() {
                 >
                   {effectiveMeta && (
                     <Suspense fallback={null}>
-                      <SummaryBanner meta={effectiveMeta} paper={activePaperDetail.paper} />
+                      <SummaryBanner
+                        meta={effectiveMeta}
+                        paper={activePaperDetail.paper}
+                        onReviseSummary={
+                          activePaperDetail.analysis && !stageState.running
+                            ? () => handleOpenRevision('summary')
+                            : undefined
+                        }
+                      />
                     </Suspense>
                   )}
 
@@ -1652,7 +1866,11 @@ export default function App() {
                             setSelectedInnovationId(innId);
                             setInnovationCollapsed(false);
                           }}
-                          onEditGraph={activePaperDetail.analysis ? handleEditGraph : undefined}
+                          onReviseGraph={
+                            activePaperDetail.analysis && !stageState.running
+                              ? () => handleOpenRevision('flow_graph')
+                              : undefined
+                          }
                           isStreaming={stageState.running}
                           elapsedText={
                             stageState.running
@@ -1715,6 +1933,11 @@ export default function App() {
                           onLocateClaim={handleLocateClaim}
                           onLocateAblation={handleLocateAblation}
                           onHighlightNodes={handleHighlightNodes}
+                          onReviseInnovations={
+                            activePaperDetail.analysis && !stageState.running
+                              ? () => handleOpenRevision('innovations')
+                              : undefined
+                          }
                           isStreaming={stageState.running}
                         />
                       </Suspense>
@@ -1782,6 +2005,7 @@ export default function App() {
                 }
               >
                 <TermDrawer
+                  key={activePaperDetail.paper.id}
                   open={termDrawerOpen}
                   width={termDrawerWidth}
                   onClose={() => setTermDrawerOpen(false)}
@@ -1791,6 +2015,13 @@ export default function App() {
                   onLocateTerm={handleLocateTerm}
                   onClearHighlight={() => setActiveHighlight(null)}
                   isStreaming={stageState.running}
+                  canRevise={Boolean(activePaperDetail.analysis)}
+                  canUndo={Boolean(activePaperDetail.can_undo)}
+                  undoing={undoingRevision}
+                  onQuickSupplementTerms={handleQuickSupplementTerms}
+                  onOpenRevision={(mode) => handleOpenRevision('terms', mode)}
+                  onUndoRevision={handleUndoRevision}
+                  onOpenSettings={() => setSettingsOpen(true)}
                 />
               </Suspense>
             )}
@@ -1804,8 +2035,49 @@ export default function App() {
         papers={papers}
         activePaperId={activePaperDetail?.paper.id ?? null}
         onSelectPaper={(id) => openPaperById(id, 'prompt')}
-        onDeletePaper={handleDeletePaper}
+        onDeletePaper={handleRequestDeletePaper}
       />
+
+      <DeletePaperModal
+        paper={deleteTargetPaper}
+        isActivePaper={Boolean(
+          deleteTargetPaper && activePaperDetail?.paper.id === deleteTargetPaper.id
+        )}
+        deleting={deletingPaper}
+        errorMessage={deleteError}
+        onCancel={() => {
+          if (!deletingPaper) {
+            setDeleteTargetPaper(null);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={handleConfirmDeletePaper}
+      />
+
+      {revisionModalState.open && activePaperDetail?.analysis && (
+        <Suspense fallback={null}>
+          <RevisionModal
+            open={revisionModalState.open}
+            initialTarget={revisionModalState.target}
+            initialMode={revisionModalState.mode}
+            paperTitle={
+              effectiveMeta?.title ||
+              activePaperDetail.paper.title ||
+              activePaperDetail.paper.filename
+            }
+            domain={effectiveDomain}
+            settings={settings}
+            canUndo={Boolean(activePaperDetail.can_undo)}
+            revisionHistoryCount={activePaperDetail.revision_history_count ?? 0}
+            undoing={undoingRevision}
+            suppressEscape={settingsOpen}
+            onClose={() => setRevisionModalState((prev) => ({ ...prev, open: false }))}
+            onSubmitRevision={handleSubmitRevision}
+            onUndoRevision={handleUndoRevision}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        </Suspense>
+      )}
 
       {settingsOpen && (
         <Suspense fallback={null}>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import math
 import re
@@ -30,6 +31,16 @@ from backend.pipeline.prompts import (
     build_graph_edit_user_prompt,
     build_paper_chat_system_prompt,
     build_paper_chat_user_prompt,
+    build_revise_auto_system_prompt,
+    build_revise_auto_user_prompt,
+    build_revise_flow_graph_system_prompt,
+    build_revise_flow_graph_user_prompt,
+    build_revise_innovations_system_prompt,
+    build_revise_innovations_user_prompt,
+    build_revise_summary_system_prompt,
+    build_revise_summary_user_prompt,
+    build_revise_terms_system_prompt,
+    build_revise_terms_user_prompt,
     build_stage1_system_prompt,
     build_stage1_user_prompt,
     build_stage2_system_prompt,
@@ -324,17 +335,156 @@ def _assemble_role_budgeted_context(
     return "\n".join(sections_out)
 
 
-def build_stage1_context(blocks: dict[str, dict[str, Any]], max_chars: int = 36000) -> str:
+def build_stage1_context(blocks: dict[str, dict[str, Any]], max_chars: int = 42000) -> str:
     """Stage 1 context prioritizes Abstract + Intro + Method + Conclusion (folding Related Work & References)."""
     return _assemble_role_budgeted_context(
         blocks,
         role_groups=[
-            ("Abstract & Introduction", ["front", "intro"], 0.30),
-            ("Method & Core Formulation", ["method"], 0.45),
-            ("Experiments & Conclusion", ["experiments", "conclusion"], 0.25),
+            ("Abstract & Introduction", ["front", "intro"], 0.28),
+            ("Method & Core Formulation", ["method"], 0.44),
+            ("Experiments & Conclusion", ["experiments", "conclusion"], 0.28),
         ],
         max_chars=max_chars,
     )
+
+
+_PAREN_DEF_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9\-/]*(?:\s+[A-Za-z0-9\-/]+){0,5})\s*\(([A-Z][A-Za-z0-9\-/]{1,12})\)"
+)
+_TECH_TOKEN_RE = re.compile(
+    r"\b(?:[A-Z]{2,}[A-Za-z0-9\-]{0,10}|[A-Z][a-z]+[A-Z][A-Za-z0-9\-]{1,18}|[A-Za-z]{2,8}\-[A-Z][A-Za-z0-9\-]{1,12})\b"
+)
+_CANDIDATE_IGNORE_TOKENS = {
+    "THE", "AND", "FOR", "WITH", "FROM", "THAT", "THIS", "INTO", "OVER", "UNDER",
+    "FIG", "FIGS", "FIGURE", "TAB", "TABLE", "TABLES", "EQ", "EQS", "SEC", "SECTION",
+    "APP", "APPENDIX", "ALG", "ALGORITHM", "REF", "REFS", "PDF", "URL", "HTTP", "HTTPS",
+    "DOI", "ISSN", "ISBN", "IEEE", "ACM", "CVPR", "ICML", "NEURIPS", "ICLR", "ACL", "EMNLP",
+    "AAAI", "IJCAI", "ARXIV", "USA", "UK", "EU", "II", "III", "VI", "VII", "VIII", "IX",
+    "ET", "AL", "VS", "EG", "IE", "ETC", "NO", "NUM", "ID", "ALL", "OUR", "OURS", "NEW",
+    "BASE", "MODEL", "METHOD", "DATA", "TEST", "TRAIN", "EVAL", "RESULTS", "ABSTRACT",
+    "INTRODUCTION", "CONCLUSION", "DISCUSSION", "REFERENCES", "METHODS", "EXPERIMENTS",
+}
+
+
+def _term_normalized_keys(term: str) -> set[str]:
+    """Extract normalized lookup keys (full string + parenthetical abbr + stem before paren) for deduplication."""
+    raw = (term or "").strip()
+    if not raw:
+        return set()
+    keys = {raw.lower()}
+    m = re.match(r"^(.*?)\s*\(([^()]{1,24})\)\s*$", raw)
+    if m:
+        stem = m.group(1).strip().lower()
+        abbr = m.group(2).strip().lower()
+        if len(stem) >= 3:
+            keys.add(stem)
+        if len(abbr) >= 2:
+            keys.add(abbr)
+    return keys
+
+
+def extract_candidate_terms_hint(
+    blocks: dict[str, dict[str, Any]],
+    *,
+    existing_terms: list[str] | None = None,
+    banned_terms: frozenset[str] | set[str] | None = None,
+    max_candidates: int = 32,
+) -> list[str]:
+    """Deterministically scan ALL non-reference blocks for parenthetical acronyms & repeated technical terms."""
+    if not blocks:
+        return []
+
+    existing_keys: set[str] = set()
+    for t in existing_terms or []:
+        existing_keys.update(_term_normalized_keys(t))
+
+    banned_low = {b.lower() for b in (banned_terms or set())}
+
+    buckets = _partition_blocks_by_role(blocks)
+    scan_blocks = [
+        b
+        for role in ("front", "intro", "related", "method", "experiments", "conclusion", "appendix")
+        for b in buckets[role]
+    ]
+    if not scan_blocks:
+        scan_blocks = list(blocks.values())
+
+    paren_defs: dict[str, str] = {}  # abbr_lower -> "Full Name (ABBR)"
+    token_counts: dict[str, int] = {}
+    token_display: dict[str, str] = {}
+
+    for b in scan_blocks:
+        txt = str(b.get("text") or "")
+        if not txt:
+            continue
+
+        for m in _PAREN_DEF_RE.finditer(txt):
+            full_phrase = re.sub(r"\s+", " ", m.group(1)).strip(" -/")
+            abbr = m.group(2).strip(" -/")
+            abbr_up = abbr.upper()
+            abbr_low = abbr.lower()
+            if (
+                len(abbr) < 2
+                or abbr_up in _CANDIDATE_IGNORE_TOKENS
+                or abbr_low in banned_low
+                or abbr_low in existing_keys
+                or full_phrase.lower() in banned_low
+                or full_phrase.lower() in existing_keys
+                or abbr.isdigit()
+            ):
+                continue
+            # Keep only plausible multi-word or hyphenated definitions (avoid leading stopwords like "The Model")
+            words = full_phrase.split()
+            while words and words[0].lower() in {"the", "a", "an", "our", "this", "these", "for", "with", "using", "via", "of", "in", "on", "by", "to", "and"}:
+                words.pop(0)
+            cleaned_full = " ".join(words).strip()
+            if not cleaned_full or len(cleaned_full) < len(abbr):
+                continue
+            if cleaned_full.lower() in existing_keys or cleaned_full.lower() in banned_low:
+                continue
+            if abbr_low not in paren_defs:
+                paren_defs[abbr_low] = f"{cleaned_full} ({abbr})"
+
+        for tok in _TECH_TOKEN_RE.findall(txt):
+            tok_clean = tok.strip("-/")
+            if len(tok_clean) < 2 or tok_clean.isdigit():
+                continue
+            up = tok_clean.upper()
+            low = tok_clean.lower()
+            if up in _CANDIDATE_IGNORE_TOKENS or low in banned_low or low in existing_keys:
+                continue
+            token_counts[low] = token_counts.get(low, 0) + 1
+            if low not in token_display:
+                token_display[low] = tok_clean
+
+    candidates: list[str] = []
+    seen_keys: set[str] = set()
+
+    # 1. Parenthetical definitions first (highest signal: explicitly defined in the paper)
+    for abbr_low, label in paren_defs.items():
+        if abbr_low in seen_keys:
+            continue
+        seen_keys.add(abbr_low)
+        seen_keys.update(_term_normalized_keys(label))
+        candidates.append(label)
+        if len(candidates) >= max_candidates:
+            return candidates
+
+    # 2. Repeated technical acronyms / CamelCase / hyphenated identifiers (count >= 2)
+    ranked_tokens = sorted(
+        ((cnt, low) for low, cnt in token_counts.items() if cnt >= 2 and low not in seen_keys),
+        key=lambda pair: (-pair[0], pair[1]),
+    )
+    for _cnt, low in ranked_tokens:
+        disp = token_display[low]
+        if low in seen_keys:
+            continue
+        seen_keys.add(low)
+        candidates.append(disp)
+        if len(candidates) >= max_candidates:
+            break
+
+    return candidates
 
 
 def build_stage2_context(blocks: dict[str, dict[str, Any]], max_chars: int = 44000) -> str:
@@ -479,6 +629,75 @@ def resolve_visual_pages(
     return selected[:max_pages]
 
 
+def _sanitize_glossary_items(
+    raw_glossary: Any,
+    *,
+    blocks: dict[str, dict[str, Any]],
+    banned_terms: frozenset[str] | set[str],
+    allow_banned: bool = False,
+    existing_ids: set[str] | None = None,
+    existing_term_keys: set[str] | None = None,
+    id_prefix: str = "term",
+) -> list[GlossaryItem]:
+    if not isinstance(raw_glossary, list):
+        return []
+
+    valid_ids = set(blocks.keys())
+    default_anchor = next(iter(blocks.keys()), "")
+
+    glossary: list[GlossaryItem] = []
+    seen_ids: set[str] = set(existing_ids or set())
+    seen_term_keys: set[str] = set(existing_term_keys or set())
+
+    next_idx = len(seen_ids) + 1
+    for item in raw_glossary:
+        if not isinstance(item, dict):
+            continue
+        term = str(item.get("term") or "").strip()
+        if not term:
+            continue
+        term_norm = term.lower()
+        item_keys = _term_normalized_keys(term)
+        if (not allow_banned) and (term_norm in banned_terms):
+            continue
+        if term_norm in seen_term_keys or (existing_term_keys is not None and bool(item_keys & seen_term_keys)):
+            continue
+        seen_term_keys.add(term_norm)
+        seen_term_keys.update(item_keys)
+
+        kind = str(item.get("kind") or "paper_term").strip()
+        if kind not in _VALID_GLOSSARY_KINDS:
+            kind = "symbol" if len(term) <= 4 and not term.isalpha() else "paper_term"
+
+        item_id = str(item.get("id") or f"{id_prefix}_{next_idx}").strip()
+        while not item_id or item_id in seen_ids:
+            item_id = f"{id_prefix}_{next_idx}"
+            next_idx += 1
+        seen_ids.add(item_id)
+        next_idx += 1
+
+        raw_anchor = str(item.get("first_anchor") or "").strip("[]() ")
+        if valid_ids:
+            if raw_anchor not in valid_ids:
+                raw_anchor = _find_fallback_anchor([term, str(item.get("quote") or "")], blocks, default_anchor)
+        else:
+            raw_anchor = raw_anchor or ""
+
+        glossary.append(
+            GlossaryItem(
+                id=item_id,
+                term=term,
+                kind=kind,  # type: ignore[arg-type]
+                plain_meaning=str(item.get("plain_meaning") or term).strip(),
+                context_meaning=str(item.get("context_meaning") or item.get("plain_meaning") or term).strip(),
+                first_anchor=raw_anchor,
+                quote=(str(item["quote"]).strip() if item.get("quote") else None),
+            )
+        )
+
+    return glossary
+
+
 def sanitize_stage1(
     raw: dict[str, Any],
     *,
@@ -491,9 +710,6 @@ def sanitize_stage1(
     source_id: str | None = None,
     source_url: str | None = None,
 ) -> tuple[PaperMeta, list[GlossaryItem]]:
-    valid_ids = set(blocks.keys())
-    default_anchor = next(iter(blocks.keys()), "p1_b0")
-
     raw_meta = raw.get("paper_meta") if isinstance(raw.get("paper_meta"), dict) else {}
     normalized_preset = normalize_domain_preset(domain_preset)
 
@@ -545,50 +761,12 @@ def sanitize_stage1(
         core_method=str(raw_meta.get("core_method") or "未提取到核心方法").strip(),
     )
 
-    raw_glossary = raw.get("glossary_and_symbols")
-    if not isinstance(raw_glossary, list):
-        raw_glossary = []
-
-    banned_terms = profile.banned_terms
-    glossary: list[GlossaryItem] = []
-    seen_ids: set[str] = set()
-    seen_terms: set[str] = set()
-
-    for idx, item in enumerate(raw_glossary):
-        if not isinstance(item, dict):
-            continue
-        term = str(item.get("term") or "").strip()
-        if not term:
-            continue
-        term_norm = term.lower()
-        if term_norm in banned_terms or term_norm in seen_terms:
-            continue
-        seen_terms.add(term_norm)
-
-        kind = str(item.get("kind") or "paper_term").strip()
-        if kind not in _VALID_GLOSSARY_KINDS:
-            kind = "symbol" if len(term) <= 4 and not term.isalpha() else "paper_term"
-
-        item_id = str(item.get("id") or f"term_{idx + 1}").strip()
-        if not item_id or item_id in seen_ids:
-            item_id = f"term_{idx + 1}"
-        seen_ids.add(item_id)
-
-        raw_anchor = str(item.get("first_anchor") or "").strip("[]() ")
-        if raw_anchor not in valid_ids:
-            raw_anchor = _find_fallback_anchor([term, str(item.get("quote") or "")], blocks, default_anchor)
-
-        glossary.append(
-            GlossaryItem(
-                id=item_id,
-                term=term,
-                kind=kind,  # type: ignore[arg-type]
-                plain_meaning=str(item.get("plain_meaning") or term).strip(),
-                context_meaning=str(item.get("context_meaning") or item.get("plain_meaning") or term).strip(),
-                first_anchor=raw_anchor,
-                quote=(str(item["quote"]).strip() if item.get("quote") else None),
-            )
-        )
+    glossary = _sanitize_glossary_items(
+        raw.get("glossary_and_symbols"),
+        blocks=blocks,
+        banned_terms=profile.banned_terms,
+        allow_banned=False,
+    )
 
     return meta, glossary
 
@@ -697,21 +875,19 @@ def sanitize_graph_only(
     )
 
 
-def sanitize_stage2(
-    raw: dict[str, Any],
+def _sanitize_innovations(
+    raw_innovs: Any,
     *,
-    paper_type: str,
+    valid_node_ids: set[str],
     blocks: dict[str, dict[str, Any]],
     domain: str = "ai_cs",
-) -> tuple[ArchitectureGraph, list[InnovationItem]]:
+) -> list[InnovationItem]:
+    if not isinstance(raw_innovs, list):
+        return []
     valid_ids = set(blocks.keys())
-    default_anchor = next(iter(blocks.keys()), "p1_b0")
+    default_anchor = next(iter(blocks.keys()), "")
     profile = get_domain_profile(domain)
 
-    graph = sanitize_graph_only(raw, paper_type=paper_type, blocks=blocks, domain=profile.id)
-    valid_node_ids = {n.id for n in graph.nodes}
-
-    raw_innovs = raw.get("innovations") if isinstance(raw.get("innovations"), list) else []
     innovations: list[InnovationItem] = []
     seen_inn_ids: set[str] = set()
 
@@ -764,6 +940,25 @@ def sanitize_stage2(
             )
         )
 
+    return innovations
+
+
+def sanitize_stage2(
+    raw: dict[str, Any],
+    *,
+    paper_type: str,
+    blocks: dict[str, dict[str, Any]],
+    domain: str = "ai_cs",
+) -> tuple[ArchitectureGraph, list[InnovationItem]]:
+    profile = get_domain_profile(domain)
+    graph = sanitize_graph_only(raw, paper_type=paper_type, blocks=blocks, domain=profile.id)
+    valid_node_ids = {n.id for n in graph.nodes}
+    innovations = _sanitize_innovations(
+        raw.get("innovations"),
+        valid_node_ids=valid_node_ids,
+        blocks=blocks,
+        domain=profile.id,
+    )
     return graph, innovations
 
 
@@ -1069,6 +1264,17 @@ async def analyze_paper_stream(
                 },
             )
 
+            candidate_terms = extract_candidate_terms_hint(
+                blocks,
+                banned_terms=(
+                    get_domain_profile(normalized_preset).banned_terms
+                    if normalized_preset != "auto"
+                    else _GENERIC_BANNED_TERMS
+                ),
+                max_candidates=30,
+            )
+            candidate_terms_hint = ", ".join(candidate_terms)
+
             stage1_raw: dict[str, Any] = {}
             stage1_usage = TokenUsage()
             async for kind, payload in _run_stage_streaming(
@@ -1079,6 +1285,7 @@ async def analyze_paper_stream(
                     stage1_context,
                     language=language,
                     domain_preset=normalized_preset,
+                    candidate_terms_hint=candidate_terms_hint,
                 ),
                 images_b64=scanned_images_b64 if (is_scanned_doc and scanned_images_b64) else None,
                 stage_name="stage1",
@@ -1346,6 +1553,7 @@ async def analyze_paper_stream(
             domain=paper_meta.domain,
             domain_preset=paper_meta.domain_preset,
             paper_type=paper_meta.paper_type,
+            clear_revision_history=True,
         )
 
         yield format_sse(
@@ -1422,6 +1630,489 @@ async def edit_architecture_graph(
 
     db.save_analysis(paper_id, updated_analysis, status="analyzed")
     return revised_graph, usage_stats
+
+
+# ---- Targeted AI Revision (flow_graph / terms / innovations / summary / auto) ----
+
+_VALID_REVISION_TARGETS = {"flow_graph", "terms", "innovations", "summary", "auto"}
+_CONCRETE_REVISION_TARGETS = ("flow_graph", "terms", "innovations", "summary")
+
+
+def _clean_terms_to_add(raw_terms: list[str] | None) -> list[str]:
+    if not raw_terms:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for entry in raw_terms:
+        for part in re.split(r"[,，;；\n]+", str(entry or "")):
+            s = re.sub(r"\s+", " ", part).strip()
+            if not s:
+                continue
+            key = s.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(s[:80])
+            if len(cleaned) >= 20:
+                return cleaned
+    return cleaned
+
+
+def _build_revision_context(
+    paper_record: dict[str, Any],
+    *,
+    query_hint: str = "",
+    prefer_stage1: bool = False,
+    max_chars: int = 30000,
+) -> str:
+    """Build targeted paper text context for revisions; degrades gracefully when PDF blocks are absent."""
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    if blocks:
+        parts: list[str] = []
+        remaining_budget = max_chars
+        cleaned_hint = (query_hint or "").strip()
+        if cleaned_hint:
+            retrieved = retrieve_relevant_blocks(cleaned_hint, blocks, top_k=10)
+            rel_lines, used = _take_within_budget([b for b, _ in retrieved], char_budget=min(6500, max_chars // 3))
+            if rel_lines:
+                parts.append("=== 与本次纠错高度相关的原文片段 ===")
+                parts.extend(rel_lines)
+                remaining_budget = max(8000, max_chars - used - 100)
+
+        base_ctx = (
+            build_stage1_context(blocks, max_chars=remaining_budget)
+            if prefer_stage1
+            else build_stage2_context(blocks, max_chars=remaining_budget)
+        )
+        if base_ctx:
+            parts.append(base_ctx)
+        return "\n".join(parts)
+
+    # Graceful fallback when paper has no extracted PDF text blocks (e.g. scanned/textless record)
+    analysis = paper_record.get("analysis") if isinstance(paper_record.get("analysis"), dict) else {}
+    meta = analysis.get("paper_meta") if isinstance(analysis.get("paper_meta"), dict) else {}
+    fallback_lines = [
+        "[注：当前论文记录不包含可检索的 PDF 文本区块，以下基于已保存的结构化解析上下文进行局部修正；anchor 字段可保留原值或留空。]",
+        f"标题：{meta.get('title') or paper_record.get('title') or paper_record.get('filename') or 'Untitled Paper'}",
+    ]
+    if meta.get("one_line_summary"):
+        fallback_lines.append(f"一句话总结：{meta['one_line_summary']}")
+    if meta.get("core_problem"):
+        fallback_lines.append(f"核心问题：{meta['core_problem']}")
+    if meta.get("core_method"):
+        fallback_lines.append(f"核心方法：{meta['core_method']}")
+    return "\n".join(fallback_lines)
+
+
+def _sanitize_revised_meta(
+    raw_meta: dict[str, Any],
+    *,
+    current_meta: dict[str, Any],
+    fallback_title: str,
+) -> PaperMeta:
+    merged_domain = normalize_concrete_domain(
+        raw_meta.get("domain") or current_meta.get("domain"),
+        fallback=normalize_concrete_domain(current_meta.get("domain"), fallback="ai_cs"),
+    )
+    profile = get_domain_profile(merged_domain)
+    merged_paper_type = normalize_paper_type_value(
+        raw_meta.get("paper_type") or current_meta.get("paper_type"),
+        fallback=str(current_meta.get("paper_type") or profile.default_paper_type),
+    )
+
+    if "authors" in raw_meta and raw_meta["authors"] is not None:
+        raw_authors = raw_meta["authors"]
+        if isinstance(raw_authors, list):
+            authors = [str(a).strip() for a in raw_authors if str(a).strip()]
+        elif isinstance(raw_authors, str) and raw_authors.strip():
+            authors = [x.strip() for x in raw_authors.split(",") if x.strip()]
+        else:
+            authors = list(current_meta.get("authors") or [])
+    else:
+        authors = list(current_meta.get("authors") or [])
+
+    return PaperMeta(
+        id=str(current_meta.get("id") or ""),
+        title=str(raw_meta.get("title") or current_meta.get("title") or fallback_title).strip() or fallback_title,
+        authors=authors,
+        arxiv_id=current_meta.get("arxiv_id"),
+        paper_type=merged_paper_type,
+        domain=merged_domain,
+        domain_preset=str(current_meta.get("domain_preset") or "auto"),
+        source_type=current_meta.get("source_type"),
+        source_id=current_meta.get("source_id"),
+        source_url=current_meta.get("source_url"),
+        one_line_summary=str(raw_meta.get("one_line_summary") or current_meta.get("one_line_summary") or "").strip(),
+        core_problem=str(raw_meta.get("core_problem") or current_meta.get("core_problem") or "").strip(),
+        core_method=str(raw_meta.get("core_method") or current_meta.get("core_method") or "").strip(),
+    )
+
+
+def _ensure_graph_groups(graph: ArchitectureGraph, current_graph: dict[str, Any]) -> ArchitectureGraph:
+    """Keep non-empty macro groups on revised nodes so UI grouping and demo freshness checks remain valid."""
+    had_groups = any(
+        isinstance(n, dict) and bool(str(n.get("group") or "").strip())
+        for n in (current_graph.get("nodes") or [])
+    )
+    if not had_groups:
+        return graph
+    old_group_by_id = {
+        str(n.get("id") or ""): str(n.get("group") or "").strip()
+        for n in (current_graph.get("nodes") or [])
+        if isinstance(n, dict)
+    }
+    fallback_group = next((g for g in old_group_by_id.values() if g), "核心模块")
+    for node in graph.nodes:
+        if not (node.group or "").strip():
+            node.group = old_group_by_id.get(node.id) or fallback_group
+    return graph
+
+
+async def revise_paper_analysis(
+    *,
+    paper_record: dict[str, Any],
+    target: str,
+    instruction: str,
+    mode: str = "revise",
+    terms_to_add: list[str] | None = None,
+    language: str = "zh",
+    llm_config: LLMConfig,
+    llm_client: UnifiedLLMClient | None = None,
+) -> dict[str, Any]:
+    """Surgically revise one (or auto-selected) section of a paper's analysis without full regeneration."""
+    client = llm_client or default_llm_client
+    paper_id = str(paper_record["id"])
+    analysis = paper_record.get("analysis")
+    if not isinstance(analysis, dict):
+        raise ValueError("该论文尚未完成解析，请先完成首次解析后再进行局部纠错。")
+
+    resolved_target = (target or "auto").strip().lower()
+    if resolved_target not in _VALID_REVISION_TARGETS:
+        raise ValueError(f"不支持的修订目标：{target}")
+
+    resolved_mode = "supplement" if str(mode or "revise").strip().lower() == "supplement" else "revise"
+    cleaned_instruction = (instruction or "").strip()
+    cleaned_terms_to_add = _clean_terms_to_add(terms_to_add)
+
+    if resolved_target == "terms":
+        if not cleaned_instruction and not cleaned_terms_to_add and resolved_mode != "supplement":
+            raise ValueError("请填写术语纠错/补充说明，或使用「AI 补漏术语」模式。")
+        if not cleaned_instruction and cleaned_terms_to_add and resolved_mode == "revise":
+            # User provided specific terms to add without extra edit instructions -> supplement cleanly
+            resolved_mode = "supplement"
+    else:
+        if not cleaned_instruction:
+            raise ValueError("请填写具体的纠错或修改说明。")
+
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    current_meta = analysis.get("paper_meta") if isinstance(analysis.get("paper_meta"), dict) else {}
+    current_graph = analysis.get("architecture_graph") if isinstance(analysis.get("architecture_graph"), dict) else {}
+    current_innovs = analysis.get("innovations") if isinstance(analysis.get("innovations"), list) else []
+    current_glossary = analysis.get("glossary_and_symbols") if isinstance(analysis.get("glossary_and_symbols"), list) else []
+    current_tags = list(paper_record.get("tags") or [])
+
+    domain = normalize_concrete_domain(current_meta.get("domain") or paper_record.get("domain"), fallback="ai_cs")
+    paper_type = str(current_meta.get("paper_type") or get_domain_profile(domain).default_paper_type)
+    profile = get_domain_profile(domain)
+
+    existing_term_strings = [str(g.get("term") or "") for g in current_glossary if isinstance(g, dict) and g.get("term")]
+    existing_term_keys: set[str] = set()
+    for ts in existing_term_strings:
+        existing_term_keys.update(_term_normalized_keys(ts))
+    existing_term_ids = {str(g.get("id") or "") for g in current_glossary if isinstance(g, dict) and g.get("id")}
+
+    query_hint = " ".join(x for x in [cleaned_instruction, " ".join(cleaned_terms_to_add)] if x).strip()
+    paper_context = _build_revision_context(
+        paper_record,
+        query_hint=query_hint,
+        prefer_stage1=(resolved_target in ("terms", "summary")),
+        max_chars=30000,
+    )
+
+    candidate_terms_hint = ""
+    if resolved_target in ("terms", "auto"):
+        candidates = extract_candidate_terms_hint(
+            blocks,
+            existing_terms=existing_term_strings,
+            banned_terms=profile.banned_terms,
+            max_candidates=32,
+        )
+        candidate_terms_hint = ", ".join(candidates)
+
+    start_ts = time.perf_counter()
+
+    if resolved_target == "flow_graph":
+        sys_prompt = build_revise_flow_graph_system_prompt(domain)
+        usr_prompt = build_revise_flow_graph_user_prompt(
+            current_graph=current_graph,
+            instruction=cleaned_instruction,
+            paper_context=paper_context,
+            domain=domain,
+            language=language,
+        )
+    elif resolved_target == "terms":
+        sys_prompt = build_revise_terms_system_prompt(domain, mode=resolved_mode)
+        usr_prompt = build_revise_terms_user_prompt(
+            current_glossary=current_glossary,
+            instruction=cleaned_instruction,
+            terms_to_add=cleaned_terms_to_add,
+            paper_context=paper_context,
+            candidate_terms_hint=candidate_terms_hint,
+            domain=domain,
+            mode=resolved_mode,
+            language=language,
+        )
+    elif resolved_target == "innovations":
+        graph_nodes_summary = [
+            {"id": str(n.get("id") or ""), "label": str(n.get("label") or ""), "group": str(n.get("group") or "")}
+            for n in (current_graph.get("nodes") or [])
+            if isinstance(n, dict) and n.get("id")
+        ]
+        sys_prompt = build_revise_innovations_system_prompt(domain)
+        usr_prompt = build_revise_innovations_user_prompt(
+            current_innovations=current_innovs,
+            graph_nodes_summary=graph_nodes_summary,
+            instruction=cleaned_instruction,
+            paper_context=paper_context,
+            domain=domain,
+            language=language,
+        )
+    elif resolved_target == "summary":
+        sys_prompt = build_revise_summary_system_prompt(domain)
+        usr_prompt = build_revise_summary_user_prompt(
+            current_meta=current_meta,
+            current_tags=current_tags,
+            instruction=cleaned_instruction,
+            paper_context=paper_context,
+            domain=domain,
+            language=language,
+        )
+    else:  # auto
+        sys_prompt = build_revise_auto_system_prompt(domain)
+        usr_prompt = build_revise_auto_user_prompt(
+            current_analysis=analysis,
+            current_tags=current_tags,
+            instruction=cleaned_instruction,
+            terms_to_add=cleaned_terms_to_add,
+            paper_context=paper_context,
+            candidate_terms_hint=candidate_terms_hint,
+            domain=domain,
+            language=language,
+        )
+
+    raw_resp, usage = await _call_client_with_usage(
+        client,
+        config=llm_config,
+        system_prompt=sys_prompt,
+        user_prompt=usr_prompt,
+    )
+
+    updated_analysis = copy.deepcopy(analysis)
+    updated_tags: list[str] | None = None
+    revised_targets: list[str] = []
+    change_summary = str(raw_resp.get("change_summary") or "").strip()
+    push_snapshot = True
+
+    def _apply_graph(raw_container: dict[str, Any]) -> None:
+        nonlocal updated_analysis
+        revised_graph = sanitize_graph_only(raw_container, paper_type=paper_type, blocks=blocks, domain=domain)
+        if not revised_graph.nodes:
+            raise ValueError("模型未返回有效的流程图节点，已保留原解析结果。")
+        revised_graph = _ensure_graph_groups(revised_graph, current_graph)
+        updated_analysis["architecture_graph"] = revised_graph.model_dump()
+        valid_node_ids = {n.id for n in revised_graph.nodes}
+        if isinstance(updated_analysis.get("innovations"), list):
+            for inn in updated_analysis["innovations"]:
+                if isinstance(inn, dict) and isinstance(inn.get("related_node_ids"), list):
+                    inn["related_node_ids"] = [nid for nid in inn["related_node_ids"] if nid in valid_node_ids]
+        revised_targets.append("flow_graph")
+
+    def _apply_terms_supplement(raw_payload: dict[str, Any]) -> None:
+        nonlocal updated_analysis, change_summary, push_snapshot
+        raw_added = raw_payload.get("added_glossary_items")
+        if not isinstance(raw_added, list):
+            # Tolerate model returning glossary_and_symbols instead of added_glossary_items
+            raw_added = raw_payload.get("glossary_and_symbols")
+        if not isinstance(raw_added, list):
+            raise ValueError("模型未返回有效的新增术语列表，请重试。")
+
+        # Never filter out user-requested terms; for auto-supplement keep domain banned terms unless explicitly named
+        explicit_low = {t.lower() for t in cleaned_terms_to_add}
+        allow_all_banned = bool(cleaned_terms_to_add or cleaned_instruction)
+        filtered_banned = set() if allow_all_banned else set(profile.banned_terms) - explicit_low
+
+        new_items = _sanitize_glossary_items(
+            raw_added,
+            blocks=blocks,
+            banned_terms=filtered_banned,
+            allow_banned=allow_all_banned,
+            existing_ids=existing_term_ids,
+            existing_term_keys=existing_term_keys,
+            id_prefix="term",
+        )
+        if not new_items:
+            push_snapshot = False
+            if not change_summary:
+                change_summary = "已完成全文核查，当前关键术语表已覆盖主要术语，未发现新的遗漏条目。"
+            revised_targets.append("terms")
+            return
+
+        merged_glossary = list(current_glossary) + [item.model_dump() for item in new_items]
+        updated_analysis["glossary_and_symbols"] = merged_glossary
+        revised_targets.append("terms")
+        if not change_summary:
+            added_names = "、".join(item.term for item in new_items[:6])
+            suffix = f" 等 {len(new_items)} 项" if len(new_items) > 6 else f"（共 {len(new_items)} 项）"
+            change_summary = f"已补充遗漏术语：{added_names}{suffix}。"
+
+    def _apply_terms_revise(raw_payload: dict[str, Any]) -> None:
+        nonlocal updated_analysis, change_summary
+        raw_list = raw_payload.get("glossary_and_symbols")
+        if not isinstance(raw_list, list):
+            # Fallback if LLM returned added_glossary_items only
+            if isinstance(raw_payload.get("added_glossary_items"), list):
+                _apply_terms_supplement(raw_payload)
+                return
+            raise ValueError("模型未返回有效的修订后术语列表，请重试。")
+
+        revised_items = _sanitize_glossary_items(
+            raw_list,
+            blocks=blocks,
+            banned_terms=set(),
+            allow_banned=True,
+        )
+        if not revised_items and current_glossary:
+            raise ValueError("模型返回的术语列表为空，已保留原术语表以防误删。")
+        updated_analysis["glossary_and_symbols"] = [item.model_dump() for item in revised_items]
+        revised_targets.append("terms")
+        if not change_summary:
+            change_summary = f"已根据反馈更新关键术语表（当前共 {len(revised_items)} 条）。"
+
+    def _apply_innovations(raw_payload: dict[str, Any]) -> None:
+        nonlocal updated_analysis, change_summary
+        raw_list = raw_payload.get("innovations")
+        if not isinstance(raw_list, list):
+            raise ValueError("模型未返回有效的创新点列表，请重试。")
+        active_nodes = updated_analysis.get("architecture_graph", {}).get("nodes") or []
+        valid_node_ids = {str(n.get("id") or "") for n in active_nodes if isinstance(n, dict) and n.get("id")}
+        revised_innovs = _sanitize_innovations(
+            raw_list,
+            valid_node_ids=valid_node_ids,
+            blocks=blocks,
+            domain=domain,
+        )
+        if not revised_innovs and current_innovs:
+            raise ValueError("模型返回的创新点列表为空，已保留原创新点以防误删。")
+        updated_analysis["innovations"] = [inn.model_dump() for inn in revised_innovs]
+        revised_targets.append("innovations")
+        if not change_summary:
+            change_summary = f"已根据反馈修正核心创新点与证据核验（共 {len(revised_innovs)} 条）。"
+
+    def _apply_summary(raw_payload: dict[str, Any]) -> None:
+        nonlocal updated_analysis, updated_tags, change_summary
+        raw_meta = raw_payload.get("paper_meta")
+        if not isinstance(raw_meta, dict) and not isinstance(raw_payload.get("tags"), list):
+            raise ValueError("模型未返回有效的论文速览或标签修订结果，请重试。")
+        if isinstance(raw_meta, dict):
+            revised_meta = _sanitize_revised_meta(
+                raw_meta,
+                current_meta=current_meta,
+                fallback_title=str(paper_record.get("title") or paper_record.get("filename") or "Untitled Paper"),
+            )
+            updated_analysis["paper_meta"] = revised_meta.model_dump()
+        if isinstance(raw_payload.get("tags"), list):
+            updated_tags = db.sanitize_tags([str(t) for t in raw_payload["tags"]])
+        revised_targets.append("summary")
+        if not change_summary:
+            change_summary = "已根据反馈修正论文速览信息。"
+
+    if resolved_target == "flow_graph":
+        _apply_graph(raw_resp)
+        if not change_summary:
+            change_summary = "已根据反馈修正架构/流程图。"
+    elif resolved_target == "terms":
+        if resolved_mode == "supplement":
+            _apply_terms_supplement(raw_resp)
+        else:
+            _apply_terms_revise(raw_resp)
+    elif resolved_target == "innovations":
+        _apply_innovations(raw_resp)
+    elif resolved_target == "summary":
+        _apply_summary(raw_resp)
+    else:  # auto
+        raw_targets = raw_resp.get("revised_targets")
+        declared: set[str] = set()
+        if isinstance(raw_targets, list):
+            for t in raw_targets:
+                ts = str(t or "").strip().lower()
+                if ts in _CONCRETE_REVISION_TARGETS:
+                    declared.add(ts)
+        # Also infer from non-null payloads in case LLM omitted revised_targets
+        if isinstance(raw_resp.get("architecture_graph"), dict):
+            declared.add("flow_graph")
+        if isinstance(raw_resp.get("glossary_and_symbols"), list) or isinstance(raw_resp.get("added_glossary_items"), list):
+            declared.add("terms")
+        if isinstance(raw_resp.get("innovations"), list):
+            declared.add("innovations")
+        if isinstance(raw_resp.get("paper_meta"), dict) or isinstance(raw_resp.get("tags"), list):
+            declared.add("summary")
+
+        if not declared:
+            raise ValueError("模型未能识别需要修改的模块，请补充更明确的纠错说明或手动指定模块。")
+
+        # Apply in stable order (flow_graph before innovations so related_node_ids stay aligned)
+        if "flow_graph" in declared and isinstance(raw_resp.get("architecture_graph"), dict):
+            _apply_graph(raw_resp)
+        if "terms" in declared:
+            if isinstance(raw_resp.get("glossary_and_symbols"), list):
+                _apply_terms_revise(raw_resp)
+            elif isinstance(raw_resp.get("added_glossary_items"), list):
+                _apply_terms_supplement(raw_resp)
+        if "innovations" in declared and isinstance(raw_resp.get("innovations"), list):
+            _apply_innovations(raw_resp)
+        if "summary" in declared and (isinstance(raw_resp.get("paper_meta"), dict) or isinstance(raw_resp.get("tags"), list)):
+            _apply_summary(raw_resp)
+
+        if not revised_targets:
+            raise ValueError("模型未返回任何有效的模块修订内容，已保留原解析结果。")
+        if not change_summary:
+            change_summary = f"已完成局部纠错修正（涉及模块：{', '.join(revised_targets)}）。"
+
+    # Validate final assembled PaperAnalysisResult before persisting
+    validated_analysis = PaperAnalysisResult(**updated_analysis)
+    validated_dict = validated_analysis.model_dump()
+
+    duration_sec = time.perf_counter() - start_ts
+    usage_stats = estimate_usage_stats(
+        provider=llm_config.provider,
+        model=llm_config.model,
+        usage=usage,
+        duration_sec=duration_sec,
+        requested_reasoning_effort=llm_config.reasoning_effort,
+    )
+
+    saved_record = db.apply_revision_to_paper(
+        paper_id,
+        new_analysis=validated_dict,
+        new_tags=updated_tags,
+        target=resolved_target,
+        change_summary=change_summary,
+        push_snapshot=push_snapshot,
+    )
+    if saved_record is None:
+        raise ValueError("论文不存在或已被删除。")
+
+    return {
+        "paper_id": paper_id,
+        "target": resolved_target,
+        "revised_targets": revised_targets,
+        "change_summary": change_summary,
+        "analysis": validated_analysis,
+        "tags": list(saved_record.get("tags") or []),
+        "can_undo": bool(saved_record.get("can_undo", False)),
+        "revision_history_count": int(saved_record.get("revision_history_count") or 0),
+        "usage_stats": usage_stats,
+    }
 
 
 # ---- V1.3: Selection Explain / Translate, Paper Chat with Anchors, Token & Cost Estimation ----
