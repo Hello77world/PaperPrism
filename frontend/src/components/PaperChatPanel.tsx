@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
@@ -39,7 +39,7 @@ import {
 } from '../lib/api';
 import { getDomainProfile, resolveDomainId } from '../lib/domainProfiles';
 import { isEffectiveVisionEnabled } from '../lib/settings';
-import { MathText } from './MathText';
+import { MathText, stripLeakedBlockIds } from './MathText';
 import { copyTextReliable } from './ContextMenu';
 
 interface ChatMessage {
@@ -151,80 +151,606 @@ function formatCompactTokens(n: number): string {
   return String(n);
 }
 
-function renderInlineMarkdownWithMath(line: string) {
-  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
-  const parts: Array<{ kind: 'text' | 'bold' | 'code'; value: string }> = [];
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = tokenRe.exec(line)) !== null) {
-    if (m.index > last) {
-      parts.push({ kind: 'text', value: line.slice(last, m.index) });
-    }
-    const raw = m[0];
-    if (raw.startsWith('**') && raw.endsWith('**')) {
-      parts.push({ kind: 'bold', value: raw.slice(2, -2) });
-    } else if (raw.startsWith('`') && raw.endsWith('`')) {
-      parts.push({ kind: 'code', value: raw.slice(1, -1) });
-    }
-    last = m.index + raw.length;
+const INLINE_BLOCK_ID_ITEM_SRC = 'p\\d+_[bt]\\d+(?:\\s*\\|\\s*p\\.?\\s*\\d+)?';
+const INLINE_BLOCK_ID_LIST_SRC = `${INLINE_BLOCK_ID_ITEM_SRC}(?:\\s*[,，、;；]\\s*${INLINE_BLOCK_ID_ITEM_SRC})*`;
+const INLINE_BLOCK_ID_SINGLE_TAG_SRC = `(?:\\[\\s*${INLINE_BLOCK_ID_LIST_SRC}\\s*\\]|\\(\\s*${INLINE_BLOCK_ID_LIST_SRC}\\s*\\)|（\\s*${INLINE_BLOCK_ID_LIST_SRC}\\s*）|【\\s*${INLINE_BLOCK_ID_LIST_SRC}\\s*】|［\\s*${INLINE_BLOCK_ID_LIST_SRC}\\s*］)`;
+const INLINE_BLOCK_ID_GROUP_RE = new RegExp(
+  `(${INLINE_BLOCK_ID_SINGLE_TAG_SRC}(?:\\s*${INLINE_BLOCK_ID_SINGLE_TAG_SRC})*)`,
+  'gi'
+);
+const PURE_BLOCK_ID_CODE_RE = new RegExp(
+  `^(?:${INLINE_BLOCK_ID_SINGLE_TAG_SRC}|${INLINE_BLOCK_ID_LIST_SRC})$`,
+  'i'
+);
+const SINGLE_BLOCK_ID_PARSE_RE = /p(\d+)_([bt])(\d+)/gi;
+
+interface ParsedBlockCitation {
+  blockId: string;
+  page: number;
+}
+
+function parseBlockCitations(raw: string): ParsedBlockCitation[] {
+  const results: ParsedBlockCitation[] = [];
+  const seenIds = new Set<string>();
+  SINGLE_BLOCK_ID_PARSE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SINGLE_BLOCK_ID_PARSE_RE.exec(raw)) !== null) {
+    const page = Number.parseInt(match[1], 10);
+    if (!Number.isFinite(page) || page < 1) continue;
+    const blockId = `p${match[1]}_${match[2].toLowerCase()}${match[3]}`;
+    if (seenIds.has(blockId)) continue;
+    seenIds.add(blockId);
+    results.push({ blockId, page });
   }
-  if (last < line.length) {
-    parts.push({ kind: 'text', value: line.slice(last) });
+  return results;
+}
+
+interface InlineRenderContext {
+  anchorById?: Map<string, ChatAnchor>;
+  onLocateAnchor?: (anchor: ChatAnchor) => void;
+}
+
+function renderCitationChips(
+  rawGroup: string,
+  keyPrefix: string,
+  ctx?: InlineRenderContext
+) {
+  if (!ctx?.onLocateAnchor) {
+    return null;
+  }
+  const parsed = parseBlockCitations(rawGroup);
+  if (parsed.length === 0) return null;
+
+  // Deduplicate adjacent chips on the same page within one bracket group,
+  // preferring an ID that exists in anchors[] so we keep its exact quote/bbox.
+  const dedupedByPage: ParsedBlockCitation[] = [];
+  const pageIndexMap = new Map<number, number>();
+  for (const item of parsed) {
+    const existingIdx = pageIndexMap.get(item.page);
+    if (existingIdx === undefined) {
+      pageIndexMap.set(item.page, dedupedByPage.length);
+      dedupedByPage.push(item);
+    } else if (
+      !ctx.anchorById?.has(dedupedByPage[existingIdx].blockId) &&
+      ctx.anchorById?.has(item.blockId)
+    ) {
+      dedupedByPage[existingIdx] = item;
+    }
   }
 
-  return parts.map((p, idx) => {
-    if (p.kind === 'bold') {
-      return (
-        <strong key={idx} className="font-semibold text-ink-900 dark:text-slate-100">
-          <MathText text={p.value} />
-        </strong>
-      );
-    }
-    if (p.kind === 'code') {
-      return (
-        <code
-          key={idx}
-          className="px-1 py-0.5 mx-0.5 rounded bg-paper-100 dark:bg-slate-800 border border-paper-200/80 dark:border-slate-700 font-mono text-[11px] text-indigo-700 dark:text-indigo-300 break-all"
-        >
-          {p.value}
-        </code>
-      );
-    }
+  return dedupedByPage.map((chip, chipIdx) => {
+    const matched = ctx.anchorById?.get(chip.blockId);
+    const targetAnchor: ChatAnchor = matched ?? {
+      block_id: chip.blockId,
+      page: chip.page,
+      quote: '',
+    };
+    const tooltip = matched?.quote
+      ? `点击定位原文第 ${chip.page} 页：${matched.quote}`
+      : `点击定位原文第 ${chip.page} 页`;
     return (
-      <Fragment key={idx}>
-        <MathText text={p.value} />
-      </Fragment>
+      <button
+        key={`${keyPrefix}-${chip.blockId}-${chipIdx}`}
+        type="button"
+        onClick={() => ctx.onLocateAnchor?.(targetAnchor)}
+        title={tooltip}
+        className="inline-flex items-center align-baseline mx-0.5 px-1.5 py-0 rounded-md bg-indigo-50/90 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/35 border border-indigo-200/80 dark:border-indigo-500/40 font-mono text-[10.5px] font-semibold leading-[1.45] text-indigo-700 dark:text-indigo-300 transition-colors cursor-pointer"
+      >
+        P.{chip.page}
+      </button>
     );
   });
 }
 
-export function RichMathMarkdown({ content }: { content: string }) {
-  const blocks = useMemo(() => {
+function renderTextSegmentWithCitations(
+  text: string,
+  keyPrefix: string,
+  ctx?: InlineRenderContext
+) {
+  if (!ctx?.onLocateAnchor) {
+    const cleaned = stripLeakedBlockIds(text);
+    return cleaned ? <MathText text={cleaned} disablePlainHeuristics /> : null;
+  }
+
+  INLINE_BLOCK_ID_GROUP_RE.lastIndex = 0;
+  if (!INLINE_BLOCK_ID_GROUP_RE.test(text)) {
+    return <MathText text={text} disablePlainHeuristics />;
+  }
+
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let seq = 0;
+  INLINE_BLOCK_ID_GROUP_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INLINE_BLOCK_ID_GROUP_RE.exec(text)) !== null) {
+    if (m.index > last) {
+      const before = text.slice(last, m.index).replace(/[ \t]+$/, '');
+      if (before) {
+        nodes.push(
+          <Fragment key={`${keyPrefix}-t-${seq++}`}>
+            <MathText text={before} disablePlainHeuristics />
+          </Fragment>
+        );
+      }
+    }
+    const chips = renderCitationChips(m[1], `${keyPrefix}-c-${seq++}`, ctx);
+    if (chips) {
+      nodes.push(<Fragment key={`${keyPrefix}-cg-${seq++}`}>{chips}</Fragment>);
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) {
+    const tail = text.slice(last);
+    if (tail) {
+      nodes.push(
+        <Fragment key={`${keyPrefix}-t-${seq++}`}>
+          <MathText text={tail} disablePlainHeuristics />
+        </Fragment>
+      );
+    }
+  }
+  return nodes;
+}
+
+interface ProtectedSpan {
+  kind: 'code' | 'math';
+  value: string;
+}
+
+const PLACEHOLDER_RE = /\uE000([CM])(\d+)\uE001/g;
+
+function protectAtomicSpans(input: string): { text: string; spans: ProtectedSpan[] } {
+  const spans: ProtectedSpan[] = [];
+  let out = '';
+  let i = 0;
+  const n = input.length;
+
+  while (i < n) {
+    // 1. Escaped dollar sign \$ -> leave literal for MathText
+    if (input[i] === '\\' && i + 1 < n && input[i + 1] === '$') {
+      out += '\\$';
+      i += 2;
+      continue;
+    }
+
+    // 2. Inline code `...`
+    if (input[i] === '`') {
+      const closeIdx = input.indexOf('`', i + 1);
+      if (closeIdx > i + 1) {
+        const idx = spans.length;
+        spans.push({ kind: 'code', value: input.slice(i + 1, closeIdx) });
+        out += `\uE000C${idx}\uE001`;
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    // 3. Display math $$...$$
+    if (input[i] === '$' && i + 1 < n && input[i + 1] === '$') {
+      const closeIdx = input.indexOf('$$', i + 2);
+      if (closeIdx > i + 2) {
+        const idx = spans.length;
+        spans.push({ kind: 'math', value: input.slice(i, closeIdx + 2) });
+        out += `\uE000M${idx}\uE001`;
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+
+    // 4. Display math \[...\]
+    if (input[i] === '\\' && i + 1 < n && input[i + 1] === '[') {
+      const closeIdx = input.indexOf('\\]', i + 2);
+      if (closeIdx > i + 2) {
+        const idx = spans.length;
+        spans.push({ kind: 'math', value: input.slice(i, closeIdx + 2) });
+        out += `\uE000M${idx}\uE001`;
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+
+    // 5. Inline math \(...\)
+    if (input[i] === '\\' && i + 1 < n && input[i + 1] === '(') {
+      const closeIdx = input.indexOf('\\)', i + 2);
+      if (closeIdx > i + 2) {
+        const idx = spans.length;
+        spans.push({ kind: 'math', value: input.slice(i, closeIdx + 2) });
+        out += `\uE000M${idx}\uE001`;
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+
+    // 6. Inline math $...$ (avoid currency like "$5 and $10")
+    if (input[i] === '$' && i + 1 < n && !/\s/.test(input[i + 1]) && input[i + 1] !== '$') {
+      let j = i + 1;
+      let found = -1;
+      while (j < n) {
+        if (input[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (input[j] === '$') {
+          const prevChar = input[j - 1];
+          const nextChar = j + 1 < n ? input[j + 1] : '';
+          if (!/\s/.test(prevChar) && !/[0-9]/.test(nextChar)) {
+            found = j;
+          }
+          break;
+        }
+        j += 1;
+      }
+      if (found > i + 1) {
+        const inner = input.slice(i + 1, found);
+        const looksLikeCurrency =
+          /^\d[\d,.]*\s+/.test(inner) && !/[\\^_=<>+\-*/(){}[\]]/.test(inner);
+        if (!looksLikeCurrency) {
+          const idx = spans.length;
+          spans.push({ kind: 'math', value: input.slice(i, found + 1) });
+          out += `\uE000M${idx}\uE001`;
+          i = found + 1;
+          continue;
+        }
+      }
+    }
+
+    out += input[i];
+    i += 1;
+  }
+
+  return { text: out, spans };
+}
+
+function expandProtectedSegment(
+  segment: string,
+  spans: ProtectedSpan[],
+  keyPrefix: string,
+  ctx?: InlineRenderContext
+): ReactNode {
+  if (!segment) return null;
+  PLACEHOLDER_RE.lastIndex = 0;
+  if (!PLACEHOLDER_RE.test(segment)) {
+    return renderTextSegmentWithCitations(segment, keyPrefix, ctx);
+  }
+
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let seq = 0;
+  PLACEHOLDER_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = PLACEHOLDER_RE.exec(segment)) !== null) {
+    if (m.index > last) {
+      const plain = segment.slice(last, m.index);
+      if (plain) {
+        nodes.push(
+          <Fragment key={`${keyPrefix}-p-${seq++}`}>
+            {renderTextSegmentWithCitations(plain, `${keyPrefix}-pt-${seq}`, ctx)}
+          </Fragment>
+        );
+      }
+    }
+    const spanIdx = Number.parseInt(m[2], 10);
+    const span = spans[spanIdx];
+    if (span) {
+      if (span.kind === 'code') {
+        if (PURE_BLOCK_ID_CODE_RE.test(span.value.trim())) {
+          nodes.push(
+            <Fragment key={`${keyPrefix}-cc-${seq++}`}>
+              {renderCitationChips(span.value, `${keyPrefix}-code-c-${seq}`, ctx)}
+            </Fragment>
+          );
+        } else {
+          nodes.push(
+            <code
+              key={`${keyPrefix}-c-${seq++}`}
+              className="px-1.5 py-0.5 mx-0.5 rounded-md bg-paper-100/95 dark:bg-slate-800/90 border border-paper-200/80 dark:border-slate-700 font-mono text-[12.5px] text-indigo-700 dark:text-indigo-300 break-words"
+            >
+              {span.value}
+            </code>
+          );
+        }
+      } else {
+        nodes.push(
+          <Fragment key={`${keyPrefix}-m-${seq++}`}>
+            <MathText text={span.value} disablePlainHeuristics />
+          </Fragment>
+        );
+      }
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < segment.length) {
+    const tail = segment.slice(last);
+    if (tail) {
+      nodes.push(
+        <Fragment key={`${keyPrefix}-p-${seq++}`}>
+          {renderTextSegmentWithCitations(tail, `${keyPrefix}-pt-${seq}`, ctx)}
+        </Fragment>
+      );
+    }
+  }
+  return nodes;
+}
+
+const INLINE_MD_RE =
+  /(\*\*[^*]+?\*\*|~~[^~]+?~~|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*))/g;
+
+function renderFormattedProtected(
+  text: string,
+  spans: ProtectedSpan[],
+  keyPrefix: string,
+  ctx?: InlineRenderContext,
+  depth = 0
+): ReactNode {
+  if (!text) return null;
+  if (depth > 3) {
+    return expandProtectedSegment(text, spans, keyPrefix, ctx);
+  }
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let seq = 0;
+  const re = new RegExp(INLINE_MD_RE.source, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      nodes.push(
+        <Fragment key={`${keyPrefix}-s-${seq++}`}>
+          {expandProtectedSegment(text.slice(last, m.index), spans, `${keyPrefix}-e-${seq}`, ctx)}
+        </Fragment>
+      );
+    }
+    const raw = m[0];
+    if (raw.startsWith('**') && raw.endsWith('**')) {
+      nodes.push(
+        <strong
+          key={`${keyPrefix}-b-${seq++}`}
+          className="font-semibold text-ink-900 dark:text-slate-100"
+        >
+          {renderFormattedProtected(
+            raw.slice(2, -2),
+            spans,
+            `${keyPrefix}-bi-${seq}`,
+            ctx,
+            depth + 1
+          )}
+        </strong>
+      );
+    } else if (raw.startsWith('~~') && raw.endsWith('~~')) {
+      nodes.push(
+        <del
+          key={`${keyPrefix}-d-${seq++}`}
+          className="line-through text-ink-500 dark:text-slate-400"
+        >
+          {renderFormattedProtected(
+            raw.slice(2, -2),
+            spans,
+            `${keyPrefix}-di-${seq}`,
+            ctx,
+            depth + 1
+          )}
+        </del>
+      );
+    } else if (m[2] && m[3]) {
+      nodes.push(
+        <a
+          key={`${keyPrefix}-a-${seq++}`}
+          href={m[3]}
+          target="_blank"
+          rel="noreferrer"
+          className="text-indigo-700 dark:text-indigo-300 underline decoration-indigo-300 dark:decoration-indigo-500/60 underline-offset-2 hover:text-indigo-900 dark:hover:text-indigo-200 transition-colors"
+        >
+          {renderFormattedProtected(m[2], spans, `${keyPrefix}-ai-${seq}`, ctx, depth + 1)}
+        </a>
+      );
+    } else if (m[4]) {
+      nodes.push(
+        <em
+          key={`${keyPrefix}-em-${seq++}`}
+          className="italic text-ink-800 dark:text-slate-200"
+        >
+          {renderFormattedProtected(m[4], spans, `${keyPrefix}-emi-${seq}`, ctx, depth + 1)}
+        </em>
+      );
+    }
+    last = m.index + raw.length;
+  }
+  if (last < text.length) {
+    nodes.push(
+      <Fragment key={`${keyPrefix}-s-${seq++}`}>
+        {expandProtectedSegment(text.slice(last), spans, `${keyPrefix}-e-${seq}`, ctx)}
+      </Fragment>
+    );
+  }
+  return nodes;
+}
+
+function renderInlineMarkdownWithMath(line: string, ctx?: InlineRenderContext) {
+  const effectiveLine = ctx?.onLocateAnchor ? line : stripLeakedBlockIds(line);
+  const { text: protectedText, spans } = protectAtomicSpans(effectiveLine);
+  return renderFormattedProtected(protectedText, spans, 'inl', ctx, 0);
+}
+
+const LATEX_ENV_BEGIN_RE =
+  /^\\begin\{(equation\*?|align\*?|aligned|gather\*?|cases|dcases|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|split|eqnarray\*?)\}/;
+
+type TableAlign = 'left' | 'center' | 'right';
+
+function splitTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+
+  const cells: string[] = [];
+  let cur = '';
+  let inCode = false;
+  let inMath = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '\\' && i + 1 < trimmed.length) {
+      if (trimmed[i + 1] === '|') {
+        cur += '|';
+        i += 1;
+        continue;
+      }
+      cur += ch + trimmed[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === '`' && !inMath) {
+      inCode = !inCode;
+      cur += ch;
+      continue;
+    }
+    if (ch === '$' && !inCode) {
+      inMath = !inMath;
+      cur += ch;
+      continue;
+    }
+    if (ch === '|' && !inCode && !inMath) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('-')) return false;
+  const cells = splitTableRow(trimmed);
+  if (cells.length === 0) return false;
+  return cells.every((c) => /^:?-{3,}:?$/.test(c.trim()));
+}
+
+function parseTableAlignments(sepLine: string): TableAlign[] {
+  return splitTableRow(sepLine).map((cell) => {
+    const c = cell.trim();
+    const left = c.startsWith(':');
+    const right = c.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    return 'left';
+  });
+}
+
+function countLeadingSpaces(rawLine: string): number {
+  let count = 0;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    if (rawLine[i] === ' ') count += 1;
+    else if (rawLine[i] === '\t') count += 2;
+    else break;
+  }
+  return count;
+}
+
+function MarkdownCodeBlock({ lang, code }: { lang?: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyCode = async () => {
+    const ok = await copyTextReliable(code);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    }
+  };
+
+  return (
+    <div className="my-3.5 max-w-full overflow-hidden rounded-xl border border-paper-200 dark:border-slate-700/90 bg-paper-100/75 dark:bg-slate-800/80">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-paper-200/55 dark:bg-slate-800 border-b border-paper-200/80 dark:border-slate-700/80 text-[11px]">
+        <span className="font-mono font-medium text-ink-500 dark:text-slate-400 lowercase">
+          {lang || 'code'}
+        </span>
+        <button
+          type="button"
+          onClick={() => void handleCopyCode()}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-200/70 dark:hover:bg-slate-700 transition-colors"
+          title="复制代码"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="max-w-full overflow-x-auto px-4 py-3 font-mono text-[12.5px] leading-[1.65] text-ink-800 dark:text-slate-200">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+type MarkdownBlock =
+  | { type: 'heading'; level: number; text: string }
+  | { type: 'para'; text: string }
+  | { type: 'spacer' }
+  | { type: 'hr' }
+  | { type: 'codeblock'; lang?: string; text: string }
+  | { type: 'mathblock'; text: string }
+  | { type: 'blockquote'; lines: string[] }
+  | { type: 'table'; headers: string[]; alignments: TableAlign[]; rows: string[][] }
+  | {
+      type: 'list';
+      items: Array<{ kind: 'bullet' | 'ordered'; indent: number; num?: string; text: string }>;
+    };
+
+export interface RichMathMarkdownProps {
+  content: string;
+  anchors?: ChatAnchor[];
+  onLocateAnchor?: (anchor: ChatAnchor) => void;
+}
+
+export function RichMathMarkdown({
+  content,
+  anchors,
+  onLocateAnchor,
+}: RichMathMarkdownProps) {
+  const inlineCtx = useMemo<InlineRenderContext>(() => {
+    if (!onLocateAnchor) return {};
+    const anchorById = new Map<string, ChatAnchor>();
+    if (Array.isArray(anchors)) {
+      for (const a of anchors) {
+        if (a && a.block_id && !anchorById.has(a.block_id)) {
+          anchorById.set(a.block_id, a);
+        }
+      }
+    }
+    return { anchorById, onLocateAnchor };
+  }, [anchors, onLocateAnchor]);
+
+  const blocks = useMemo<MarkdownBlock[]>(() => {
     const lines = content.replace(/\r\n/g, '\n').split('\n');
-    const out: Array<{
-      type: 'heading' | 'bullet' | 'ordered' | 'para' | 'spacer' | 'codeblock' | 'mathblock';
-      text: string;
-      num?: string;
-    }> = [];
+    const out: MarkdownBlock[] = [];
     let i = 0;
+
     while (i < lines.length) {
       const rawLine = lines[i];
       const trimmed = rawLine.trim();
 
-      // Fenced code blocks ```...```
+      // 1. Fenced code blocks ```lang ... ```
       if (trimmed.startsWith('```')) {
+        const lang = trimmed.slice(3).trim() || undefined;
         const codeLines: string[] = [];
         i += 1;
         while (i < lines.length && !lines[i].trim().startsWith('```')) {
           codeLines.push(lines[i]);
           i += 1;
         }
-        if (i < lines.length) i += 1; // skip closing ```
-        out.push({ type: 'codeblock', text: codeLines.join('\n') });
+        if (i < lines.length) i += 1;
+        out.push({ type: 'codeblock', lang, text: codeLines.join('\n') });
         continue;
       }
 
-      // Multi-line display math blocks ($$ on its own line ... $$)
+      // 2. Multi-line display math blocks ($$ on its own line ... $$)
       if (trimmed === '$$') {
         const mathLines: string[] = [];
         i += 1;
@@ -232,7 +758,7 @@ export function RichMathMarkdown({ content }: { content: string }) {
           mathLines.push(lines[i]);
           i += 1;
         }
-        if (i < lines.length) i += 1; // skip closing $$
+        if (i < lines.length) i += 1;
         const body = mathLines.join('\n').trim();
         if (body) {
           out.push({ type: 'mathblock', text: `$$${body}$$` });
@@ -240,7 +766,7 @@ export function RichMathMarkdown({ content }: { content: string }) {
         continue;
       }
 
-      // Single-line display math block $$...$$ or \[...\]
+      // 3. Single-line display math $$...$$ or \[...\]
       if (
         (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) ||
         (trimmed.startsWith('\\[') && trimmed.endsWith('\\]') && trimmed.length > 4)
@@ -253,7 +779,7 @@ export function RichMathMarkdown({ content }: { content: string }) {
         continue;
       }
 
-      // Multi-line \[ ... \] display math
+      // 4. Multi-line \[ ... \] display math
       if (trimmed === '\\[') {
         const mathLines: string[] = [];
         i += 1;
@@ -269,91 +795,289 @@ export function RichMathMarkdown({ content }: { content: string }) {
         continue;
       }
 
+      // 5. Standalone LaTeX math environment \begin{align|equation|cases|...}...\end{...}
+      const envMatch = trimmed.match(LATEX_ENV_BEGIN_RE);
+      if (envMatch) {
+        const envName = envMatch[1];
+        const endToken = `\\end{${envName}}`;
+        if (trimmed.includes(endToken)) {
+          out.push({ type: 'mathblock', text: `$$${trimmed}$$` });
+          i += 1;
+          continue;
+        }
+        const envLines = [rawLine];
+        i += 1;
+        while (i < lines.length) {
+          envLines.push(lines[i]);
+          if (lines[i].includes(endToken)) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        out.push({ type: 'mathblock', text: `$$${envLines.join('\n').trim()}$$` });
+        continue;
+      }
+
+      // 6. Blank line (collapse consecutive blank lines)
       if (!trimmed) {
-        out.push({ type: 'spacer', text: '' });
+        if (out.length > 0 && out[out.length - 1].type !== 'spacer') {
+          out.push({ type: 'spacer' });
+        }
         i += 1;
         continue;
       }
-      const hMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+
+      // 7. Horizontal rule --- / *** / ___
+      if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ''))) {
+        out.push({ type: 'hr' });
+        i += 1;
+        continue;
+      }
+
+      // 8. Headings # .. ####
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
       if (hMatch) {
-        out.push({ type: 'heading', text: hMatch[1] });
+        out.push({ type: 'heading', level: hMatch[1].length, text: hMatch[2].trim() });
         i += 1;
         continue;
       }
-      const bMatch = trimmed.match(/^[-*•]\s+(.+)$/);
-      if (bMatch) {
-        out.push({ type: 'bullet', text: bMatch[1] });
-        i += 1;
+
+      // 9. Markdown Table (header row + separator row)
+      if (
+        trimmed.includes('|') &&
+        i + 1 < lines.length &&
+        isTableSeparatorLine(lines[i + 1])
+      ) {
+        const headers = splitTableRow(trimmed);
+        const alignments = parseTableAlignments(lines[i + 1]);
+        const rows: string[][] = [];
+        i += 2;
+        while (i < lines.length) {
+          const rowTrimmed = lines[i].trim();
+          if (!rowTrimmed || !rowTrimmed.includes('|')) break;
+          rows.push(splitTableRow(rowTrimmed));
+          i += 1;
+        }
+        out.push({ type: 'table', headers, alignments, rows });
         continue;
       }
-      const oMatch = trimmed.match(/^(\d+[.)])\s+(.+)$/);
-      if (oMatch) {
-        out.push({ type: 'ordered', num: oMatch[1], text: oMatch[2] });
-        i += 1;
+
+      // 10. Blockquotes > ...
+      if (/^>\s?/.test(trimmed)) {
+        const qLines: string[] = [];
+        while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+          qLines.push(lines[i].trim().replace(/^>\s?/, ''));
+          i += 1;
+        }
+        out.push({ type: 'blockquote', lines: qLines });
         continue;
       }
+
+      // 11. Nested Bullet & Ordered Lists (group consecutive list items)
+      const bulletMatch = rawLine.match(/^(\s*)[-*•]\s+(.+)$/);
+      const orderedMatch = rawLine.match(/^(\s*)(\d+[.)])\s+(.+)$/);
+      if (bulletMatch || orderedMatch) {
+        const items: Array<{
+          kind: 'bullet' | 'ordered';
+          indent: number;
+          num?: string;
+          text: string;
+        }> = [];
+        while (i < lines.length) {
+          const curRaw = lines[i];
+          const bm = curRaw.match(/^(\s*)[-*•]\s+(.+)$/);
+          if (bm) {
+            items.push({
+              kind: 'bullet',
+              indent: Math.min(3, Math.floor(countLeadingSpaces(curRaw) / 2)),
+              text: bm[2].trim(),
+            });
+            i += 1;
+            continue;
+          }
+          const om = curRaw.match(/^(\s*)(\d+[.)])\s+(.+)$/);
+          if (om) {
+            items.push({
+              kind: 'ordered',
+              indent: Math.min(3, Math.floor(countLeadingSpaces(curRaw) / 2)),
+              num: om[2],
+              text: om[3].trim(),
+            });
+            i += 1;
+            continue;
+          }
+          break;
+        }
+        out.push({ type: 'list', items });
+        continue;
+      }
+
+      // 12. Standard paragraph line
       out.push({ type: 'para', text: trimmed });
       i += 1;
+    }
+
+    // Trim trailing spacer
+    while (out.length > 0 && out[out.length - 1].type === 'spacer') {
+      out.pop();
     }
     return out;
   }, [content]);
 
   return (
-    <div className="min-w-0 max-w-full overflow-hidden space-y-1.5 text-[12.5px] leading-[1.68] text-ink-800 dark:text-slate-200 break-words">
+    <div className="min-w-0 max-w-full text-[14px] leading-[1.8] tracking-[0.01em] text-ink-800 dark:text-slate-200 break-words">
       {blocks.map((b, i) => {
-        if (b.type === 'spacer') return <div key={i} className="h-1" />;
-        if (b.type === 'codeblock') {
-          return (
-            <pre
-              key={i}
-              className="max-w-full overflow-x-auto rounded-lg bg-paper-100/90 dark:bg-slate-800/90 border border-paper-200/80 dark:border-slate-700 px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-800 dark:text-slate-200"
-            >
-              <code>{b.text}</code>
-            </pre>
-          );
+        if (b.type === 'spacer') {
+          const prev = i > 0 ? blocks[i - 1] : null;
+          const next = i + 1 < blocks.length ? blocks[i + 1] : null;
+          // Only render subtle extra gap between consecutive paragraphs so headings/lists/tables don't double-pad
+          if (prev?.type === 'para' && next?.type === 'para') {
+            return <div key={i} className="h-1.5" />;
+          }
+          return null;
         }
+
+        if (b.type === 'hr') {
+          return <hr key={i} className="my-4 border-paper-200 dark:border-slate-800" />;
+        }
+
+        if (b.type === 'codeblock') {
+          return <MarkdownCodeBlock key={i} lang={b.lang} code={b.text} />;
+        }
+
         if (b.type === 'mathblock') {
           return (
-            <div key={i} className="min-w-0 max-w-full overflow-x-auto overflow-y-hidden">
-              <MathText text={b.text} className="block max-w-full" />
+            <div key={i} className="my-3.5 min-w-0 max-w-full overflow-x-auto py-0.5">
+              <MathText text={b.text} disablePlainHeuristics className="block max-w-full" />
             </div>
           );
         }
+
         if (b.type === 'heading') {
+          const cls =
+            b.level <= 2
+              ? 'text-[15.5px] font-semibold text-ink-900 dark:text-slate-100 mt-5 first:mt-0 mb-2 pb-1.5 border-b border-paper-200/80 dark:border-slate-800 leading-snug'
+              : b.level === 3
+                ? 'text-[14.5px] font-semibold text-ink-900 dark:text-slate-100 mt-4 first:mt-0 mb-1.5 leading-snug'
+                : 'text-[13.5px] font-semibold text-ink-900 dark:text-slate-100 mt-3 first:mt-0 mb-1 leading-snug';
+          return (
+            <div key={i} className={`min-w-0 max-w-full break-words ${cls}`}>
+              {renderInlineMarkdownWithMath(b.text, inlineCtx)}
+            </div>
+          );
+        }
+
+        if (b.type === 'blockquote') {
+          return (
+            <blockquote
+              key={i}
+              className="my-3 pl-3.5 pr-3.5 py-2.5 rounded-r-xl border-l-[3px] border-indigo-400/80 dark:border-indigo-500/70 bg-indigo-50/45 dark:bg-indigo-500/10 text-[13.5px] leading-[1.75] text-ink-700 dark:text-slate-300 space-y-1.5"
+            >
+              {b.lines.map((qLine, qIdx) =>
+                qLine.trim() ? (
+                  <p key={qIdx} className="min-w-0 break-words">
+                    {renderInlineMarkdownWithMath(qLine, inlineCtx)}
+                  </p>
+                ) : (
+                  <div key={qIdx} className="h-1" />
+                )
+              )}
+            </blockquote>
+          );
+        }
+
+        if (b.type === 'table') {
+          const colCount = Math.max(
+            b.headers.length,
+            ...b.rows.map((r) => r.length)
+          );
+          const alignCls = (idx: number) => {
+            const a = b.alignments[idx];
+            if (a === 'center') return 'text-center';
+            if (a === 'right') return 'text-right';
+            return 'text-left';
+          };
           return (
             <div
               key={i}
-              className="min-w-0 max-w-full font-semibold text-[13px] text-ink-900 dark:text-slate-100 pt-1 break-words"
+              className="my-3.5 max-w-full overflow-x-auto rounded-xl border border-paper-200 dark:border-slate-700/90 bg-white dark:bg-slate-900/80 shadow-sm"
             >
-              {renderInlineMarkdownWithMath(b.text)}
+              <table className="w-full border-collapse text-[13px] leading-[1.65]">
+                <thead>
+                  <tr className="bg-paper-100/85 dark:bg-slate-800/90 border-b border-paper-200 dark:border-slate-700">
+                    {Array.from({ length: colCount }).map((_, cIdx) => (
+                      <th
+                        key={cIdx}
+                        className={`px-3.5 py-2 font-semibold text-ink-900 dark:text-slate-100 whitespace-nowrap ${alignCls(cIdx)}`}
+                      >
+                        {renderInlineMarkdownWithMath(b.headers[cIdx] ?? '', inlineCtx)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-paper-100 dark:divide-slate-800/90">
+                  {b.rows.map((row, rIdx) => (
+                    <tr
+                      key={rIdx}
+                      className={
+                        rIdx % 2 === 1
+                          ? 'bg-paper-50/55 dark:bg-slate-800/35'
+                          : 'bg-transparent'
+                      }
+                    >
+                      {Array.from({ length: colCount }).map((_, cIdx) => (
+                        <td
+                          key={cIdx}
+                          className={`px-3.5 py-2 text-ink-800 dark:text-slate-200 align-top ${alignCls(cIdx)}`}
+                        >
+                          {renderInlineMarkdownWithMath(row[cIdx] ?? '', inlineCtx)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           );
         }
-        if (b.type === 'bullet') {
+
+        if (b.type === 'list') {
           return (
-            <div key={i} className="flex items-start gap-2 pl-1 min-w-0 max-w-full">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500/80 shrink-0 mt-[8px]" />
-              <div className="min-w-0 flex-1 max-w-full overflow-hidden break-words">
-                {renderInlineMarkdownWithMath(b.text)}
-              </div>
+            <div key={i} className="my-2.5 space-y-1.5">
+              {b.items.map((item, idx) => (
+                <div
+                  key={idx}
+                  style={{ paddingLeft: `${item.indent * 18}px` }}
+                  className="flex items-start gap-2.5 min-w-0 max-w-full"
+                >
+                  {item.kind === 'bullet' ? (
+                    <span
+                      className={`shrink-0 mt-[10px] ${
+                        item.indent === 0
+                          ? 'w-1.5 h-1.5 rounded-full bg-indigo-500/80 dark:bg-indigo-400/85'
+                          : item.indent === 1
+                            ? 'w-1.5 h-1.5 rounded-full border border-indigo-400 dark:border-indigo-400'
+                            : 'w-1.5 h-1.5 rounded-[2px] bg-ink-400/75 dark:bg-slate-500'
+                      }`}
+                    />
+                  ) : (
+                    <span className="font-mono text-[12.5px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 mt-[1px] min-w-[1.25rem]">
+                      {item.num}
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1 max-w-full break-words">
+                    {renderInlineMarkdownWithMath(item.text, inlineCtx)}
+                  </div>
+                </div>
+              ))}
             </div>
           );
         }
-        if (b.type === 'ordered') {
-          return (
-            <div key={i} className="flex items-start gap-1.5 pl-0.5 min-w-0 max-w-full">
-              <span className="font-mono text-[11.5px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 mt-[1px]">
-                {b.num}
-              </span>
-              <div className="min-w-0 flex-1 max-w-full overflow-hidden break-words">
-                {renderInlineMarkdownWithMath(b.text)}
-              </div>
-            </div>
-          );
-        }
+
         return (
-          <p key={i} className="min-w-0 max-w-full break-words">
-            {renderInlineMarkdownWithMath(b.text)}
+          <p key={i} className="my-2.5 first:mt-0 last:mb-0 min-w-0 max-w-full break-words">
+            {renderInlineMarkdownWithMath(b.text, inlineCtx)}
           </p>
         );
       })}
@@ -683,7 +1407,7 @@ export function PaperChatPanel({
   };
 
   const handleCopy = async (id: string, text: string) => {
-    const ok = await copyTextReliable(text);
+    const ok = await copyTextReliable(stripLeakedBlockIds(text));
     if (ok) {
       setCopiedId(id);
       window.setTimeout(() => {
@@ -827,10 +1551,11 @@ export function PaperChatPanel({
       {/* Chat Messages Area */}
       <div
         ref={scrollRef}
-        className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4"
+        className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-5"
       >
+        <div className="max-w-[78ch] mx-auto space-y-5">
         {loadingSessions && messages.length === 0 ? (
-          <div className="h-full flex items-center justify-center gap-2 text-xs text-ink-400 dark:text-slate-500">
+          <div className="py-20 flex items-center justify-center gap-2 text-xs text-ink-400 dark:text-slate-500">
             <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
             <span>正在加载过往对话记录...</span>
           </div>
@@ -897,14 +1622,14 @@ export function PaperChatPanel({
                   ))}
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {starterQuestions.map((q, idx) => (
                     <button
                       key={`${hasPaperSpecificQuestions ? 'paper' : 'domain'}-${idx}`}
                       type="button"
                       disabled={loading}
                       onClick={() => void sendQuestion(q)}
-                      className="w-full text-left px-3.5 py-2.5 rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/10 text-xs text-ink-800 dark:text-slate-200 leading-relaxed transition-all flex items-start gap-2.5 shadow-sm disabled:opacity-50"
+                      className="w-full text-left px-4 py-3 rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/10 text-[13px] text-ink-800 dark:text-slate-200 leading-relaxed transition-all flex items-start gap-2.5 shadow-sm disabled:opacity-50"
                     >
                       <span className="w-5 h-5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-mono text-[10.5px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                         Q{idx + 1}
@@ -921,7 +1646,7 @@ export function PaperChatPanel({
             if (msg.role === 'user') {
               return (
                 <div key={msg.id} className="flex justify-end min-w-0 max-w-full">
-                  <div className="max-w-[85%] min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-ink-900 dark:bg-indigo-600 text-white px-3.5 py-2.5 text-xs leading-relaxed shadow-sm whitespace-pre-wrap break-words">
+                  <div className="max-w-[85%] min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-ink-900 dark:bg-indigo-600 text-white px-4 py-2.5 text-[13.5px] leading-[1.68] shadow-sm whitespace-pre-wrap break-words">
                     {msg.content}
                   </div>
                 </div>
@@ -932,7 +1657,7 @@ export function PaperChatPanel({
               return (
                 <div
                   key={msg.id}
-                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-rose-200 dark:border-rose-500/35 bg-rose-50/85 dark:bg-rose-950/40 p-3.5 space-y-2 text-xs break-words"
+                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-rose-200 dark:border-rose-500/35 bg-rose-50/85 dark:bg-rose-950/40 p-4 space-y-2 text-[13px] break-words"
                 >
                   <div className="flex items-start gap-2 text-rose-800 dark:text-rose-200">
                     <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
@@ -960,32 +1685,32 @@ export function PaperChatPanel({
             return (
               <div
                 key={msg.id}
-                className="min-w-0 max-w-full overflow-hidden rounded-2xl rounded-tl-sm border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm space-y-3"
+                className="min-w-0 max-w-full overflow-hidden rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-4 shadow-sm space-y-3.5"
               >
-                <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-paper-100/90 dark:border-slate-800/80">
                   <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 shrink-0">
-                      <Sparkles className="w-3.5 h-3.5" />
+                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink-500 dark:text-slate-400 shrink-0">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-500/85 dark:text-indigo-400" />
                       <span>PaperLens 精读助手</span>
                     </span>
                     {msg.contextCoverage && msg.contextCoverage.total_pages > 0 && (() => {
                       const badge = formatCoverageBadge(msg.contextCoverage);
                       return (
                         <span
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/30 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-paper-100/80 dark:bg-slate-800/90 text-[10px] font-medium text-ink-500 dark:text-slate-400 shrink-0"
                           title={badge.title}
                         >
-                          <FileText className="w-2.5 h-2.5 shrink-0" />
+                          <FileText className="w-2.5 h-2.5 text-emerald-600/80 dark:text-emerald-400/80 shrink-0" />
                           <span>{badge.label}</span>
                         </span>
                       );
                     })()}
                     {msg.usage && msg.usage.total_tokens > 0 && (
                       <span
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-paper-100/90 dark:bg-slate-800 text-[10px] font-mono text-ink-500 dark:text-slate-400 shrink-0"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-paper-100/80 dark:bg-slate-800/90 text-[10px] font-mono text-ink-400 dark:text-slate-500 shrink-0"
                         title={`输入 ${msg.usage.prompt_tokens.toLocaleString()} · 输出 ${msg.usage.completion_tokens.toLocaleString()} · 总计 ${msg.usage.total_tokens.toLocaleString()} tokens`}
                       >
-                        <Coins className="w-2.5 h-2.5 text-amber-600/80 dark:text-amber-400/80" />
+                        <Coins className="w-2.5 h-2.5 text-amber-600/70 dark:text-amber-400/70" />
                         <span>{formatCompactTokens(msg.usage.total_tokens)} tok</span>
                       </span>
                     )}
@@ -993,7 +1718,7 @@ export function PaperChatPanel({
                   <button
                     type="button"
                     onClick={() => void handleCopy(msg.id, msg.content)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-ink-400 dark:text-slate-500 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors shrink-0"
                     title="复制回答"
                   >
                     {copiedId === msg.id ? (
@@ -1010,12 +1735,16 @@ export function PaperChatPanel({
                   </button>
                 </div>
 
-                <RichMathMarkdown content={msg.content} />
+                <RichMathMarkdown
+                  content={msg.content}
+                  anchors={msg.anchors}
+                  onLocateAnchor={onLocateAnchor}
+                />
 
                 {/* Clickable Original PDF Anchor Citations */}
                 {msg.anchors && msg.anchors.length > 0 && (
-                  <div className="pt-2 border-t border-paper-100 dark:border-slate-800 space-y-1.5">
-                    <div className="text-[10.5px] font-semibold text-ink-500 dark:text-slate-400 flex items-center gap-1">
+                  <div className="pt-2.5 border-t border-paper-100 dark:border-slate-800 space-y-1.5">
+                    <div className="text-[11px] font-medium text-ink-500 dark:text-slate-400 flex items-center gap-1">
                       <Crosshair className="w-3 h-3 text-indigo-500" />
                       <span>原文引用锚点（点击立即定位左侧 PDF）</span>
                     </div>
@@ -1026,13 +1755,13 @@ export function PaperChatPanel({
                           type="button"
                           onClick={() => onLocateAnchor(anchor)}
                           title={anchor.quote ? `${anchor.block_id}：${anchor.quote}` : anchor.block_id}
-                          className="group inline-flex items-center gap-1.5 max-w-full px-2 py-1 rounded-lg bg-indigo-50/90 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-200/80 dark:border-indigo-500/35 text-[11px] text-indigo-800 dark:text-indigo-200 transition-colors"
+                          className="group inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-indigo-50/85 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-200/80 dark:border-indigo-500/35 text-[11.5px] text-indigo-800 dark:text-indigo-200 transition-colors"
                         >
                           <span className="font-mono font-semibold shrink-0">
                             [p.{anchor.page}] 原文引用
                           </span>
                           {anchor.quote && (
-                            <span className="text-[10.5px] text-indigo-700/80 dark:text-indigo-300/80 truncate max-w-[180px]">
+                            <span className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 truncate max-w-[200px]">
                               {anchor.quote}
                             </span>
                           )}
@@ -1044,8 +1773,8 @@ export function PaperChatPanel({
 
                 {/* Recommended Follow-up Questions */}
                 {msg.suggestedFollowups && msg.suggestedFollowups.length > 0 && (
-                  <div className="pt-2 border-t border-paper-100 dark:border-slate-800 space-y-1.5">
-                    <div className="text-[10.5px] font-medium text-ink-400 dark:text-slate-500">
+                  <div className="pt-2.5 border-t border-paper-100 dark:border-slate-800 space-y-1.5">
+                    <div className="text-[11px] font-medium text-ink-400 dark:text-slate-500">
                       推荐继续追问
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -1055,7 +1784,7 @@ export function PaperChatPanel({
                           type="button"
                           disabled={loading}
                           onClick={() => void sendQuestion(follow)}
-                          className="text-left px-2.5 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800/80 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:bg-indigo-50/50 dark:hover:bg-indigo-500/15 text-[11px] text-ink-700 dark:text-slate-300 transition-colors disabled:opacity-50"
+                          className="text-left px-3 py-1.5 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800/80 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:bg-indigo-50/50 dark:hover:bg-indigo-500/15 text-[12px] text-ink-700 dark:text-slate-300 transition-colors disabled:opacity-50"
                         >
                           {follow}
                         </button>
@@ -1069,16 +1798,17 @@ export function PaperChatPanel({
         )}
 
         {loading && (
-          <div className="rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-3 flex items-center gap-2.5 text-xs text-ink-600 dark:text-slate-300 shadow-sm">
+          <div className="rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-3.5 flex items-center gap-2.5 text-[13px] text-ink-600 dark:text-slate-300 shadow-sm">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
             <span>正在结合论文全文与上下文生成回答…</span>
           </div>
         )}
+        </div>
       </div>
 
       {/* Bottom Input Composer */}
       <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
-        <div className="flex items-end gap-2 rounded-2xl border border-paper-300 dark:border-slate-700 bg-paper-50/75 dark:bg-slate-800/80 px-3 py-2 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 focus-within:bg-white dark:focus-within:bg-slate-800 transition-all">
+        <div className="max-w-[78ch] mx-auto flex items-end gap-2 rounded-2xl border border-paper-300 dark:border-slate-700 bg-paper-50/75 dark:bg-slate-800/80 px-3.5 py-2.5 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 focus-within:bg-white dark:focus-within:bg-slate-800 transition-all">
           <textarea
             ref={textareaRef}
             rows={2}
@@ -1087,7 +1817,7 @@ export function PaperChatPanel({
             onKeyDown={handleKeyDown}
             disabled={loading}
             placeholder="就本文方法、公式、实验细节继续提问…（Enter 发送，Shift+Enter 换行）"
-            className="flex-1 resize-none bg-transparent text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:outline-none leading-relaxed max-h-28"
+            className="flex-1 resize-none bg-transparent text-[13.5px] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:outline-none leading-relaxed max-h-28"
           />
           {loading ? (
             <button

@@ -17,7 +17,6 @@ import {
   Maximize2,
   Sparkles,
   Table2,
-  Wand2,
   X,
 } from 'lucide-react';
 import type { EvidenceAnchor, InnovationItem, SurveyOverview } from '../types';
@@ -77,7 +76,6 @@ export function InnovationPanel({
   onLocateAblation,
   onHighlightNodes,
   onLocateSurveyAnchor,
-  onReviseInnovations,
   onReviseSurveyOverview,
   isStreaming,
 }: InnovationPanelProps) {
@@ -187,62 +185,10 @@ export function InnovationPanel({
                 <Layers className="w-3 h-3" />
                 <span>综述整体分类逻辑</span>
               </span>
-              {!wideMode && (
-                <div className="flex items-center gap-1 shrink-0">
-                  {families.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setTableModalOpen(true)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-200 dark:border-teal-500/40 bg-white/90 dark:bg-slate-900 hover:bg-teal-100/60 dark:hover:bg-slate-800 text-[10.5px] font-medium text-teal-800 dark:text-teal-200 transition-colors"
-                      title="在宽屏弹窗中展开查看完整对比表"
-                    >
-                      <Maximize2 className="w-3 h-3" />
-                      <span>宽屏查看</span>
-                    </button>
-                  )}
-                  {onReviseSurveyOverview && !isStreaming && (
-                    <button
-                      type="button"
-                      onClick={onReviseSurveyOverview}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-500/40 bg-white/90 dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300 transition-colors"
-                      title="AI 局部纠错或补充方法族横向对比表"
-                    >
-                      <Wand2 className="w-3 h-3" />
-                      <span>AI 纠错</span>
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
             <p className="break-words">
               <MathText text={surveyOverview.taxonomy_summary} />
             </p>
-          </div>
-        )}
-
-        {/* Action row when taxonomy_summary was empty */}
-        {!surveyOverview.taxonomy_summary?.trim() && !wideMode && (
-          <div className="flex items-center justify-end gap-1.5">
-            {families.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setTableModalOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-indigo-300 text-[10.5px] font-medium text-ink-600 dark:text-slate-300"
-              >
-                <Maximize2 className="w-3 h-3" />
-                <span>宽屏查看</span>
-              </button>
-            )}
-            {onReviseSurveyOverview && !isStreaming && (
-              <button
-                type="button"
-                onClick={onReviseSurveyOverview}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/15 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300"
-              >
-                <Wand2 className="w-3 h-3" />
-                <span>AI 纠错对比表</span>
-              </button>
-            )}
           </div>
         )}
 
@@ -419,44 +365,19 @@ export function InnovationPanel({
               e.stopPropagation();
               setHelpOpen((v) => !v);
             }}
-            className={`hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center justify-center p-1 rounded-md transition-colors shrink-0 ${
               helpOpen
                 ? 'bg-indigo-100 dark:bg-indigo-500/25 text-indigo-800 dark:text-indigo-200'
                 : 'text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200 hover:bg-paper-200/70 dark:hover:bg-slate-800'
             }`}
-            title={`点击查看「${profile.innovation.verifiedBadge} / ${profile.innovation.unverifiedBadge}」的判定含义`}
+            title={`查看「${profile.innovation.verifiedBadge} / ${profile.innovation.unverifiedBadge}」的判定含义`}
+            aria-label={`查看「${profile.innovation.verifiedBadge} / ${profile.innovation.unverifiedBadge}」的判定含义`}
           >
-            <HelpCircle className="w-3 h-3" />
-            <span>{isSurvey ? '标签说明' : '什么是实证/待核验'}</span>
+            <HelpCircle className="w-3.5 h-3.5" />
           </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!isStreaming &&
-            (isSurvey && surveySubTab === 'overview'
-              ? onReviseSurveyOverview
-              : onReviseInnovations) && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (isSurvey && surveySubTab === 'overview' && onReviseSurveyOverview) {
-                    onReviseSurveyOverview();
-                  } else {
-                    onReviseInnovations?.();
-                  }
-                }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:text-indigo-700 dark:hover:text-indigo-300 text-[10.5px] font-medium text-ink-600 dark:text-slate-300 transition-colors whitespace-nowrap"
-                title={
-                  isSurvey && surveySubTab === 'overview'
-                    ? 'AI 局部纠错：修正或补充主流方法族横向对比表与开放挑战'
-                    : 'AI 局部纠错：修正内容描述、支撑状态或补充遗漏条目'
-                }
-              >
-                <Wand2 className="w-3 h-3" />
-                <span>AI 纠错</span>
-              </button>
-            )}
           {!collapsed &&
             (!isSurvey || surveySubTab === 'insights') &&
             innovations.length > 0 && (
@@ -527,11 +448,11 @@ export function InnovationPanel({
             <button
               type="button"
               onClick={() => setTableModalOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium text-ink-500 dark:text-slate-400 hover:text-teal-700 dark:hover:text-teal-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium text-ink-500 dark:text-slate-400 hover:text-teal-700 dark:hover:text-teal-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
               title="宽屏弹窗查看完整对比表"
             >
               <Maximize2 className="w-3 h-3" />
-              <span>宽屏展开</span>
+              <span className="hidden sm:inline">宽屏</span>
             </button>
           )}
         </div>
@@ -913,19 +834,6 @@ export function InnovationPanel({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {onReviseSurveyOverview && !isStreaming && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTableModalOpen(false);
-                      onReviseSurveyOverview();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/80 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-xs font-medium transition-colors"
-                  >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    <span>AI 纠错对比表</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => setTableModalOpen(false)}

@@ -743,32 +743,51 @@ def strip_json_fences(raw_text: str) -> str:
     return text.strip()
 
 
+_LATEX_COLLIDING_COMMANDS = (
+    # b-commands (collide with JSON \b backspace)
+    "begin|beta|bar|bm|bf|biggm|biggl|biggr|bigg|bigm|bigl|bigr|big|binom|bot|boxed|bullet|bmod|boldsymbol|bowtie|breve|"
+    "bigcap|bigcup|bigodot|bigoplus|bigotimes|bigsqcup|biguplus|bigvee|bigwedge|because|backsimeq|backsim|between|bmatrix|"
+    # f-commands (collide with JSON \f form-feed)
+    "frac|forall|flat|fbox|frown|footnotesize|"
+    # n-commands (collide with JSON \n newline; exclude bare 'ne'/'ni' to avoid breaking \ne.g. / \ni.e.)
+    "nabla|neq|nu|norm|notin|not|neg|nless|ngtr|nleq|ngeq|nsubseteq|nsupseteq|nparallel|nmid|natural|nwarrow|nearrow|"
+    # r-commands (collide with JSON \r carriage return)
+    "rho|rightleftharpoons|rightrightarrows|rightleftarrows|rightharpoonup|rightharpoondown|rightarrow|right|"
+    "rangle|rceil|rfloor|rm|rank|ref|rvert|rVert|rbrace|rbrack|restriction|rhd|"
+    # t-commands (collide with JSON \t tab)
+    "textnormal|textbf|textit|textrm|texttt|textsf|textsc|textup|textsl|text|theta|tau|times|tilde|"
+    "triangledown|triangleleft|triangleright|triangleq|triangle|tfrac|therefore|thickapprox|thicksim|tbinom|tanh|tan|top|to|tr|tiny"
+)
+_LATEX_NON_JSON_ESCAPE_RE = re.compile(r'(?<!\\)((?:\\\\)*)\\(?!(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))')
+_LATEX_COLLIDING_CMD_RE = re.compile(rf'(?<!\\)((?:\\\\)*)\\({_LATEX_COLLIDING_COMMANDS})(?![A-Za-z])')
+
+
 def _repair_latex_backslashes(text: str) -> str:
-    """Escape bare LaTeX backslashes (e.g. \\alpha, \\frac, \\mathcal) that break strict JSON decoding."""
-    repaired = re.sub(
-        r'(?<!\\)((?:\\\\)*)\\(?!(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))',
-        r'\1\\\\',
-        text,
-    )
-    repaired = re.sub(
-        r'(?<!\\)((?:\\\\)*)\\(frac|tau|theta|times|text|tilde|top|beta|bar|mathbf|mathbb|mathcal|rho|right|rightarrow|nabla|nu|neq|norm)\b',
-        r'\1\\\\\2',
-        repaired,
-    )
+    """Escape bare single-escaped LaTeX backslashes inside JSON strings BEFORE json.loads().
+
+    Preserves legitimate JSON escapes (\\n, \\t, \\r, \\\", \\\\, \\uXXXX) and already
+    double-escaped LaTeX (\\\\frac, \\\\beta) while rescuing bare commands such as
+    \\frac, \\begin, \\beta, \\theta, \\bm, \\neq, \\to, \\rho, \\right, \\text, \\alpha, \\mathbbm.
+    """
+    repaired = _LATEX_NON_JSON_ESCAPE_RE.sub(r"\1\\\\", text)
+    repaired = _LATEX_COLLIDING_CMD_RE.sub(r"\1\\\\\2", repaired)
     return repaired
 
 
 def parse_json_lenient(raw_text: str) -> dict[str, Any]:
     cleaned = strip_json_fences(raw_text)
+    repaired_pre = _repair_latex_backslashes(cleaned)
     try:
-        data = json.loads(cleaned)
+        data = json.loads(repaired_pre)
     except json.JSONDecodeError as first_exc:
-        repaired = re.sub(r",\s*([}\]])", r"\1", cleaned)
-        repaired = _repair_latex_backslashes(repaired)
+        repaired_fallback = re.sub(r",\s*([}\]])", r"\1", repaired_pre)
         try:
-            data = json.loads(repaired)
+            data = json.loads(repaired_fallback)
         except json.JSONDecodeError:
-            raise LLMJsonParseError(f"模型返回的 JSON 无法解析: {first_exc}") from first_exc
+            try:
+                data = json.loads(re.sub(r",\s*([}\]])", r"\1", cleaned))
+            except json.JSONDecodeError:
+                raise LLMJsonParseError(f"模型返回的 JSON 无法解析: {first_exc}") from first_exc
 
     if not isinstance(data, dict):
         raise LLMJsonParseError("模型返回的顶层 JSON 必须是对象 (object)。")

@@ -9,6 +9,7 @@
     --color-paper-200: 232 227 217;
     --color-paper-300: 214 206 192;
     --color-ink-900: 26 28 30;
+    --color-ink-800: 38 43 50;
     --color-ink-700: 55 60 66;
     --color-ink-500: 92 100 110;
     --color-ink-400: 132 141 152;
@@ -21,6 +22,7 @@
     --color-paper-200: 30 41 59;
     --color-paper-300: 51 65 85;
     --color-ink-900: 241 245 249;
+    --color-ink-800: 226 232 240;
     --color-ink-700: 203 213 225;
     --color-ink-500: 148 163 184;
     --color-ink-400: 100 116 139;
@@ -34,7 +36,7 @@
     padding: 0;
     background-color: rgb(var(--color-paper-50));
     color: rgb(var(--color-ink-900));
-    font-family: Inter, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -50,14 +52,15 @@
 
 /* KaTeX typography harmony with CJK / Latin UI text */
 .katex {
-  font-size: 1.03em !important;
+  font-size: 1.03em;
   line-height: 1.35;
 }
 
 .katex-display {
-  margin: 0.25rem 0 !important;
+  margin: 0.9rem 0 !important;
+  padding: 0.25rem 0;
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: visible;
 }
 
 .math-fallback {

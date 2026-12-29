@@ -5,6 +5,7 @@ interface ThemeToggleProps {
   mode: ThemeMode;
   onChange: (mode: ThemeMode) => void;
   showLabels?: boolean;
+  variant?: 'segmented' | 'cycle';
 }
 
 const OPTIONS: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
@@ -13,7 +14,34 @@ const OPTIONS: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'system', label: '跟随系统', icon: Monitor },
 ];
 
-export function ThemeToggle({ mode, onChange, showLabels = false }: ThemeToggleProps) {
+export function ThemeToggle({
+  mode,
+  onChange,
+  showLabels = false,
+  variant = 'segmented',
+}: ThemeToggleProps) {
+  if (variant === 'cycle') {
+    const currentIndex = Math.max(
+      0,
+      OPTIONS.findIndex((o) => o.value === mode)
+    );
+    const current = OPTIONS[currentIndex] ?? OPTIONS[0];
+    const next = OPTIONS[(currentIndex + 1) % OPTIONS.length];
+    const Icon = current.icon;
+
+    return (
+      <button
+        type="button"
+        onClick={() => onChange(next.value)}
+        title={`当前主题：${current.label}（点击切换为${next.label}）`}
+        aria-label={`当前主题：${current.label}，点击切换为${next.label}`}
+        className="inline-flex items-center justify-center p-1.5 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors shrink-0"
+      >
+        <Icon className="w-3.5 h-3.5 shrink-0" />
+      </button>
+    );
+  }
+
   return (
     <div
       role="radiogroup"

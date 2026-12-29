@@ -7,7 +7,6 @@ import {
   PanelTopClose,
   PanelTopOpen,
   Sparkles,
-  Wand2,
 } from 'lucide-react';
 import type { PaperListItem, PaperMeta } from '../types';
 import { isSurveyPaperType, resolvePaperSourceDisplay } from '../lib/domainProfiles';
@@ -28,7 +27,7 @@ export function SummaryBanner({
   paperType,
   hasSurveyOverview = false,
   onGenerateSurveyOverview,
-  onReviseSummary,
+  onReviseSummary: _onReviseSummary,
 }: SummaryBannerProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -134,17 +133,6 @@ export function SummaryBanner({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {onReviseSummary && (
-              <button
-                type="button"
-                onClick={onReviseSummary}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-ink-500 dark:text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-indigo-50/70 dark:hover:bg-indigo-500/15 transition-colors"
-                title="AI 局部纠错：修正摘要总结、核心问题或方法描述"
-              >
-                <Wand2 className="w-3 h-3" />
-                <span className="hidden sm:inline">AI 纠错</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}

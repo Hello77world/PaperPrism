@@ -6,18 +6,19 @@ export default {
     extend: {
       fontFamily: {
         sans: [
-          'Inter',
-          '"PingFang SC"',
-          '"Microsoft YaHei UI"',
-          '"Microsoft YaHei"',
+          '"Segoe UI Variable Text"',
           '"Segoe UI"',
+          '"PingFang SC"',
+          '"HarmonyOS Sans SC"',
+          '"Microsoft YaHei"',
           'system-ui',
+          '-apple-system',
           'sans-serif',
         ],
         serif: [
           '"Newsreader"',
           '"Songti SC"',
-          '"Microsoft YaHei UI"',
+          '"Microsoft YaHei"',
           'Georgia',
           'serif',
         ],
@@ -39,6 +40,7 @@ export default {
         },
         ink: {
           900: 'rgb(var(--color-ink-900) / <alpha-value>)',
+          800: 'rgb(var(--color-ink-800) / <alpha-value>)',
           700: 'rgb(var(--color-ink-700) / <alpha-value>)',
           500: 'rgb(var(--color-ink-500) / <alpha-value>)',
           400: 'rgb(var(--color-ink-400) / <alpha-value>)',

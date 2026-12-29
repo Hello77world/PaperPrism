@@ -10,7 +10,11 @@ from fastapi.testclient import TestClient
 
 from backend.main import app
 from backend.pipeline import extractor
-from backend.services.llm_client import TokenUsage
+from backend.pipeline.prompts import (
+    build_explain_selection_system_prompt,
+    build_paper_chat_system_prompt,
+)
+from backend.services.llm_client import TokenUsage, parse_json_lenient
 from backend.storage import db
 
 
@@ -309,3 +313,219 @@ def test_chat_always_supplies_full_paper_without_toggle(
     assert data["context_coverage"]["mode"] == "full"
     assert data["context_coverage"]["covered_pages"] == 3
     assert data["context_coverage"]["total_pages"] == 3
+
+
+def test_strip_inline_block_ids_variants() -> None:
+    strip_fn = extractor._strip_inline_block_ids
+
+    # Single, adjacent, comma-separated, pipe, table ID, parenthesized, fullwidth, and backticked
+    assert strip_fn("核心发现准确率提升了 3.2% [p4_b21][p4_b38]。") == "核心发现准确率提升了 3.2%。"
+    assert strip_fn("见实验结果 [p4_b21, p4_b38] 以及表 2 [p6_t0]。") == "见实验结果 以及表 2。"
+    assert strip_fn("Results improve significantly [p4_b21|p.4].") == "Results improve significantly."
+    assert strip_fn("详见第 4 页 (p4_b21) 与（p4_b38、p6_t0）的分析。") == "详见第 4 页 与的分析。"
+    assert strip_fn("引用出处 `[p4_b21]`，数值来自 `p6_t0` 之外 [p2_b5; p3_b9]。") == "引用出处，数值来自 `p6_t0` 之外。"
+
+    # Must NOT damage math formulas, tensor shapes, citations [1], normal parens, or markdown structure
+    multiline = (
+        "1. 核心损失函数为 $L_{total} = L_{ce} + \\lambda_{bal} L_{bal}$ [p4_b21]。\n"
+        "  - 输入张量形状为 [B, L, D] 且参考文献 [1] (see Fig. 2) 保持原样。\n"
+        "$$\n"
+        "p_1 + p_2 = 1\n"
+        "$$"
+    )
+    expected = (
+        "1. 核心损失函数为 $L_{total} = L_{ce} + \\lambda_{bal} L_{bal}$。\n"
+        "  - 输入张量形状为 [B, L, D] 且参考文献 [1] (see Fig. 2) 保持原样。\n"
+        "$$\n"
+        "p_1 + p_2 = 1\n"
+        "$$"
+    )
+    assert strip_fn(multiline) == expected
+
+
+def test_chat_harvests_inline_block_ids_and_strips_from_answer(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paper_id = _upload_paper(client, "Inline Block Id Harvest Paper", pages=2)
+    record = db.get_paper(paper_id)
+    assert record is not None
+    block_ids = list(record["blocks"].keys())
+    assert len(block_ids) >= 2
+    bid1, bid2 = block_ids[0], block_ids[1]
+
+    async def fake_complete_json_with_usage(
+        *,
+        config: Any,
+        system_prompt: str,
+        user_prompt: str,
+        images_b64: Any = None,
+        progress_cb: Any = None,
+        cancel_check: Any = None,
+    ) -> tuple[dict[str, Any], TokenUsage]:
+        return (
+            {
+                "answer": f"第 1 页摘要说明了核心方法 [{bid1}][{bid2}]，并给出了补充说明 [p6_t0] ({bid1}|p.1)。",
+                "cited_block_ids": [],
+                "suggested_followups": ["还有哪些实验结果？", "局限性是什么？"],
+            },
+            TokenUsage(prompt_tokens=150, completion_tokens=40, total_tokens=190),
+        )
+
+    monkeypatch.setattr(extractor.default_llm_client, "complete_json_with_usage", fake_complete_json_with_usage)
+
+    resp = client.post(
+        f"/api/papers/{paper_id}/chat",
+        headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-key"},
+        json={"question": "核心方法是什么？"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+
+    # Inline block IDs MUST be harvested into anchors[] before stripping
+    anchor_ids = [a["block_id"] for a in data["anchors"]]
+    assert bid1 in anchor_ids
+    assert bid2 in anchor_ids
+
+    # Raw block IDs MUST be stripped from returned and persisted answer
+    assert bid1 not in data["answer"]
+    assert bid2 not in data["answer"]
+    assert "p6_t0" not in data["answer"]
+    assert data["answer"] == "第 1 页摘要说明了核心方法，并给出了补充说明。"
+
+    sessions = db.list_chat_sessions(paper_id)
+    assert len(sessions) == 1
+    assistant_msgs = [m for m in sessions[0]["messages"] if m["role"] == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert bid1 not in assistant_msgs[0]["content"]
+    assert bid2 not in assistant_msgs[0]["content"]
+
+
+def test_explain_selection_strips_leaked_block_ids(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paper_id = _upload_paper(client, "Explain Selection Strip Paper", pages=2)
+
+    async def fake_complete_json_with_usage(
+        *,
+        config: Any,
+        system_prompt: str,
+        user_prompt: str,
+        images_b64: Any = None,
+        progress_cb: Any = None,
+        cancel_check: Any = None,
+    ) -> tuple[dict[str, Any], TokenUsage]:
+        return (
+            {"answer": "该片段总结了核心机制 [p1_b2|p.1]（p1_b3, p2_t0）。"},
+            TokenUsage(prompt_tokens=100, completion_tokens=30, total_tokens=130),
+        )
+
+    monkeypatch.setattr(extractor.default_llm_client, "complete_json_with_usage", fake_complete_json_with_usage)
+
+    resp = client.post(
+        f"/api/papers/{paper_id}/explain-selection",
+        headers={"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-key"},
+        json={"selected_text": "ALPHA_PAGE_ONE_CONTENT", "page": 1, "mode": "explain"},
+    )
+    assert resp.status_code == 200, resp.text
+    answer = resp.json()["answer"]
+    assert "p1_b2" not in answer
+    assert "p1_b3" not in answer
+    assert "p2_t0" not in answer
+    assert answer == "该片段总结了核心机制。"
+
+
+def test_prompts_forbid_inline_block_ids() -> None:
+    chat_prompt = build_paper_chat_system_prompt()
+    assert "也可以在 `answer` 关键论据句末用 `[p6_t0]` 标注出处" not in chat_prompt
+    assert "严禁在 `answer` 正文中直接输出任何内部区块编号" in chat_prompt
+
+    explain_prompt = build_explain_selection_system_prompt(mode="explain")
+    translate_prompt = build_explain_selection_system_prompt(mode="translate")
+    assert "严禁在 `answer` 正文中输出内部区块编号" in explain_prompt
+    assert "严禁在 `answer` 正文中输出内部区块编号" in translate_prompt
+    assert "###" in chat_prompt
+    assert "排版与公式规范" in chat_prompt
+    assert "\\\\frac" in chat_prompt
+    assert "\\\\begin{aligned}" in chat_prompt
+
+
+def test_parse_json_lenient_preserves_single_escaped_latex_and_real_escapes() -> None:
+    # Single-escaped LaTeX commands starting with JSON escape letters (b, f, n, r, t)
+    # MUST NOT be silently corrupted into control characters (\x08, \x0c, \n, \r, \t).
+    raw_single_escaped = (
+        '{"answer": "### 核心推导\\n\\n'
+        r'行内公式：$\frac{a}{b} + \beta_1 + \theta_i + \tau_0 + \rho_t + \bm{X} + \mathbbm{1} + \mathbf{W}$。'
+        '\\n\\n'
+        r'独立公式：$$\begin{aligned} x &\neq y, \quad u \notin S, \quad \nabla f(x) \to \rho \\ '
+        r'\text{loss} &= \textbf{MSE} \times \tilde{y}^\top + \binom{n}{k} + \boxed{\norm{x}} \right) '
+        r'\forall \nu_k \big( \bigl[ \rangle \rceil \rfloor \rm{d}x \end{aligned}$$'
+        '\\n\\n'
+        '第一段\\nnot only that\\ne.g., see Table 1.\\n\\tIndented line with \\"quotes\\"."}'
+    )
+    parsed = parse_json_lenient(raw_single_escaped)
+    ans = parsed["answer"]
+
+    # No silent control-char corruption (\x08 backspace, \x0c form-feed, \x0d carriage return)
+    assert "\x08" not in ans
+    assert "\x0c" not in ans
+    assert "\x0d" not in ans
+
+    # Every single-escaped LaTeX command preserved intact
+    for token in (
+        r"\frac{a}{b}",
+        r"\beta_1",
+        r"\theta_i",
+        r"\tau_0",
+        r"\rho_t",
+        r"\bm{X}",
+        r"\mathbbm{1}",
+        r"\mathbf{W}",
+        r"\begin{aligned}",
+        r"\neq",
+        r"\notin",
+        r"\nabla",
+        r"\to",
+        r"\rho",
+        r"\text{loss}",
+        r"\textbf{MSE}",
+        r"\times",
+        r"\tilde{y}^\top",
+        r"\binom{n}{k}",
+        r"\boxed{\norm{x}}",
+        r"\right)",
+        r"\forall",
+        r"\nu_k",
+        r"\big(",
+        r"\bigl[",
+        r"\rangle",
+        r"\rceil",
+        r"\rfloor",
+        r"\rm{d}x",
+        r"\end{aligned}",
+    ):
+        assert token in ans, f"Expected LaTeX token missing or corrupted: {token!r} in {ans!r}"
+
+    # Genuine JSON escapes MUST remain intact
+    assert "### 核心推导\n\n行内公式" in ans
+    assert "第一段\nnot only that\ne.g., see Table 1.\n\tIndented line with \"quotes\"." in ans
+
+
+def test_parse_json_lenient_does_not_double_escape_valid_latex() -> None:
+    # Already properly double-escaped LaTeX inside valid JSON must decode to single backslash
+    raw_valid = (
+        '{"answer": "段落一\\n\\n'
+        '$$\\\\frac{1}{2} + \\\\beta + \\\\theta + \\\\text{ok} + \\\\begin{aligned} a &\\\\neq b \\\\end{aligned}$$"}'
+    )
+    parsed = parse_json_lenient(raw_valid)
+    ans = parsed["answer"]
+    assert "段落一\n\n" in ans
+    assert r"\frac{1}{2}" in ans
+    assert r"\\frac" not in ans
+    assert r"\beta" in ans
+    assert r"\\beta" not in ans
+    assert r"\theta" in ans
+    assert r"\text{ok}" in ans
+    assert r"\begin{aligned}" in ans
+    assert r"\neq" in ans

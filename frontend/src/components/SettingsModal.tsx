@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  BookOpenCheck,
   Brain,
   CheckCircle2,
+  Coins,
   Eye,
   EyeOff,
   ExternalLink,
@@ -10,6 +13,7 @@ import {
   GitBranch,
   Info,
   KeyRound,
+  Layers,
   Loader2,
   Palette,
   PenLine,
@@ -17,6 +21,7 @@ import {
   RotateCcw,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wallet,
@@ -24,16 +29,22 @@ import {
 } from 'lucide-react';
 import type {
   AccountBalanceResponse,
+  ActualSpentInfo,
+  DomainPreset,
   GraphDensity,
   GraphDisplaySettings,
   GraphLayoutStrategy,
   HealthResponse,
+  InteractionUsageStats,
   LlmProvider,
   LlmSettings,
+  PaperAnalysisResult,
+  PaperListItem,
   PyWebViewRuntimeInfo,
   ReasoningEffort,
   RemoteModelItem,
 } from '../types';
+import { DOMAIN_PRESET_OPTIONS, getDomainProfile } from '../lib/domainProfiles';
 import {
   clearAllApiKeys,
   DEFAULT_GRAPH_SETTINGS,
@@ -56,9 +67,11 @@ import { fetchAccountBalance, fetchAvailableModels } from '../lib/api';
 import type { ThemeMode } from '../lib/theme';
 import { ThemeToggle } from './ThemeToggle';
 
+export type SettingsTab = 'model' | 'reading' | 'graph' | 'usage';
+
 interface SettingsModalProps {
   open: boolean;
-  initialTab?: 'model' | 'graph';
+  initialTab?: SettingsTab;
   onClose: () => void;
   settings: LlmSettings;
   onSave: (next: LlmSettings) => void;
@@ -70,6 +83,19 @@ interface SettingsModalProps {
   onBalanceLoaded: (balance: AccountBalanceResponse | null) => void;
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
+  domainPreset?: DomainPreset;
+  onChangeDomainPreset?: (preset: DomainPreset) => void;
+  activePaper?: PaperListItem | null;
+  activeAnalysis?: PaperAnalysisResult | null;
+  interactionUsage?: InteractionUsageStats | null;
+  actualSpent?: ActualSpentInfo | null;
+  isSurveyMode?: boolean;
+  togglingSurveyMode?: boolean;
+  onToggleSurveyMode?: () => void;
+  isAnalyzing?: boolean;
+  onReanalyzePaper?: () => void;
+  autoAnalyzeMulti?: boolean;
+  onChangeAutoAnalyzeMulti?: (next: boolean) => void;
 }
 
 const PROVIDER_ORDER: LlmProvider[] = ['gemini', 'deepseek', 'openai_compatible'];
@@ -157,8 +183,21 @@ export function SettingsModal({
   onBalanceLoaded,
   themeMode,
   onChangeTheme,
+  domainPreset = 'auto',
+  onChangeDomainPreset,
+  activePaper = null,
+  activeAnalysis = null,
+  interactionUsage = null,
+  actualSpent = null,
+  isSurveyMode = false,
+  togglingSurveyMode = false,
+  onToggleSurveyMode,
+  isAnalyzing = false,
+  onReanalyzePaper,
+  autoAnalyzeMulti,
+  onChangeAutoAnalyzeMulti,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<'model' | 'graph'>(initialTab);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [configDraft, setConfigDraft] = useState<StoredLlmConfig>(() => loadAllProviderProfiles());
   const [initialSnapshotStr, setInitialSnapshotStr] = useState<string>('');
   const [unsavedPromptOpen, setUnsavedPromptOpen] = useState(false);
@@ -603,18 +642,58 @@ export function SettingsModal({
   const dpapiEnabled = Boolean(desktopInfo?.dpapi_available || isDpapiProtected());
 
   const canQueryRemote = Boolean(draft.apiKey.trim()) || hasMatchingEnvKey;
+  const usageStats = activeAnalysis?.usage_stats ?? null;
+  const hasInteractionUsage = Boolean(
+    interactionUsage && (interactionUsage.calls > 0 || interactionUsage.total_tokens > 0)
+  );
+  const combinedTotalTokens =
+    (usageStats?.total_tokens ?? 0) + (interactionUsage?.total_tokens ?? 0);
+  const isReasoningDegraded = Boolean(
+    usageStats &&
+      (usageStats.actual_reasoning_effort === 'fallback_default' ||
+        (usageStats.requested_reasoning_effort &&
+          usageStats.actual_reasoning_effort &&
+          usageStats.actual_reasoning_effort !== usageStats.requested_reasoning_effort))
+  );
+  const interactionBreakdownLabel = (() => {
+    if (!interactionUsage || interactionUsage.calls <= 0) return '';
+    const parts: string[] = [];
+    if (interactionUsage.chat_calls > 0) parts.push(`追问 ${interactionUsage.chat_calls}`);
+    if (interactionUsage.explain_calls > 0) parts.push(`划词 ${interactionUsage.explain_calls}`);
+    if (interactionUsage.graph_edit_calls > 0) parts.push(`微调 ${interactionUsage.graph_edit_calls}`);
+    if ((interactionUsage.revision_calls ?? 0) > 0) {
+      parts.push(`纠错 ${interactionUsage.revision_calls}`);
+    }
+    return parts.join(' · ') || `${interactionUsage.calls} 次`;
+  })();
+  const activeDomainProfile = getDomainProfile(
+    activeAnalysis?.paper_meta.domain ?? activePaper?.domain
+  );
+
+  const tabSubtitle =
+    activeTab === 'reading'
+      ? '集中管理界面外观主题、当前论文解析模式、学科预设与批量导入偏好（即时生效）'
+      : activeTab === 'graph'
+        ? '自定义流程图排版策略、紧凑密度、缩放保护与交互展开偏好（即时生效）'
+        : activeTab === 'usage'
+          ? '查看当前论文解析与追问/划词交互的 Token 消耗明细及思考强度生效状态'
+          : '每个厂商独立保存各自的 API Key、模型与思考强度，来回切换永不丢失';
 
   return (
     /* Backdrop intentionally has NO onClick so accidental outside clicks never close SettingsModal */
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 dark:bg-black/65 backdrop-blur-[2px] p-4">
       <div className="relative w-full max-w-2xl rounded-2xl bg-paper-50 dark:bg-slate-900 border border-paper-200 dark:border-slate-700/90 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Header + 2-Tab Switcher */}
+        {/* Header + 4-Tab Switcher */}
         <div className="bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800">
           <div className="flex items-center justify-between px-6 pt-4 pb-3">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-700 dark:text-indigo-300">
-                {activeTab === 'graph' ? (
+                {activeTab === 'reading' ? (
+                  <SlidersHorizontal className="w-4 h-4" />
+                ) : activeTab === 'graph' ? (
                   <GitBranch className="w-4 h-4" />
+                ) : activeTab === 'usage' ? (
+                  <Coins className="w-4 h-4" />
                 ) : (
                   <KeyRound className="w-4 h-4" />
                 )}
@@ -630,11 +709,7 @@ export function SettingsModal({
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-ink-500 dark:text-slate-400">
-                  {activeTab === 'graph'
-                    ? '自定义流程图排版策略、紧凑密度、缩放保护与交互展开偏好（即时生效）'
-                    : '每个厂商独立保存各自的 API Key、模型与思考强度，来回切换永不丢失'}
-                </p>
+                <p className="text-xs text-ink-500 dark:text-slate-400">{tabSubtitle}</p>
               </div>
             </div>
             <button
@@ -647,33 +722,47 @@ export function SettingsModal({
             </button>
           </div>
 
-          {graphSettings && onChangeGraphSettings && (
-            <div className="px-6 pb-3">
-              <div
-                role="tablist"
-                aria-label="设置分类"
-                className="inline-flex items-center rounded-xl bg-paper-100 dark:bg-slate-800/90 p-1 border border-paper-200/80 dark:border-slate-700"
+          <div className="px-6 pb-3 overflow-x-auto">
+            <div
+              role="tablist"
+              aria-label="设置分类"
+              className="inline-flex items-center rounded-xl bg-paper-100 dark:bg-slate-800/90 p-1 border border-paper-200/80 dark:border-slate-700 gap-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'model'}
+                onClick={() => setActiveTab('model')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
+                  activeTab === 'model'
+                    ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                    : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                }`}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'model'}
-                  onClick={() => setActiveTab('model')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                    activeTab === 'model'
-                      ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                      : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>模型与 API</span>
-                </button>
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>模型与 API</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'reading'}
+                onClick={() => setActiveTab('reading')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
+                  activeTab === 'reading'
+                    ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                    : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>阅读与解析</span>
+              </button>
+              {graphSettings && onChangeGraphSettings && (
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'graph'}
                   onClick={() => setActiveTab('graph')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
                     activeTab === 'graph'
                       ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
                       : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
@@ -682,12 +771,398 @@ export function SettingsModal({
                   <GitBranch className="w-3.5 h-3.5" />
                   <span>流程图与视图</span>
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'usage'}
+                onClick={() => setActiveTab('usage')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
+                  activeTab === 'usage'
+                    ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                    : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5" />
+                <span>消耗与统计</span>
+              </button>
             </div>
-          )}
+          </div>
         </div>
 
-        {activeTab === 'graph' && graphSettings && onChangeGraphSettings ? (
+        {activeTab === 'reading' ? (
+          <div className="overflow-y-auto px-6 py-5 space-y-4">
+            {/* 1. Theme Appearance */}
+            <div className="flex items-center justify-between flex-wrap gap-3 rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <Palette className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <div>
+                  <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    外观主题
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                    浅色 / 深色 / 跟随系统，即时生效并自动保存
+                  </p>
+                </div>
+              </div>
+              <ThemeToggle mode={themeMode} onChange={onChangeTheme} showLabels />
+            </div>
+
+            {/* 2. Current Paper Analysis Mode & Discipline Preset */}
+            <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 divide-y divide-paper-100 dark:divide-slate-700/80">
+              <div className="px-4 py-2.5 bg-paper-50/75 dark:bg-slate-800/90 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-ink-700 dark:text-slate-200">
+                  论文解析偏好{activePaper ? '（当前论文）' : '（默认设置）'}
+                </span>
+                {activePaper && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-medium rounded-full border ${activeDomainProfile.badgeCls}`}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: activeDomainProfile.dotColor }}
+                    />
+                    <span>识别学科：{activeDomainProfile.shortLabel}</span>
+                  </span>
+                )}
+              </div>
+
+              {activePaper && onToggleSurveyMode && (
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm font-medium text-ink-900 dark:text-slate-100">
+                      <BookOpenCheck className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                      <span>当前论文综述模式</span>
+                    </div>
+                    <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      开启后即时切换为「综述精读与主流方法族横向对比表」视图；重新解析时将按全章分层策略解析。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isSurveyMode}
+                    disabled={isAnalyzing || togglingSurveyMode}
+                    onClick={onToggleSurveyMode}
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                      isSurveyMode
+                        ? 'bg-teal-600 cursor-pointer'
+                        : 'bg-paper-300 dark:bg-slate-600 cursor-pointer'
+                    }`}
+                  >
+                    {togglingSurveyMode ? (
+                      <Loader2 className="w-4 h-4 m-auto animate-spin text-white" />
+                    ) : (
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                          isSurveyMode ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {onChangeDomainPreset && (
+                <div className="px-4 py-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div>
+                      <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                        学科解析预设
+                      </div>
+                      <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                        决定新导入或重新解析论文时采用的学科提示词与术语模板
+                      </p>
+                    </div>
+                    <select
+                      value={domainPreset}
+                      onChange={(e) => onChangeDomainPreset(e.target.value as DomainPreset)}
+                      className="rounded-xl border border-paper-300 dark:border-slate-600 bg-paper-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                    >
+                      {DOMAIN_PRESET_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {activePaper && onReanalyzePaper && (
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-paper-100 dark:border-slate-700/70">
+                      <span className="text-[11px] text-ink-500 dark:text-slate-400 truncate">
+                        更改学科预设后，可对当前论文立即应用重解析
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={onReanalyzePaper}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium disabled:opacity-50 transition-colors shrink-0"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>以此预设重新解析</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 3. Batch Import Preference */}
+            {typeof autoAnalyzeMulti === 'boolean' && onChangeAutoAnalyzeMulti && (
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5">
+                <div>
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-ink-900 dark:text-slate-100">
+                    <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span>批量导入多篇 PDF 自动并发解析</span>
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                    一次拖入或选择多篇 PDF 时，每上传完成一篇即自动在后台并发启动 AI 解析；关闭则仅先入库。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoAnalyzeMulti}
+                  onClick={() => onChangeAutoAnalyzeMulti(!autoAnalyzeMulti)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                    autoAnalyzeMulti ? 'bg-indigo-600' : 'bg-paper-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      autoAnalyzeMulti ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end pt-2 border-t border-paper-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        ) : activeTab === 'usage' ? (
+          <div className="overflow-y-auto px-6 py-5 space-y-4">
+            {activePaper && (usageStats || hasInteractionUsage) ? (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-3.5">
+                    <div className="text-[11px] font-medium text-ink-500 dark:text-slate-400">
+                      论文解析消耗
+                    </div>
+                    <div className="mt-1 font-mono text-lg font-bold text-ink-900 dark:text-slate-100">
+                      {(usageStats?.total_tokens ?? 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10.5px] text-ink-400 dark:text-slate-500 mt-0.5">
+                      {usageStats ? `耗时 ${usageStats.duration_sec.toFixed(1)}s` : '暂无解析记录'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-3.5">
+                    <div className="text-[11px] font-medium text-ink-500 dark:text-slate-400">
+                      追问 / 划词 / 纠错
+                    </div>
+                    <div className="mt-1 font-mono text-lg font-bold text-indigo-700 dark:text-indigo-300">
+                      {(interactionUsage?.total_tokens ?? 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10.5px] text-ink-400 dark:text-slate-500 mt-0.5 truncate">
+                      {interactionBreakdownLabel || '暂无交互调用'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/35 bg-indigo-50/55 dark:bg-indigo-500/10 p-3.5">
+                    <div className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-300">
+                      当前论文累计总计
+                    </div>
+                    <div className="mt-1 font-mono text-lg font-bold text-indigo-950 dark:text-white">
+                      {combinedTotalTokens.toLocaleString()}
+                    </div>
+                    <div className="text-[10.5px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">
+                      Tokens（精确 API 返回统计）
+                    </div>
+                  </div>
+                </div>
+
+                {usageStats && (
+                  <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-4 space-y-2 text-xs">
+                    <div className="flex items-center justify-between pb-2 border-b border-paper-100 dark:border-slate-700/80">
+                      <span className="font-semibold text-ink-900 dark:text-slate-100">
+                        结构化解析明细
+                      </span>
+                      <span className="font-mono text-[11px] text-ink-500 dark:text-slate-400">
+                        {usageStats.model || usageStats.provider}
+                      </span>
+                    </div>
+
+                    {(usageStats.requested_reasoning_effort ||
+                      usageStats.actual_reasoning_effort) && (
+                      <div className="rounded-lg bg-paper-50 dark:bg-slate-900/70 border border-paper-200/80 dark:border-slate-700 px-3 py-2 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-500 dark:text-slate-400">请求思考强度</span>
+                          <span className="font-medium text-ink-800 dark:text-slate-200">
+                            {formatReasoningEffortLabel(usageStats.requested_reasoning_effort)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-500 dark:text-slate-400">实际生效强度</span>
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold ${
+                              isReasoningDegraded
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {isReasoningDegraded && <AlertTriangle className="w-3 h-3" />}
+                            {formatReasoningEffortLabel(usageStats.actual_reasoning_effort)}
+                          </span>
+                        </div>
+                        {usageStats.reasoning_fallback_reason && (
+                          <p className="text-[11px] text-amber-800 dark:text-amber-200 pt-1 border-t border-paper-200/70 dark:border-slate-700 leading-relaxed">
+                            {usageStats.reasoning_fallback_reason}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 pt-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">输入 Token</span>
+                        <span className="font-mono text-ink-800 dark:text-slate-200">
+                          {usageStats.prompt_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">输出 Token</span>
+                        <span className="font-mono text-ink-800 dark:text-slate-200">
+                          {usageStats.completion_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">深度思考 Token</span>
+                        <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                          {usageStats.reasoning_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">缓存命中 Token</span>
+                        <span className="font-mono text-emerald-700 dark:text-emerald-300">
+                          {usageStats.cached_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {hasInteractionUsage && interactionUsage && (
+                  <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/30 bg-indigo-50/45 dark:bg-indigo-500/10 p-4 space-y-2 text-xs">
+                    <div className="flex items-center justify-between pb-1.5 border-b border-indigo-200/60 dark:border-indigo-500/25">
+                      <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                        交互累计明细（{interactionBreakdownLabel}）
+                      </span>
+                      {interactionUsage.last_model && (
+                        <span className="font-mono text-[11px] text-indigo-700 dark:text-indigo-300">
+                          {interactionUsage.last_model}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">交互输入</span>
+                        <span className="font-mono text-ink-800 dark:text-slate-200">
+                          {interactionUsage.prompt_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-500 dark:text-slate-400">交互输出</span>
+                        <span className="font-mono text-ink-800 dark:text-slate-200">
+                          {interactionUsage.completion_tokens.toLocaleString()}
+                        </span>
+                      </div>
+                      {interactionUsage.reasoning_tokens > 0 && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-ink-500 dark:text-slate-400">交互思考</span>
+                          <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                            {interactionUsage.reasoning_tokens.toLocaleString()}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {actualSpent && actualSpent.paperId === activePaper.id && (
+                  <div className="rounded-xl bg-emerald-50/85 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30 px-4 py-3 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                        本次解析余额实扣
+                      </div>
+                      <p className="text-[11px] text-emerald-700/85 dark:text-emerald-300/80 mt-0.5">
+                        按解析前后接口实时余额差值精确计算
+                      </p>
+                    </div>
+                    <span className="font-mono text-sm font-bold text-emerald-950 dark:text-emerald-100">
+                      {formatCurrencySymbol(actualSpent.currency)}
+                      {actualSpent.amount < 0.01
+                        ? actualSpent.amount.toFixed(4)
+                        : actualSpent.amount.toFixed(2)}{' '}
+                      {actualSpent.currency}
+                    </span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-5 py-8 text-center space-y-2">
+                <Coins className="w-7 h-7 mx-auto text-amber-500/80" />
+                <p className="text-sm font-medium text-ink-800 dark:text-slate-200">
+                  {activePaper ? '当前论文尚未产生 Token 消耗统计' : '请先打开一篇已解析的论文'}
+                </p>
+                <p className="text-xs text-ink-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
+                  完成论文解析或发起 AI 追问、划词解释后，这里会集中展示精确的输入/输出/思考 Token 与实扣统计。
+                </p>
+              </div>
+            )}
+
+            {/* Quick Cached Balance Overview */}
+            {cachedBalance && cachedBalance.supported && cachedBalance.balances.length > 0 && (
+              <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3 flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="text-ink-600 dark:text-slate-300">最近查询账户余额：</span>
+                  {cachedBalance.balances.map((b, i) => (
+                    <span
+                      key={`${b.currency}-${i}`}
+                      className="font-mono font-semibold text-emerald-800 dark:text-emerald-300"
+                    >
+                      {formatCurrencySymbol(b.currency)}
+                      {b.total_balance} {b.currency}
+                    </span>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('model')}
+                  className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  前往模型页刷新 →
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end pt-2 border-t border-paper-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        ) : activeTab === 'graph' && graphSettings && onChangeGraphSettings ? (
           <div className="overflow-y-auto px-6 py-5 space-y-4">
             {/* 1. Layout Strategy */}
             <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-4 space-y-2.5">
@@ -1556,20 +2031,6 @@ export function SettingsModal({
                 根据模型名推测为纯文本模型，建议关闭；若该自定义接口实际支持多模态，仍可手动开启，不支持时将自动回退纯文本。
               </p>
             ) : null}
-          </div>
-
-          {/* Global Color Theme Switcher */}
-          <div className="flex items-center justify-between flex-wrap gap-3 rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Palette className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <div>
-                <div className="text-sm font-medium text-ink-900 dark:text-slate-100">界面颜色主题</div>
-                <p className="text-[11px] text-ink-500 dark:text-slate-400">
-                  即时生效并保存在本地浏览器
-                </p>
-              </div>
-            </div>
-            <ThemeToggle mode={themeMode} onChange={onChangeTheme} showLabels />
           </div>
 
           {/* Desktop Local Data Directory & Privacy Controls */}

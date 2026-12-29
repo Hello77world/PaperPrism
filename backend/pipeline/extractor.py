@@ -2539,7 +2539,39 @@ _FIG_TAB_EQ_RE = re.compile(
     re.IGNORECASE,
 )
 _BLOCK_ID_INLINE_RE = re.compile(r"\b(p\d+_[bt]\d+)\b")
+_BLOCK_ID_ITEM_PAT = r"p\d+_[bt]\d+(?:\s*\|\s*p\.?\s*\d+)?"
+_BLOCK_ID_LIST_PAT = rf"{_BLOCK_ID_ITEM_PAT}(?:\s*[,，、;；]\s*{_BLOCK_ID_ITEM_PAT})*"
+_INLINE_BLOCK_ID_TAG_RE = re.compile(
+    rf"(?:`?\[\s*{_BLOCK_ID_LIST_PAT}\s*\]`?"
+    rf"|`?\(\s*{_BLOCK_ID_LIST_PAT}\s*\)`?"
+    rf"|（\s*{_BLOCK_ID_LIST_PAT}\s*）"
+    rf"|【\s*{_BLOCK_ID_LIST_PAT}\s*】"
+    rf"|［\s*{_BLOCK_ID_LIST_PAT}\s*］)",
+    re.IGNORECASE,
+)
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]")
+
+
+def _strip_inline_block_ids(text: str) -> str:
+    """Remove leaked internal block-ID tags like [p4_b21], [p4_b21|p.4], [p4_b21, p4_b38], (p4_b21), [p6_t0]
+    and tidy stray horizontal spaces around punctuation without altering newlines, indentation, or math."""
+    if not text or not _INLINE_BLOCK_ID_TAG_RE.search(text):
+        return text
+
+    cleaned_lines: list[str] = []
+    for line in text.split("\n"):
+        if not _INLINE_BLOCK_ID_TAG_RE.search(line):
+            cleaned_lines.append(line)
+            continue
+        stripped_lead = line.lstrip(" \t")
+        indent = line[: len(line) - len(stripped_lead)]
+        body = _INLINE_BLOCK_ID_TAG_RE.sub("", stripped_lead)
+        body = re.sub(r"[ \t]{2,}", " ", body)
+        body = re.sub(r"[ \t]+([，。；：！？、,.;:!?\)）\]】])", r"\1", body)
+        body = re.sub(r"([（(\[【])[ \t]+", r"\1", body)
+        body = body.strip(" \t")
+        cleaned_lines.append(f"{indent}{body}" if body else "")
+    return "\n".join(cleaned_lines)
 
 _USD_TO_CNY_RATE = 7.25
 
@@ -2778,6 +2810,10 @@ async def explain_paper_selection(
     ).strip()
     if not answer:
         answer = json.dumps(raw_resp, ensure_ascii=False)
+    else:
+        cleaned_answer = _strip_inline_block_ids(answer).strip()
+        if cleaned_answer:
+            answer = cleaned_answer
 
     usage_stats = estimate_usage_stats(
         provider=llm_config.provider,
@@ -3422,6 +3458,10 @@ async def chat_with_paper(
 
     for m in _BLOCK_ID_INLINE_RE.finditer(answer):
         candidate_ids.append(m.group(1))
+
+    cleaned_answer = _strip_inline_block_ids(answer).strip()
+    if cleaned_answer:
+        answer = cleaned_answer
 
     # Resolve strictly against real blocks in SQLite
     anchors: list[Anchor] = []

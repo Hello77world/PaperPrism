@@ -27,7 +27,6 @@ import {
   Flame,
   Focus,
   FoldHorizontal,
-  HelpCircle,
   ImageDown,
   Layers,
   Loader2,
@@ -37,14 +36,11 @@ import {
   Play,
   PlusCircle,
   RefreshCw,
-  Send,
   Settings2,
-  SlidersHorizontal,
   Snowflake,
   Sparkles,
   Square,
   UnfoldHorizontal,
-  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -2427,10 +2423,7 @@ function ArchGraphInner({
   onSelectNode,
   onLocateNode,
   onSelectInnovation,
-  onEditGraph,
-  onReviseGraph,
   graphSettings,
-  onOpenGraphSettings,
   isStreaming,
   elapsedText,
   stageMessage,
@@ -2510,13 +2503,6 @@ function ArchGraphInner({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'svg' | 'png' | null>(null);
   const [exportToast, setExportToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [tagHelpOpen, setTagHelpOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [editInstruction, setEditInstruction] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [editFeedback, setEditFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
-    null
-  );
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const exportToastTimerRef = useRef<number | null>(null);
 
@@ -2897,31 +2883,6 @@ function ArchGraphInner({
     }
   };
 
-  const handleSubmitEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onEditGraph || !editInstruction.trim() || editing) return;
-    setEditing(true);
-    setEditFeedback(null);
-    try {
-      const res = await onEditGraph(editInstruction.trim());
-      setEditInstruction('');
-      const tok = res.usage_stats?.total_tokens;
-      setEditFeedback({
-        type: 'ok',
-        text: tok
-          ? `已局部更新架构图（本次微调消耗 ${tok.toLocaleString()} tokens）`
-          : '已局部更新架构图',
-      });
-    } catch (err) {
-      setEditFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : '微调架构图失败',
-      });
-    } finally {
-      setEditing(false);
-    }
-  };
-
   if (!graph || graph.nodes.length === 0) {
     return (
       <div className="h-full flex flex-col items-center justify-center bg-paper-50/70 dark:bg-slate-950 text-center px-6">
@@ -3035,14 +2996,13 @@ function ArchGraphInner({
     );
   }
 
-  const allCollapsed = expandedGroupIds.size === 0;
   const allExpanded = macroGroups.length > 0 && expandedGroupIds.size >= macroGroups.length;
   const isSelectedNodeLocated =
     Boolean(selectedNode) && activeHighlightKey === `node:${selectedNode?.id}`;
 
   return (
     <div className="relative h-full w-full flex flex-col bg-paper-50/60 dark:bg-slate-950 overflow-hidden">
-      {/* Graph Header Toolbar */}
+      {/* Graph Header Toolbar (4 direct buttons: Expand/Collapse toggle, LR/TB, Export, Fullscreen) */}
       <div className="shrink-0 px-3.5 py-2 bg-white/95 dark:bg-slate-900/95 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 z-20 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate max-w-[200px]">
@@ -3054,36 +3014,35 @@ function ArchGraphInner({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-          {/* One-Click Macro Block Expand / Collapse Controls */}
-          <div className="inline-flex items-center rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 p-0.5">
-            <button
-              type="button"
-              onClick={onCollapseAll}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-all whitespace-nowrap ${
-                allCollapsed
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700'
-              }`}
-              title="将所有模块收起为宏观阶段总结大块"
-            >
-              <FoldHorizontal className="w-3 h-3" />
-              <span>一键总结为大块</span>
-            </button>
-            <button
-              type="button"
-              onClick={onExpandAll}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-all whitespace-nowrap ${
-                allExpanded
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700'
-              }`}
-              title="展开所有阶段块查看全部内部细分模块"
-            >
-              <UnfoldHorizontal className="w-3 h-3" />
-              <span>一键展开全部块</span>
-            </button>
-          </div>
+          {/* 1. Merged Expand / Collapse Macro Blocks Toggle */}
+          <button
+            type="button"
+            onClick={allExpanded ? onCollapseAll : onExpandAll}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
+              allExpanded
+                ? 'border-indigo-300 dark:border-indigo-500/50 bg-indigo-50/90 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/30'
+                : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+            }`}
+            title={
+              allExpanded
+                ? '将所有模块收起为宏观阶段总结大块'
+                : '展开所有阶段块查看全部内部细分模块'
+            }
+          >
+            {allExpanded ? (
+              <>
+                <FoldHorizontal className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                <span>收起为大块</span>
+              </>
+            ) : (
+              <>
+                <UnfoldHorizontal className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                <span>全部展开</span>
+              </>
+            )}
+          </button>
 
+          {/* 2. Layout Direction Toggle (LR / TB) */}
           <button
             type="button"
             onClick={() => onToggleDirection(effectiveOuterDir)}
@@ -3103,49 +3062,7 @@ function ArchGraphInner({
             )}
           </button>
 
-          {onOpenGraphSettings && (
-            <button
-              type="button"
-              onClick={onOpenGraphSettings}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[11px] font-medium text-ink-700 dark:text-slate-200 transition-colors whitespace-nowrap"
-              title="打开流程图排版策略、密度与展开偏好设置"
-            >
-              <SlidersHorizontal className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-              <span className="hidden xl:inline">图谱设置</span>
-            </button>
-          )}
-
-          {onReviseGraph && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isFullscreen) onToggleFullscreen();
-                onReviseGraph();
-              }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200/80 dark:border-indigo-500/40 bg-indigo-50/75 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium transition-colors whitespace-nowrap"
-              title="打开 AI 局部纠错弹窗修正流程图错误（支持撤销，不重跑其他模块）"
-            >
-              <Wand2 className="w-3 h-3" />
-              <span className="hidden lg:inline">AI 纠错</span>
-            </button>
-          )}
-
-          {!onReviseGraph && onEditGraph && (
-            <button
-              type="button"
-              onClick={() => setEditOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
-                editOpen
-                  ? 'bg-indigo-600 border-indigo-600 text-white'
-                  : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-700 dark:text-slate-200'
-              }`}
-              title="通过自然语言指令局部微调当前架构图，无需整篇重跑"
-            >
-              <Wand2 className="w-3 h-3" />
-              <span className="hidden lg:inline">微调</span>
-            </button>
-          )}
-
+          {/* 3. Export Diagram Dropdown (SVG / PNG) */}
           <div ref={exportMenuRef} className="relative">
             <button
               type="button"
@@ -3159,7 +3076,7 @@ function ArchGraphInner({
               ) : (
                 <ImageDown className="w-3 h-3" />
               )}
-              <span className="hidden xl:inline">
+              <span className="hidden sm:inline">
                 {exportingFormat ? '导出中...' : '导出图'}
               </span>
             </button>
@@ -3183,6 +3100,7 @@ function ArchGraphInner({
             )}
           </div>
 
+          {/* 4. Fullscreen Toggle */}
           <button
             type="button"
             onClick={onToggleFullscreen}
@@ -3197,23 +3115,29 @@ function ArchGraphInner({
             ) : (
               <>
                 <Maximize2 className="w-3 h-3" />
-                <span className="hidden xl:inline">全屏</span>
+                <span className="hidden sm:inline">全屏</span>
               </>
             )}
           </button>
         </div>
       </div>
 
-      {/* Compact Secondary Legend Bar: 4 Edge Styles + Node Semantic Dots */}
+      {/* Compact Secondary Legend Bar: 4 Edge Styles + Node Semantic Dots (hover for descriptions) */}
       <div className="shrink-0 px-3.5 py-1.5 bg-paper-50/95 dark:bg-slate-900/75 border-b border-paper-200/80 dark:border-slate-800/90 flex items-center justify-between flex-wrap gap-x-4 gap-y-1 text-[10.5px] text-slate-600 dark:text-slate-400 z-10">
         <div className="flex items-center flex-wrap gap-x-3.5 gap-y-1">
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            className="inline-flex items-center gap-1.5 whitespace-nowrap cursor-help"
+            title={`${domainProfile.graph.edgeLegends.flow}：模块之间的主流程数据或逻辑传递`}
+          >
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
               <line x1="0" y1="4" x2="20" y2="4" stroke="#64748b" strokeWidth="2" />
             </svg>
             {domainProfile.graph.edgeLegends.flow}
           </span>
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            className="inline-flex items-center gap-1.5 whitespace-nowrap cursor-help"
+            title={`${domainProfile.graph.edgeLegends.skip}：跨层残差、跳跃连接或反馈回路`}
+          >
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
               <line
                 x1="0"
@@ -3227,7 +3151,10 @@ function ArchGraphInner({
             </svg>
             {domainProfile.graph.edgeLegends.skip}
           </span>
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            className="inline-flex items-center gap-1.5 whitespace-nowrap cursor-help"
+            title={`${domainProfile.graph.edgeLegends.cross}：跨分支交互、条件引导或特征融合`}
+          >
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
               <line
                 x1="0"
@@ -3241,7 +3168,10 @@ function ArchGraphInner({
             </svg>
             {domainProfile.graph.edgeLegends.cross}
           </span>
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            className="inline-flex items-center gap-1.5 whitespace-nowrap cursor-help"
+            title={`${domainProfile.graph.edgeLegends.loss}：监督约束、优化目标或评估指标链路`}
+          >
             <svg width="20" height="8" viewBox="0 0 20 8" aria-hidden="true">
               <line
                 x1="0"
@@ -3257,118 +3187,27 @@ function ArchGraphInner({
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 text-[10px]">
-          <div className="hidden lg:flex items-center gap-2.5">
-            {(['proposed', 'modified', 'backbone', 'loss', 'io'] as DiffTag[]).map((tag) => (
-              <span key={tag} className="inline-flex items-center gap-1 whitespace-nowrap">
+        <div className="flex items-center flex-wrap gap-2.5 text-[10px]">
+          {(['proposed', 'modified', 'backbone', 'loss', 'io'] as DiffTag[]).map((tag) => {
+            const semantic = domainProfile.graph.diffTags[tag];
+            return (
+              <span
+                key={tag}
+                title={`${semantic.label}：${semantic.desc}`}
+                className="inline-flex items-center gap-1 whitespace-nowrap cursor-help hover:text-ink-900 dark:hover:text-slate-200 transition-colors"
+              >
                 <span
-                  className="w-2 h-2 rounded-full"
+                  className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: DIFF_TAG_STYLE[tag].minimap }}
                 />
-                {domainProfile.graph.diffTags[tag].label}
+                <span className="border-b border-dotted border-slate-400/60 dark:border-slate-500/60">
+                  {semantic.label}
+                </span>
               </span>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setTagHelpOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium transition-colors whitespace-nowrap ${
-              tagHelpOpen
-                ? 'bg-indigo-100 dark:bg-indigo-500/25 text-indigo-800 dark:text-indigo-200'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-paper-200/70 dark:hover:bg-slate-800'
-            }`}
-            title="点击查看 5 类节点标记的含义说明"
-          >
-            <HelpCircle className="w-3 h-3" />
-            <span>标记说明</span>
-          </button>
+            );
+          })}
         </div>
       </div>
-
-      {/* Module Diff Tag Explanation Popover */}
-      {tagHelpOpen && (
-        <div className="shrink-0 bg-indigo-50/85 dark:bg-indigo-950/50 border-b border-indigo-200/80 dark:border-indigo-500/30 px-3.5 py-2.5 text-[11px] text-ink-800 dark:text-slate-200 z-10">
-          <div className="flex items-start justify-between gap-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-1.5 flex-1">
-              {(['proposed', 'modified', 'backbone', 'loss', 'io'] as DiffTag[]).map((tag) => {
-                const cfg = DIFF_TAG_STYLE[tag];
-                const semantic = domainProfile.graph.diffTags[tag];
-                return (
-                  <div key={tag} className="flex items-baseline gap-1.5 leading-relaxed">
-                    <span
-                      className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0 ${cfg.badge}`}
-                    >
-                      {semantic.label}
-                    </span>
-                    <span className="text-slate-600 dark:text-slate-300">{semantic.desc}</span>
-                  </div>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              onClick={() => setTagHelpOpen(false)}
-              className="p-0.5 rounded text-ink-400 dark:text-slate-400 hover:text-ink-800 dark:hover:text-slate-100 shrink-0"
-              aria-label="关闭标记说明"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Expandable Incremental Graph Refinement Bar */}
-      {editOpen && onEditGraph && (
-        <div className="shrink-0 bg-indigo-50/70 dark:bg-indigo-950/40 border-b border-indigo-200/80 dark:border-indigo-500/30 px-3.5 py-2 space-y-1.5 z-10">
-          <form onSubmit={handleSubmitEdit} className="flex items-center gap-2">
-            <Wand2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <input
-              type="text"
-              value={editInstruction}
-              onChange={(e) => setEditInstruction(e.target.value)}
-              disabled={editing}
-              placeholder={domainProfile.graph.editPlaceholder}
-              className="flex-1 min-w-0 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!editInstruction.trim() || editing}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium disabled:opacity-45 transition-colors shrink-0"
-            >
-              {editing ? (
-                <>
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  <span>微调中...</span>
-                </>
-              ) : (
-                <>
-                  <Send className="w-3 h-3" />
-                  <span>局部更新</span>
-                </>
-              )}
-            </button>
-          </form>
-          {editFeedback && (
-            <div
-              className={`text-[11px] flex items-center justify-between gap-2 ${
-                editFeedback.type === 'ok'
-                  ? 'text-emerald-800 dark:text-emerald-300'
-                  : 'text-rose-700 dark:text-rose-300'
-              }`}
-            >
-              <span>{editFeedback.text}</span>
-              <button
-                type="button"
-                onClick={() => setEditFeedback(null)}
-                className="opacity-70 hover:opacity-100"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Drill-down Breadcrumb Bar (Item 5B) */}
       {drilldownGroup && (

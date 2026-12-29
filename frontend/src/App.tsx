@@ -103,6 +103,7 @@ import { DeletePaperModal } from './components/DeletePaperModal';
 import { ErrorDiagnosticBanner } from './components/ErrorDiagnosticBanner';
 import { ContextMenu, copyTextReliable } from './components/ContextMenu';
 import type { ExternalPdfExplainRequest } from './components/PdfViewer';
+import type { SettingsTab } from './components/SettingsModal';
 
 const PdfViewer = lazy(() =>
   import('./components/PdfViewer').then((m) => ({ default: m.PdfViewer }))
@@ -230,7 +231,7 @@ export default function App() {
   const [togglingSurveyMode, setTogglingSurveyMode] = useState(false);
   const [reanalyzeSurveyMode, setReanalyzeSurveyMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'model' | 'graph'>('model');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('model');
   const [reanalyzeConfirmOpen, setReanalyzeConfirmOpen] = useState(false);
   const [incompletePromptOpen, setIncompletePromptOpen] = useState(false);
   const [cachedBalance, setCachedBalance] = useState<AccountBalanceResponse | null>(null);
@@ -2078,6 +2079,11 @@ export default function App() {
     setSettingsOpen(true);
   }, []);
 
+  const handleOpenUsageSettings = useCallback(() => {
+    setSettingsInitialTab('usage');
+    setSettingsOpen(true);
+  }, []);
+
   const handleSubmitRevision = useCallback(
     async (req: RevisePaperRequest, signal?: AbortSignal): Promise<RevisePaperResponse> => {
       if (!activePaperDetail) {
@@ -2574,11 +2580,8 @@ export default function App() {
             analysis={activePaperDetail.analysis}
             interactionUsage={activePaperDetail.interaction_usage ?? null}
             domain={effectiveDomain}
-            domainPreset={domainPreset}
-            onChangeDomainPreset={handleChangeDomainPreset}
             actualSpent={actualSpent}
             partialMetaTitle={effectiveMeta?.title}
-            partialPaperType={effectiveMeta?.paper_type}
             stageState={stageState}
             runningTasksCount={runningTasksCount}
             backgroundRunningCount={backgroundRunningCount}
@@ -2591,22 +2594,11 @@ export default function App() {
               setReanalyzeSurveyMode(effectiveIsSurveyMode);
               setReanalyzeConfirmOpen(true);
             }}
-            isSurveyMode={effectiveIsSurveyMode}
-            togglingSurveyMode={togglingSurveyMode}
-            onToggleSurveyMode={() => void handleTogglePaperSurveyMode()}
             onOpenRevision={
               activePaperDetail.analysis && !stageState.running
                 ? () => handleOpenRevision('auto')
                 : undefined
             }
-            canUndoRevision={Boolean(activePaperDetail.can_undo)}
-            revisionHistoryCount={activePaperDetail.revision_history_count ?? 0}
-            undoingRevision={undoingRevision}
-            onUndoRevision={() => {
-              void handleUndoRevision().catch(() => {
-                // Toast already shown by handleUndoRevision
-              });
-            }}
             onStopAnalysis={handleStopActiveAnalysis}
             onExportMarkdown={handleExportMarkdown}
             onCopyBibTeX={handleCopyBibTeX}
@@ -2617,6 +2609,7 @@ export default function App() {
               )
             }
             onOpenSettings={handleOpenSettings}
+            onOpenUsageSettings={handleOpenUsageSettings}
             settings={settings}
             themeMode={themeMode}
             onChangeTheme={setThemeMode}
@@ -3189,6 +3182,29 @@ export default function App() {
             onBalanceLoaded={setCachedBalance}
             themeMode={themeMode}
             onChangeTheme={setThemeMode}
+            domainPreset={domainPreset}
+            onChangeDomainPreset={handleChangeDomainPreset}
+            activePaper={activePaperDetail?.paper ?? null}
+            activeAnalysis={activePaperDetail?.analysis ?? null}
+            interactionUsage={activePaperDetail?.interaction_usage ?? null}
+            actualSpent={actualSpent}
+            isSurveyMode={effectiveIsSurveyMode}
+            togglingSurveyMode={togglingSurveyMode}
+            onToggleSurveyMode={
+              activePaperDetail ? () => void handleTogglePaperSurveyMode() : undefined
+            }
+            isAnalyzing={stageState.running}
+            onReanalyzePaper={
+              activePaperDetail
+                ? () => {
+                    setSettingsOpen(false);
+                    setReanalyzeSurveyMode(effectiveIsSurveyMode);
+                    setReanalyzeConfirmOpen(true);
+                  }
+                : undefined
+            }
+            autoAnalyzeMulti={autoAnalyzeMulti}
+            onChangeAutoAnalyzeMulti={handleChangeAutoAnalyzeMulti}
           />
         </Suspense>
       )}

@@ -12,7 +12,6 @@ import {
   Sigma,
   Sparkles,
   Undo2,
-  Wand2,
   X,
 } from 'lucide-react';
 import type { GlossaryTerm, RevisionMode } from '../types';
@@ -55,7 +54,7 @@ export function TermDrawer({
   canUndo = false,
   undoing = false,
   onQuickSupplementTerms,
-  onOpenRevision,
+  onOpenRevision: _onOpenRevision,
   onUndoRevision,
   onOpenSettings,
 }: TermDrawerProps) {
@@ -63,7 +62,7 @@ export function TermDrawer({
   const [activeTab, setActiveTab] = useState<'paper_term' | 'symbol'>('paper_term');
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [supplementPanelOpen, setSupplementPanelOpen] = useState(false);
   const [quickTermsInput, setQuickTermsInput] = useState('');
   const [supplementing, setSupplementing] = useState(false);
   const [drawerNotice, setDrawerNotice] = useState<{
@@ -108,7 +107,6 @@ export function TermDrawer({
       const res = await onQuickSupplementTerms(termsToAdd);
       if (termsToAdd && termsToAdd.length > 0) {
         setQuickTermsInput('');
-        setQuickAddOpen(false);
       }
       const summaryText =
         res.change_summary?.trim() ||
@@ -152,16 +150,24 @@ export function TermDrawer({
           </h3>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          {canRevise && !isStreaming && onOpenRevision && (
+          {canRevise && !isStreaming && onQuickSupplementTerms && (
             <button
               type="button"
-              onClick={() => onOpenRevision('revise')}
+              onClick={() => setSupplementPanelOpen((v) => !v)}
               disabled={supplementing || undoing}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:text-indigo-700 dark:hover:text-indigo-300 text-[10.5px] font-medium text-ink-600 dark:text-slate-300 disabled:opacity-45 transition-colors"
-              title="打开 AI 纠错弹窗修正术语或符号释义"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-medium disabled:opacity-45 transition-colors ${
+                supplementPanelOpen
+                  ? 'border-indigo-300 dark:border-indigo-500/60 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
+                  : 'border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:text-indigo-700 dark:hover:text-indigo-300 text-ink-600 dark:text-slate-300'
+              }`}
+              title="按需展开术语补漏面板（支持 AI 全文扫描补漏或手动补充指定术语）"
             >
-              <Wand2 className="w-3 h-3" />
-              <span>AI 纠错</span>
+              {supplementing ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <PlusCircle className="w-3 h-3" />
+              )}
+              <span>补漏</span>
             </button>
           )}
           <button
@@ -175,81 +181,56 @@ export function TermDrawer({
         </div>
       </div>
 
-      {/* Quick Term Supplement & Fix Action Strip (Issue #1) */}
-      {canRevise && !isStreaming && onQuickSupplementTerms && (
+      {/* Collapsible On-Demand Term Supplement Panel */}
+      {canRevise && !isStreaming && onQuickSupplementTerms && (supplementPanelOpen || drawerNotice) && (
         <div className="px-2.5 py-2 border-b border-paper-200/80 dark:border-slate-800 bg-indigo-50/45 dark:bg-indigo-950/25 space-y-2">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void handleQuickSupplement([])}
-              disabled={supplementing || undoing}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium shadow-sm disabled:opacity-55 transition-colors whitespace-nowrap"
-              title="让 AI 扫描全文自动补漏遗漏的关键专业术语与数学符号（保留已有条目）"
-            >
-              {supplementing ? (
-                <>
-                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                  <span>补漏扫描中...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3 h-3 shrink-0" />
-                  <span>AI 补漏术语</span>
-                </>
-              )}
-            </button>
+          {supplementPanelOpen && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleQuickSupplement([])}
+                disabled={supplementing || undoing}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium shadow-sm disabled:opacity-55 transition-colors whitespace-nowrap"
+                title="让 AI 扫描全文自动补漏遗漏的关键专业术语与数学符号（保留已有条目）"
+              >
+                {supplementing ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <span>补漏扫描中...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>AI 扫描全文自动补漏</span>
+                  </>
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setQuickAddOpen((v) => !v)}
-              disabled={supplementing || undoing}
-              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${
-                quickAddOpen
-                  ? 'bg-indigo-100 dark:bg-indigo-500/25 border-indigo-300 dark:border-indigo-500/50 text-indigo-800 dark:text-indigo-200'
-                  : 'bg-white dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-700 dark:text-slate-200 hover:border-indigo-300 dark:hover:border-indigo-500/50'
-              }`}
-              title="手动输入漏掉的术语名，由 AI 结合论文原文精准补齐解释与锚点"
-            >
-              <PlusCircle className="w-3 h-3 shrink-0" />
-              <span>补充指定术语</span>
-            </button>
-          </div>
-
-          {quickAddOpen && (
-            <form onSubmit={handleSubmitQuickAdd} className="space-y-1.5">
-              <div className="flex items-center gap-1">
-                <input
-                  type="text"
-                  value={quickTermsInput}
-                  onChange={(e) => setQuickTermsInput(e.target.value)}
-                  disabled={supplementing}
-                  autoFocus
-                  placeholder="输入术语名，如 KV Cache, RoPE..."
-                  className="flex-1 min-w-0 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!quickTermsInput.trim() || supplementing}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium disabled:opacity-45 shrink-0 transition-colors"
-                  title="补充输入的术语"
-                >
-                  <Send className="w-3 h-3" />
-                  <span>补充</span>
-                </button>
-              </div>
-              {onOpenRevision && (
-                <div className="flex items-center justify-between text-[10px] text-ink-500 dark:text-slate-400 px-0.5">
-                  <span>逗号分隔可一次补充多个术语</span>
+              <form onSubmit={handleSubmitQuickAdd} className="space-y-1">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={quickTermsInput}
+                    onChange={(e) => setQuickTermsInput(e.target.value)}
+                    disabled={supplementing}
+                    placeholder="或手动输入术语，如 KV Cache, RoPE..."
+                    className="flex-1 min-w-0 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
                   <button
-                    type="button"
-                    onClick={() => onOpenRevision('supplement')}
-                    className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                    type="submit"
+                    disabled={!quickTermsInput.trim() || supplementing}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium disabled:opacity-45 shrink-0 transition-colors"
+                    title="补充输入的术语"
                   >
-                    高级纠错弹窗 →
+                    <Send className="w-3 h-3" />
+                    <span>补充</span>
                   </button>
                 </div>
-              )}
-            </form>
+                <p className="text-[10px] text-ink-500 dark:text-slate-400 px-0.5">
+                  逗号分隔可一次补充多个术语，AI 将结合原文补齐释义与出处
+                </p>
+              </form>
+            </>
           )}
 
           {drawerNotice && (

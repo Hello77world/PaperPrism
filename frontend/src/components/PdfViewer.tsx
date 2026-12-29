@@ -2374,42 +2374,38 @@ export function PdfViewer({
         </div>
 
         <div className="flex items-center gap-1">
-          {/* Pan/Zoom vs Select-Text Mode Switch */}
-          <div
-            className="inline-flex items-center rounded-md border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 p-0.5 mr-1"
+          {/* Single-button Pan/Zoom <-> Select-Text Mode Toggle */}
+          <button
+            type="button"
+            onClick={() =>
+              setInteractionMode((prev) => (prev === 'pan' ? 'select' : 'pan'))
+            }
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors mr-1 whitespace-nowrap ${
+              interactionMode === 'select'
+                ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm hover:bg-indigo-700'
+                : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+            }`}
             title={
               interactionMode === 'pan'
-                ? '当前：手型模式（滚轮平滑缩放论文，左键拖拽平移）'
-                : '当前：划词模式（滚轮翻页，左键划词复制，Ctrl+滚轮缩放，中键拖拽）'
+                ? '当前：拖拽缩放模式（左键平移、滚轮缩放）· 点击切换为划词模式'
+                : '当前：划词模式（左键划词/高亮/翻译、滚轮翻页、Ctrl+滚轮缩放）· 点击切换为拖拽模式'
+            }
+            aria-label={
+              interactionMode === 'pan' ? '切换为划词模式' : '切换为拖拽缩放模式'
             }
           >
-            <button
-              type="button"
-              onClick={() => setInteractionMode('pan')}
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium transition-colors ${
-                interactionMode === 'pan'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700'
-              }`}
-              title="手型模式：滚轮缩放 + 左键拖拽平移"
-            >
-              <Hand className="w-3 h-3" />
-              <span className="hidden xl:inline">拖拽缩放</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInteractionMode('select')}
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium transition-colors ${
-                interactionMode === 'select'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700'
-              }`}
-              title="划词模式：左键划词复制 + 滚轮翻页（Ctrl+滚轮缩放）"
-            >
-              <TextCursorInput className="w-3 h-3" />
-              <span className="hidden xl:inline">划词</span>
-            </button>
-          </div>
+            {interactionMode === 'select' ? (
+              <>
+                <TextCursorInput className="w-3.5 h-3.5 shrink-0" />
+                <span>划词</span>
+              </>
+            ) : (
+              <>
+                <Hand className="w-3.5 h-3.5 shrink-0" />
+                <span>拖拽</span>
+              </>
+            )}
+          </button>
 
           <button
             type="button"
