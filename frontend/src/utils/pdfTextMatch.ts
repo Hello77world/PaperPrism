@@ -1553,12 +1553,13 @@ export function extractPdfSelection(
   if (!extractedText) return null;
 
   const mergedNormRects = mergeAdjacentLineRects(rawRects);
-  const rects: PdfSelectionRect[] = mergedNormRects.map((r) => ({
+  const rawSelectionRects: PdfSelectionRect[] = mergedNormRects.map((r) => ({
     x: Number(Math.max(0, Math.min(1, r.left)).toFixed(4)),
     y: Number(Math.max(0, Math.min(1, r.top)).toFixed(4)),
     width: Number(Math.max(0.004, Math.min(1, r.width)).toFixed(4)),
     height: Number(Math.max(0.006, Math.min(1, r.height)).toFixed(4)),
   }));
+  const rects = normalizeAnnotationRectsForDisplay(rawSelectionRects);
 
   const boundingRect =
     Number.isFinite(minLeft) && Number.isFinite(minTop) && maxRight > minLeft && maxBottom > minTop
@@ -1571,4 +1572,129 @@ export function extractPdfSelection(
     boundingRect,
     didSnapBoundary,
   };
+}
+
+/**
+ * Tighten PDF.js TextLayer em-box rects vertically (~7% inset top & bottom) and
+ * trim vertical overlaps between consecutive lines so multi-line highlights
+ * render cleanly without dark double-tint bands. Safe to apply both at capture
+ * time and at render time (immediately fixes legacy saved annotations too).
+ */
+export function normalizeAnnotationRectsForDisplay(
+  rects: PdfSelectionRect[],
+  minGap = 0.0022
+): PdfSelectionRect[] {
+  if (!rects || rects.length === 0) return [];
+
+  const norm: NormalizedRect[] = rects.map((r) => {
+    const x = Math.max(0, Math.min(1, r.x));
+    const y = Math.max(0, Math.min(1, r.y));
+    const w = Math.max(0.004, Math.min(1 - x, r.width));
+    const h = Math.max(0.006, Math.min(1 - y, r.height));
+    // Subtle vertical inset (~7% of line height, capped so short math lines don't vanish)
+    const inset = Math.min(h * 0.075, 0.0022);
+    const nextH = Math.max(0.0055, h - inset * 2);
+    const nextY = Math.min(1 - nextH, y + (h - nextH) * 0.5);
+    return {
+      left: x,
+      top: nextY,
+      width: w,
+      height: nextH,
+    };
+  });
+
+  // Sort in column-aware reading order before de-overlapping consecutive lines
+  norm.sort((a, b) => {
+    const lineTol = Math.max(0.006, Math.min(a.height, b.height) * 0.45);
+    const aMid = a.top + a.height * 0.5;
+    const bMid = b.top + b.height * 0.5;
+    if (Math.abs(aMid - bMid) <= lineTol) return a.left - b.left;
+    return a.top - b.top;
+  });
+
+  const clean = deoverlapVerticalLineRects(norm, minGap);
+  return clean.map((r) => ({
+    x: Number(Math.max(0, Math.min(1, r.left)).toFixed(4)),
+    y: Number(Math.max(0, Math.min(1, r.top)).toFixed(4)),
+    width: Number(Math.max(0.004, Math.min(1, r.width)).toFixed(4)),
+    height: Number(Math.max(0.0055, Math.min(1, r.height)).toFixed(4)),
+  }));
+}
+
+/**
+ * De-overlap highlight rects across ALL annotations on the same page so even
+ * two separate annotations on consecutive lines never collide vertically.
+ */
+export function deoverlapPageAnnotationRects<T extends { id: string; rects: PdfSelectionRect[] }>(
+  annotations: T[],
+  minGap = 0.002
+): Map<string, PdfSelectionRect[]> {
+  const result = new Map<string, PdfSelectionRect[]>();
+  const flat: Array<{ annId: string; rectIdx: number; rect: NormalizedRect }> = [];
+
+  for (const ann of annotations) {
+    if (!ann.rects || ann.rects.length === 0) {
+      result.set(ann.id, []);
+      continue;
+    }
+    const perAnn = normalizeAnnotationRectsForDisplay(ann.rects, minGap);
+    result.set(ann.id, perAnn);
+    perAnn.forEach((r, idx) => {
+      flat.push({
+        annId: ann.id,
+        rectIdx: idx,
+        rect: { left: r.x, top: r.y, width: r.width, height: r.height },
+      });
+    });
+  }
+
+  if (flat.length <= 1) return result;
+
+  // Sort top-to-bottom across the page and trim only cross-line vertical overlaps
+  flat.sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+  for (let i = 0; i < flat.length; i += 1) {
+    const upper = flat[i].rect;
+    const upperMidY = upper.top + upper.height * 0.5;
+    for (let j = i + 1; j < flat.length; j += 1) {
+      const lower = flat[j].rect;
+      if (lower.top > upper.top + upper.height + 0.01) break;
+      const lowerMidY = lower.top + lower.height * 0.5;
+      const minH = Math.min(upper.height, lower.height);
+      // Skip rects on the same visual line (e.g. overlapping highlights on the same phrase)
+      if (lowerMidY - upperMidY <= Math.max(0.004, minH * 0.45)) continue;
+      // Only trim if horizontally overlapping
+      const horizOverlap =
+        Math.min(upper.left + upper.width, lower.left + lower.width) -
+        Math.max(upper.left, lower.left);
+      if (horizOverlap <= 0) continue;
+
+      const upperBottom = upper.top + upper.height;
+      if (upperBottom > lower.top - minGap) {
+        const mid = 0.5 * (upperBottom + lower.top);
+        const halfGap = minGap * 0.5;
+        const newUpperBottom = Math.max(upper.top + 0.0045, mid - halfGap);
+        const lowerBottom = lower.top + lower.height;
+        const newLowerTop = Math.min(
+          lowerBottom - 0.0045,
+          Math.max(newUpperBottom + minGap * 0.5, mid + halfGap)
+        );
+        upper.height = Math.max(0.0045, newUpperBottom - upper.top);
+        lower.top = newLowerTop;
+        lower.height = Math.max(0.0045, lowerBottom - newLowerTop);
+      }
+    }
+  }
+
+  for (const item of flat) {
+    const arr = result.get(item.annId);
+    if (arr && arr[item.rectIdx]) {
+      arr[item.rectIdx] = {
+        x: Number(item.rect.left.toFixed(4)),
+        y: Number(item.rect.top.toFixed(4)),
+        width: Number(item.rect.width.toFixed(4)),
+        height: Number(item.rect.height.toFixed(4)),
+      };
+    }
+  }
+  return result;
 }

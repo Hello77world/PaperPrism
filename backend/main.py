@@ -48,11 +48,16 @@ from backend.schemas import (
     PaperAnnotationCreateRequest,
     PaperAnnotationItem,
     PaperAnnotationUpdateRequest,
+    PaperBatchFolderRequest,
+    PaperBatchFolderResponse,
     PaperBatchUploadResponse,
     PaperChatRequest,
     PaperChatResponse,
     PaperDetailResponse,
     PaperEstimateResponse,
+    PaperFolderCreateRequest,
+    PaperFolderItem,
+    PaperFolderUpdateRequest,
     PaperListItem,
     PaperMetaUpdateRequest,
     PaperModeUpdateRequest,
@@ -330,6 +335,7 @@ def _record_to_list_item(record: dict[str, Any]) -> PaperListItem:
         page_count=record["page_count"],
         status="analyzing" if active_task is not None else record["status"],
         tags=list(record.get("tags") or []),
+        folder_id=record.get("folder_id"),
         is_favorite=bool(record.get("is_favorite", False)),
         is_scanned=bool(record.get("is_scanned", False)),
         estimated_tokens=int(record.get("estimated_tokens") or 0),
@@ -437,6 +443,58 @@ async def list_papers(
 ) -> list[PaperListItem]:
     rows = db.list_papers(favorite=favorite, tag=tag)
     return [_record_to_list_item(row) for row in rows]
+
+
+@app.get("/api/folders", response_model=list[PaperFolderItem])
+async def list_folders() -> list[PaperFolderItem]:
+    return [PaperFolderItem(**f) for f in db.list_folders()]
+
+
+@app.post("/api/folders", response_model=PaperFolderItem)
+async def create_folder(payload: PaperFolderCreateRequest) -> PaperFolderItem:
+    try:
+        folder = db.create_folder(name=payload.name, color=payload.color)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PaperFolderItem(**folder)
+
+
+@app.patch("/api/folders/{folder_id}", response_model=PaperFolderItem)
+async def update_folder(
+    folder_id: str,
+    payload: PaperFolderUpdateRequest,
+) -> PaperFolderItem:
+    try:
+        updated = db.update_folder(
+            folder_id,
+            name=payload.name,
+            color=payload.color,
+            sort_order=payload.sort_order,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="文件夹不存在。")
+    return PaperFolderItem(**updated)
+
+
+@app.delete("/api/folders/{folder_id}")
+async def delete_folder(folder_id: str) -> dict[str, Any]:
+    deleted = db.delete_folder(folder_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="文件夹不存在。")
+    return {"deleted": True, "id": folder_id}
+
+
+@app.post("/api/papers/batch-folder", response_model=PaperBatchFolderResponse)
+async def batch_assign_paper_folder(
+    payload: PaperBatchFolderRequest,
+) -> PaperBatchFolderResponse:
+    clean_folder_id = (payload.folder_id or "").strip() or None
+    if clean_folder_id is not None and db.get_folder(clean_folder_id) is None:
+        raise HTTPException(status_code=404, detail="目标文件夹不存在。")
+    updated = db.batch_assign_papers_folder(payload.paper_ids, clean_folder_id)
+    return PaperBatchFolderResponse(updated=updated, folder_id=clean_folder_id)
 
 
 @app.get("/api/papers/tasks", response_model=list[ActiveAnalysisTaskItem])
@@ -602,10 +660,18 @@ async def update_paper_meta(
     paper_id: str,
     payload: PaperMetaUpdateRequest,
 ) -> PaperListItem:
+    update_folder = "folder_id" in payload.model_fields_set
+    clean_folder_id: str | None = None
+    if update_folder:
+        clean_folder_id = (payload.folder_id or "").strip() or None
+        if clean_folder_id is not None and db.get_folder(clean_folder_id) is None:
+            raise HTTPException(status_code=404, detail="目标文件夹不存在。")
     updated = db.update_paper_user_meta(
         paper_id,
         tags=payload.tags,
         is_favorite=payload.is_favorite,
+        folder_id=clean_folder_id,
+        update_folder=update_folder,
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
@@ -838,8 +904,12 @@ async def paper_chat(
     from backend.pipeline.extractor import chat_with_paper
     from backend.services.llm_client import LLMConfigurationError, resolve_llm_config
 
-    if not (payload.question or "").strip():
+    question_text = (payload.question or "").strip()
+    user_images_dicts = [img.model_dump() for img in (payload.images or [])]
+    if not question_text and not user_images_dicts:
         raise HTTPException(status_code=400, detail="提问内容不能为空。")
+    if not question_text and user_images_dicts:
+        question_text = "请结合论文上下文详细解读这张图片。"
 
     record = await asyncio.to_thread(_ensure_fresh_demo_or_get, paper_id)
     if record is None:
@@ -852,7 +922,7 @@ async def paper_chat(
         base_url=payload.base_url,
         model=payload.model,
         reasoning_effort=payload.reasoning_effort,
-        use_vision=payload.use_vision,
+        use_vision=True if user_images_dicts else payload.use_vision,
     )
     try:
         llm_config = resolve_llm_config(merged_headers)
@@ -876,9 +946,10 @@ async def paper_chat(
     try:
         result = await chat_with_paper(
             paper_record=record,
-            question=payload.question,
+            question=question_text,
             history=history_dicts,
             llm_config=llm_config,
+            user_images=user_images_dicts,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -894,8 +965,9 @@ async def paper_chat(
     session = db.append_chat_turn(
         paper_id,
         session_id=payload.session_id,
-        question=payload.question.strip(),
+        question=question_text,
         answer=result["answer"],
+        images=user_images_dicts,
         anchors=result.get("anchors") or [],
         suggested_followups=result.get("suggested_followups") or [],
         context_coverage=result.get("context_coverage"),

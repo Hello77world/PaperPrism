@@ -40,6 +40,16 @@ interface TermDrawerProps {
   onOpenSettings?: () => void;
 }
 
+function formatFirstAnchorLabel(anchor?: string | null): string {
+  const raw = (anchor ?? '').trim();
+  if (!raw || raw.toLowerCase() === 'n/a') return '全文语境';
+  const blockMatch = raw.match(/^p(\d+)_[bt]\d+/i);
+  if (blockMatch) return `第 ${blockMatch[1]} 页`;
+  const pageMatch = raw.match(/p\.?\s*(\d+)/i);
+  if (pageMatch) return `第 ${pageMatch[1]} 页`;
+  return '全文语境';
+}
+
 export function TermDrawer({
   open,
   width,
@@ -410,28 +420,28 @@ export function TermDrawer({
                 </button>
 
                 {isExpanded && (
-                  <div className="px-3 pb-3 pt-1.5 border-t border-paper-100 dark:border-slate-800 space-y-2 text-xs">
-                    <div className="rounded-lg bg-paper-50 dark:bg-slate-800/75 border border-paper-200/70 dark:border-slate-700/70 px-2.5 py-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-0.5">
+                  <div className="px-3 pb-3 pt-2 border-t border-paper-100 dark:border-slate-800 space-y-2.5 text-[13px]">
+                    <div className="rounded-lg bg-paper-50 dark:bg-slate-800/75 border border-paper-200/70 dark:border-slate-700/70 px-3 py-2">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-1">
                         通俗含义
                       </span>
-                      <p className="text-ink-700 dark:text-slate-300 leading-relaxed break-words">
-                        <MathText text={item.plain_meaning} />
+                      <p className="text-ink-800 dark:text-slate-200 leading-[1.7] break-words">
+                        <MathText text={item.plain_meaning} disablePlainHeuristics />
                       </p>
                     </div>
 
-                    <div className="rounded-lg bg-indigo-50/55 dark:bg-indigo-500/15 border border-indigo-200/60 dark:border-indigo-500/30 px-2.5 py-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700/80 dark:text-indigo-300 block mb-0.5">
+                    <div className="rounded-lg bg-indigo-50/55 dark:bg-indigo-500/15 border border-indigo-200/60 dark:border-indigo-500/30 px-3 py-2">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-indigo-700/80 dark:text-indigo-300 block mb-1">
                         本文语境作用
                       </span>
-                      <p className="text-indigo-950 dark:text-indigo-100 leading-relaxed break-words">
-                        <MathText text={item.context_meaning} />
+                      <p className="text-indigo-950 dark:text-indigo-100 leading-[1.7] break-words">
+                        <MathText text={item.context_meaning} disablePlainHeuristics />
                       </p>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-0.5">
-                      <span className="font-mono text-[10px] text-ink-400 dark:text-slate-500 truncate">
-                        首次定义：{item.first_anchor || 'N/A'}
+                      <span className="text-[11px] text-ink-500 dark:text-slate-400 truncate">
+                        首次定义：{formatFirstAnchorLabel(item.first_anchor)}
                       </span>
                       <button
                         type="button"

@@ -44,6 +44,7 @@ import type {
   PaperAnnotationCreateRequest,
   PaperAnnotationUpdateRequest,
   PaperDetailResponse,
+  PaperFolder,
   PaperListItem,
   PaperUploadResponse,
   PartialPaperAnalysis,
@@ -54,8 +55,11 @@ import type {
 } from './types';
 import {
   analyzePaperStream,
+  batchAssignPaperFolder,
   cancelPaperAnalysis,
+  createFolder,
   createPaperAnnotation,
+  deleteFolder,
   deletePaper,
   deletePaperAnnotation,
   estimatePaperCost,
@@ -67,12 +71,14 @@ import {
   importPaperByUrl,
   listActiveAnalysisTasks,
   listDemoPapers,
+  listFolders,
   listPapers,
   normalizeErrorDiagnostic,
   openDemoPaper,
   revisePaper,
   setPaperSurveyMode,
   undoPaperRevision,
+  updateFolder,
   updatePaperAnnotation,
   updatePaperMeta,
   uploadPaper,
@@ -103,6 +109,7 @@ import { DeletePaperModal } from './components/DeletePaperModal';
 import { ErrorDiagnosticBanner } from './components/ErrorDiagnosticBanner';
 import { ContextMenu, copyTextReliable } from './components/ContextMenu';
 import type { ExternalPdfExplainRequest } from './components/PdfViewer';
+import type { PendingSnipImage } from './components/PaperChatPanel';
 import type { SettingsTab } from './components/SettingsModal';
 
 const PdfViewer = lazy(() =>
@@ -174,6 +181,49 @@ const INITIAL_STAGE: AnalysisStageState = {
 
 const EMPTY_PARTIAL: PartialPaperAnalysis = {};
 const AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperlens_auto_analyze_multi_v1';
+const PDF_COLLAPSED_STORAGE_KEY = 'paperlens_pdf_collapsed';
+const SUMMARY_COLLAPSED_STORAGE_KEY = 'paperlens_summary_collapsed';
+const LAST_PAGE_STORAGE_PREFIX = 'paperlens_last_page_';
+
+function loadBoolPref(key: string, defaultVal = false): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // Ignore storage errors
+  }
+  return defaultVal;
+}
+
+function saveBoolPref(key: string, val: boolean): void {
+  try {
+    window.localStorage.setItem(key, val ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadPaperLastPage(paperId: string): number {
+  try {
+    const raw = window.localStorage.getItem(`${LAST_PAGE_STORAGE_PREFIX}${paperId}`);
+    if (!raw) return 1;
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+  } catch {
+    // Ignore storage errors
+  }
+  return 1;
+}
+
+function savePaperLastPage(paperId: string, page: number): void {
+  if (!paperId || !Number.isFinite(page) || page < 1) return;
+  try {
+    window.localStorage.setItem(`${LAST_PAGE_STORAGE_PREFIX}${paperId}`, String(Math.floor(page)));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const LAYOUT_STORAGE_KEY = 'paperlens_pane_layout_v1';
 const DEFAULT_PDF_WIDTH_PCT = 43;
@@ -245,6 +295,7 @@ export default function App() {
   const [windowFileDragOver, setWindowFileDragOver] = useState(false);
 
   const [papers, setPapers] = useState<PaperListItem[]>([]);
+  const [folders, setFolders] = useState<PaperFolder[]>([]);
   const [demoOptions, setDemoOptions] = useState<DemoPaperOption[]>([]);
   const [loadingPapers, setLoadingPapers] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -255,7 +306,13 @@ export default function App() {
     Record<string, PaperAnalysisTaskState>
   >({});
   const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat' | 'annotations'>('reading');
-  const [pdfCollapsed, setPdfCollapsed] = useState(false);
+  const [pdfCollapsed, setPdfCollapsed] = useState<boolean>(() =>
+    loadBoolPref(PDF_COLLAPSED_STORAGE_KEY, false)
+  );
+  const [summaryCollapsed, setSummaryCollapsed] = useState<boolean>(() =>
+    loadBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, false)
+  );
+  const [pendingSnipImage, setPendingSnipImage] = useState<PendingSnipImage | null>(null);
   const [annotations, setAnnotations] = useState<PaperAnnotation[]>([]);
   const [loadingAnnotations, setLoadingAnnotations] = useState(false);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
@@ -408,6 +465,15 @@ export default function App() {
     []
   );
 
+  const refreshFolders = useCallback(async () => {
+    try {
+      const list = await listFolders();
+      setFolders(Array.isArray(list) ? list : []);
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
   const refreshPapers = useCallback(async () => {
     try {
       const list = await listPapers();
@@ -433,6 +499,7 @@ export default function App() {
         // Fallback demo options inside HomePage remain active
       });
     refreshPapers();
+    refreshFolders();
     // Hydrate any already-running backend tasks (e.g. after browser refresh)
     listActiveAnalysisTasks()
       .then((tasks) => {
@@ -660,6 +727,82 @@ export default function App() {
     }, 1000);
     return () => window.clearInterval(id);
   }, [runningTasksCount]);
+
+  // Persist pdfCollapsed & summaryCollapsed (#8.2)
+  useEffect(() => {
+    saveBoolPref(PDF_COLLAPSED_STORAGE_KEY, pdfCollapsed);
+  }, [pdfCollapsed]);
+
+  const handleChangeSummaryCollapsed = useCallback((next: boolean) => {
+    setSummaryCollapsed(next);
+    saveBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, next);
+  }, []);
+
+  const activePaperInitialPage = useMemo(
+    () => (activePaperId ? loadPaperLastPage(activePaperId) : 1),
+    [activePaperId]
+  );
+
+  const handleCurrentPageChange = useCallback((page: number) => {
+    const pid = activePaperIdRef.current;
+    if (pid) {
+      savePaperLastPage(pid, page);
+    }
+  }, []);
+
+  // Reading keyboard shortcuts (#8.6): Ctrl/Cmd+B toggles PDF pane; Alt+1/2/3 switches tabs
+  useEffect(() => {
+    if (!activePaperId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        settingsOpen ||
+        revisionModalState.open ||
+        Boolean(deleteTargetPaper) ||
+        reanalyzeConfirmOpen ||
+        incompletePromptOpen ||
+        Boolean(longPaperEstimateModal)
+      ) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setPdfCollapsed((v) => !v);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === '1') {
+          e.preventDefault();
+          setRightPaneTab('reading');
+        } else if (e.key === '2') {
+          e.preventDefault();
+          setRightPaneTab('chat');
+        } else if (e.key === '3') {
+          e.preventDefault();
+          setRightPaneTab('annotations');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activePaperId,
+    settingsOpen,
+    revisionModalState.open,
+    deleteTargetPaper,
+    reanalyzeConfirmOpen,
+    incompletePromptOpen,
+    longPaperEstimateModal,
+  ]);
 
   // Close confirmation dialogs on Esc
   useEffect(() => {
@@ -1810,6 +1953,146 @@ export default function App() {
     setRightPaneTab('annotations');
   }, []);
 
+  const handleSnipToChat = useCallback((payload: { dataUrl: string; page: number }) => {
+    setRightPaneTab('chat');
+    setPendingSnipImage({
+      dataUrl: payload.dataUrl,
+      page: payload.page,
+      id: Date.now(),
+    });
+  }, []);
+
+  const handleToggleShowPdfNoteIcons = useCallback((show: boolean) => {
+    setSettings((prev) => {
+      const next: LlmSettings = { ...prev, showPdfNoteIcons: show };
+      saveLlmSettings(next);
+      return next;
+    });
+  }, []);
+
+  // Folder & Bulk Actions (#6, #8.5)
+  const handleCreateFolder = useCallback(
+    async (name: string, color?: string) => {
+      try {
+        const created = await createFolder({ name, color });
+        setFolders((prev) => [...prev, created]);
+        setHomeNotice(`已新建文件夹「${created.name}」`);
+      } catch (err) {
+        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '新建文件夹失败' }));
+      }
+    },
+    []
+  );
+
+  const handleRenameFolder = useCallback(async (folderId: string, name: string) => {
+    try {
+      const updated = await updateFolder(folderId, { name });
+      setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
+    } catch (err) {
+      setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '重命名文件夹失败' }));
+    }
+  }, []);
+
+  const handleDeleteFolder = useCallback(
+    async (folderId: string) => {
+      try {
+        await deleteFolder(folderId);
+        setFolders((prev) => prev.filter((f) => f.id !== folderId));
+        setPapers((prev) =>
+          prev.map((p) => (p.folder_id === folderId ? { ...p, folder_id: null } : p))
+        );
+        setActivePaperDetail((prev) =>
+          prev && prev.paper.folder_id === folderId
+            ? { ...prev, paper: { ...prev.paper, folder_id: null } }
+            : prev
+        );
+        setHomeNotice('已删除文件夹，其中论文已保留在「未分类」中。');
+      } catch (err) {
+        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '删除文件夹失败' }));
+      }
+    },
+    []
+  );
+
+  const handleMovePaperToFolder = useCallback(
+    async (paperId: string, folderId: string | null) => {
+      const prevPapers = papersRef.current;
+      setPapers((prev) =>
+        prev.map((p) => (p.id === paperId ? { ...p, folder_id: folderId } : p))
+      );
+      setActivePaperDetail((prev) =>
+        prev && prev.paper.id === paperId
+          ? { ...prev, paper: { ...prev.paper, folder_id: folderId } }
+          : prev
+      );
+      try {
+        const updated = await updatePaperMeta(paperId, { folder_id: folderId });
+        setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, ...updated } : p)));
+        void refreshFolders();
+      } catch (err) {
+        setPapers(prevPapers);
+        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '移动文件夹失败' }));
+      }
+    },
+    [refreshFolders]
+  );
+
+  const handleBatchMoveToFolder = useCallback(
+    async (paperIds: string[], folderId: string | null) => {
+      if (paperIds.length === 0) return;
+      const idSet = new Set(paperIds);
+      const prevPapers = papersRef.current;
+      setPapers((prev) =>
+        prev.map((p) => (idSet.has(p.id) ? { ...p, folder_id: folderId } : p))
+      );
+      try {
+        const res = await batchAssignPaperFolder(paperIds, folderId);
+        void refreshFolders();
+        const targetLabel = folderId
+          ? folders.find((f) => f.id === folderId)?.name || '所选文件夹'
+          : '未分类';
+        setHomeNotice(`已将 ${res.updated} 篇论文移至「${targetLabel}」`);
+      } catch (err) {
+        setPapers(prevPapers);
+        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '批量移动文件夹失败' }));
+      }
+    },
+    [folders, refreshFolders]
+  );
+
+  const handleBatchDeletePapers = useCallback(
+    async (paperIds: string[]) => {
+      if (paperIds.length === 0) return;
+      let deletedCount = 0;
+      const deletedSet = new Set<string>();
+      for (const pid of paperIds) {
+        try {
+          if (streamAbortsRef.current[pid]) {
+            streamAbortsRef.current[pid].abort();
+            delete streamAbortsRef.current[pid];
+          }
+          void cancelPaperAnalysis(pid).catch(() => {});
+          await deletePaper(pid);
+          deletedSet.add(pid);
+          deletedCount += 1;
+        } catch {
+          // Continue deleting remaining selected papers
+        }
+      }
+      if (deletedSet.size > 0) {
+        setPapers((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setAnalysisTasksByPaperId((prev) => {
+          const next = { ...prev };
+          for (const pid of deletedSet) delete next[pid];
+          return next;
+        });
+        void refreshFolders();
+        setHomeNotice(`已永久删除 ${deletedCount} 篇论文及其解析与批注记录。`);
+      }
+    },
+    [refreshFolders]
+  );
+
   const handleContextExplainPdf = useCallback(
     (text: string, page: number | null, mode: ExplainSelectionMode) => {
       explainTriggerCounterRef.current += 1;
@@ -2539,6 +2822,7 @@ export default function App() {
       {!activePaperDetail ? (
         <HomePage
           papers={papers}
+          folders={folders}
           loadingPapers={loadingPapers}
           busyAction={busyAction}
           batchProgress={batchProgress}
@@ -2569,6 +2853,12 @@ export default function App() {
           onDeletePaper={handleRequestDeletePaper}
           onToggleFavorite={handleToggleFavorite}
           onUpdatePaperTags={handleUpdatePaperTags}
+          onCreateFolder={handleCreateFolder}
+          onRenameFolder={handleRenameFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onMovePaperToFolder={handleMovePaperToFolder}
+          onBatchMoveToFolder={handleBatchMoveToFolder}
+          onBatchDeletePapers={handleBatchDeletePapers}
           onOpenSettings={handleOpenSettings}
           themeMode={themeMode}
           onChangeTheme={setThemeMode}
@@ -2739,7 +3029,14 @@ export default function App() {
                     annotations={annotations}
                     activeAnnotationId={activeAnnotationId}
                     onCreateAnnotation={handleCreateAnnotation}
+                    onUpdateAnnotation={handleUpdateAnnotation}
+                    onDeleteAnnotation={handleDeleteAnnotation}
                     onSelectAnnotation={handleSelectAnnotationFromPdf}
+                    showNoteIcons={settings.showPdfNoteIcons !== false}
+                    onToggleNoteIcons={handleToggleShowPdfNoteIcons}
+                    onSnipToChat={handleSnipToChat}
+                    initialPage={activePaperInitialPage}
+                    onCurrentPageChange={handleCurrentPageChange}
                   />
                 </Suspense>
               </div>
@@ -2878,6 +3175,8 @@ export default function App() {
                         paper={activePaperDetail.paper}
                         paperType={effectivePaperTypeForUi}
                         hasSurveyOverview={Boolean(effectiveSurveyOverview)}
+                        collapsed={summaryCollapsed}
+                        onCollapsedChange={handleChangeSummaryCollapsed}
                         onGenerateSurveyOverview={
                           activePaperDetail.analysis && !stageState.running
                             ? handleOpenGenerateSurveyOverview
@@ -3017,6 +3316,7 @@ export default function App() {
                       isAnalyzing={stageState.running}
                       isActiveTab={rightPaneTab === 'chat'}
                       settings={settings}
+                      pendingSnipImage={pendingSnipImage}
                       onLocateAnchor={handleLocateChatAnchor}
                       onOpenSettings={handleOpenSettings}
                       onUsageUpdated={handleUsageUpdated}
@@ -3111,6 +3411,7 @@ export default function App() {
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
         papers={papers}
+        folders={folders}
         activePaperId={activePaperDetail?.paper.id ?? null}
         analysisTasksByPaperId={analysisTasksByPaperId}
         onSelectPaper={(id) => openPaperById(id, 'prompt')}
@@ -3205,6 +3506,8 @@ export default function App() {
             }
             autoAnalyzeMulti={autoAnalyzeMulti}
             onChangeAutoAnalyzeMulti={handleChangeAutoAnalyzeMulti}
+            showPdfNoteIcons={settings.showPdfNoteIcons !== false}
+            onChangeShowPdfNoteIcons={handleToggleShowPdfNoteIcons}
           />
         </Suspense>
       )}

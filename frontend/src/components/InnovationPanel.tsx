@@ -179,7 +179,7 @@ export function InnovationPanel({
       <div className="space-y-3">
         {/* Taxonomy Summary Callout */}
         {surveyOverview.taxonomy_summary?.trim() && (
-          <div className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/55 dark:bg-teal-950/30 px-3.5 py-2.5 text-xs text-teal-950 dark:text-teal-100 leading-relaxed">
+          <div className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/55 dark:bg-teal-950/30 px-3.5 py-2.5 text-[13px] text-teal-950 dark:text-teal-100 leading-[1.7]">
             <div className="flex items-center justify-between gap-2 mb-1">
               <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300">
                 <Layers className="w-3 h-3" />
@@ -299,9 +299,9 @@ export function InnovationPanel({
                 ({challenges.length})
               </span>
             </div>
-            <ol className="space-y-1.5 text-xs text-ink-800 dark:text-slate-200">
+            <ol className="space-y-1.5 text-[13px] text-ink-800 dark:text-slate-200">
               {challenges.map((ch, idx) => (
-                <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                <li key={idx} className="flex items-start gap-2 leading-[1.7]">
                   <span className="font-mono text-[10.5px] font-semibold text-violet-600 dark:text-violet-400 mt-0.5 shrink-0">
                     {String(idx + 1).padStart(2, '0')}
                   </span>
@@ -655,7 +655,7 @@ export function InnovationPanel({
                     <div className="px-3.5 pb-3.5 pt-2.5 border-t border-paper-100 dark:border-slate-800 space-y-2.5">
                       {/* Verification / Support Reason Callout */}
                       <div
-                        className={`min-w-0 rounded-lg px-2.5 py-2 border text-xs flex items-start gap-2 ${
+                        className={`min-w-0 rounded-lg px-3 py-2.5 border text-[13px] flex items-start gap-2 ${
                           isVerified
                             ? 'bg-emerald-50/40 dark:bg-emerald-500/10 border-emerald-200/60 dark:border-emerald-500/25 text-emerald-950 dark:text-emerald-200'
                             : isSurvey
@@ -664,7 +664,7 @@ export function InnovationPanel({
                         }`}
                       >
                         <Info
-                          className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                          className={`w-3.5 h-3.5 shrink-0 mt-1 ${
                             isVerified
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : isSurvey
@@ -672,7 +672,7 @@ export function InnovationPanel({
                                 : 'text-amber-600 dark:text-amber-400'
                           }`}
                         />
-                        <div className="min-w-0 leading-relaxed break-words">
+                        <div className="min-w-0 leading-[1.7] break-words">
                           <span className="font-semibold">
                             {isVerified
                               ? isSurvey
@@ -682,51 +682,51 @@ export function InnovationPanel({
                                 ? '开放方向说明：'
                                 : '未验证原因：'}
                           </span>
-                          <MathText text={reasonText} />
+                          <MathText text={reasonText} disablePlainHeuristics />
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 text-xs min-w-0">
-                        <div className="min-w-0 rounded-lg bg-paper-50 dark:bg-slate-800/70 px-2.5 py-2 border border-paper-200/60 dark:border-slate-700/70 overflow-hidden">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-0.5">
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 text-[13px] min-w-0">
+                        <div className="min-w-0 rounded-lg bg-paper-50 dark:bg-slate-800/70 px-3 py-2.5 border border-paper-200/60 dark:border-slate-700/70 overflow-hidden">
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-1">
                             {isSurvey ? '核心洞察 / 综述结论' : '作者声称 (Claim)'}
                           </span>
-                          <p className="text-ink-800 dark:text-slate-200 leading-relaxed break-words">
-                            <MathText text={item.claim} />
+                          <p className="text-ink-800 dark:text-slate-200 leading-[1.7] break-words">
+                            <MathText text={item.claim} disablePlainHeuristics />
                           </p>
                         </div>
-                        <div className="min-w-0 rounded-lg bg-paper-50 dark:bg-slate-800/70 px-2.5 py-2 border border-paper-200/60 dark:border-slate-700/70 overflow-hidden">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-0.5">
+                        <div className="min-w-0 rounded-lg bg-paper-50 dark:bg-slate-800/70 px-3 py-2.5 border border-paper-200/60 dark:border-slate-700/70 overflow-hidden">
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-1">
                             {profile.innovation.diffLabel}
                           </span>
-                          <p className="text-ink-800 dark:text-slate-200 leading-relaxed break-words">
-                            <MathText text={item.diff_from_baseline} />
+                          <p className="text-ink-800 dark:text-slate-200 leading-[1.7] break-words">
+                            <MathText text={item.diff_from_baseline} disablePlainHeuristics />
                           </p>
                         </div>
                       </div>
 
-                      <div className="space-y-1.5 text-xs min-w-0">
+                      <div className="space-y-2 text-[13px] min-w-0">
                         <div
-                          className={`min-w-0 rounded-lg px-2.5 py-2 border overflow-hidden ${
+                          className={`min-w-0 rounded-lg px-3 py-2.5 border overflow-hidden ${
                             isVerified
                               ? 'bg-emerald-50/50 dark:bg-emerald-500/10 border-emerald-200/70 dark:border-emerald-500/25 text-emerald-950 dark:text-emerald-200'
-                              : 'bg-stone-50 dark:bg-slate-800/60 border-paper-200 dark:border-slate-700/70 text-ink-700 dark:text-slate-300'
+                              : 'bg-stone-50 dark:bg-slate-800/60 border-paper-200 dark:border-slate-700/70 text-ink-800 dark:text-slate-200'
                           }`}
                         >
-                          <span className="text-[10px] font-semibold uppercase tracking-wider opacity-75 block mb-0.5">
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wider opacity-75 block mb-1">
                             {profile.innovation.evidenceLabel}
                           </span>
-                          <p className="leading-relaxed break-words">
-                            <MathText text={item.ablation_evidence} />
+                          <p className="leading-[1.7] break-words">
+                            <MathText text={item.ablation_evidence} disablePlainHeuristics />
                           </p>
                         </div>
 
                         {item.limitations_or_cost && (
-                          <div className="min-w-0 rounded-lg px-2.5 py-1.5 bg-stone-50 dark:bg-slate-800/60 border border-stone-200/70 dark:border-slate-700/70 text-ink-600 dark:text-slate-300 break-words">
-                            <span className="font-semibold text-ink-700 dark:text-slate-200">
+                          <div className="min-w-0 rounded-lg px-3 py-2 bg-stone-50 dark:bg-slate-800/60 border border-stone-200/70 dark:border-slate-700/70 text-ink-800 dark:text-slate-200 leading-[1.7] break-words">
+                            <span className="font-semibold text-ink-900 dark:text-slate-100">
                               {isSurvey ? '适用边界 / 现存瓶颈：' : '代价 / 局限：'}
                             </span>
-                            <MathText text={item.limitations_or_cost} />
+                            <MathText text={item.limitations_or_cost} disablePlainHeuristics />
                           </div>
                         )}
                       </div>

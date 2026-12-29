@@ -105,6 +105,7 @@ export interface PaperListItem {
   is_scanned?: boolean;
   tags?: string[];
   is_favorite?: boolean;
+  folder_id?: string | null;
   estimated_tokens?: number;
   has_partial?: boolean;
   last_provider?: string | null;
@@ -130,6 +131,7 @@ export interface PaperUploadResponse {
   is_scanned?: boolean;
   tags?: string[];
   is_favorite?: boolean;
+  folder_id?: string | null;
   estimated_tokens?: number;
   cached_analysis: boolean;
 }
@@ -143,9 +145,20 @@ export interface DemoPaperOption {
   badge: string;
 }
 
+export interface PaperFolder {
+  id: string;
+  name: string;
+  color: string;
+  sort_order: number;
+  paper_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PaperMetaUpdateRequest {
   tags?: string[];
   is_favorite?: boolean;
+  folder_id?: string | null;
 }
 
 export interface PaperModeUpdateResponse {
@@ -193,10 +206,16 @@ export interface ChatContextCoverage {
   total_chars: number;
 }
 
+export interface ChatImageInput {
+  data_url: string;
+  caption?: string;
+}
+
 export interface ChatSessionMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  images?: ChatImageInput[];
   anchors?: ChatAnchor[];
   suggested_followups?: string[];
   context_coverage?: ChatContextCoverage | null;
@@ -222,6 +241,7 @@ export interface PaperChatRequest {
   history: ChatHistoryItem[];
   session_id?: string | null;
   use_vision?: boolean | null;
+  images?: ChatImageInput[];
 }
 
 export interface PaperChatResponse {
@@ -233,6 +253,7 @@ export interface PaperChatResponse {
   context_coverage?: ChatContextCoverage | null;
   usage?: UsageStats | null;
   interaction_usage?: InteractionUsageStats | null;
+  vision_fallback_reason?: string | null;
 }
 
 export interface SuggestedQuestionsResponse {
@@ -539,6 +560,7 @@ export interface LlmSettings {
   model: string;
   useVision: boolean;
   reasoningEffort: ReasoningEffort;
+  showPdfNoteIcons?: boolean;
 }
 
 export type GraphLayoutStrategy = 'auto' | 'orthogonal' | 'classic';

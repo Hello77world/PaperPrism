@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
-import { Clock, FileText, FileUp, Loader2, Play, Search, Square, Trash2, X } from 'lucide-react';
-import type { PaperAnalysisTaskState, PaperListItem } from '../types';
+import { Clock, FileText, FileUp, Folder, Loader2, Play, Search, Square, Trash2, X } from 'lucide-react';
+import type { PaperAnalysisTaskState, PaperFolder, PaperListItem } from '../types';
 import { getDomainProfile, resolvePaperSourceDisplay } from '../lib/domainProfiles';
 import { formatElapsedTime } from './TopBar';
 
@@ -8,6 +8,7 @@ interface HistoryDrawerProps {
   open: boolean;
   onClose: () => void;
   papers: PaperListItem[];
+  folders?: PaperFolder[];
   activePaperId: string | null;
   analysisTasksByPaperId?: Record<string, PaperAnalysisTaskState>;
   onSelectPaper: (paperId: string) => void;
@@ -36,6 +37,7 @@ export function HistoryDrawer({
   open,
   onClose,
   papers,
+  folders = [],
   activePaperId,
   analysisTasksByPaperId,
   onSelectPaper,
@@ -45,6 +47,7 @@ export function HistoryDrawer({
   onUploadFiles,
 }: HistoryDrawerProps) {
   const [query, setQuery] = useState('');
+  const [folderFilter, setFolderFilter] = useState<'all' | 'unfiled' | string>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const runningCount = useMemo(() => {
@@ -68,25 +71,34 @@ export function HistoryDrawer({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = !q
-      ? papers
-      : papers.filter((item) => {
-          const domainLabel = getDomainProfile(item.domain).label.toLowerCase();
-          return (
-            (item.title || '').toLowerCase().includes(q) ||
-            (item.filename || '').toLowerCase().includes(q) ||
-            (item.arxiv_id || '').toLowerCase().includes(q) ||
-            (item.source_id || '').toLowerCase().includes(q) ||
-            domainLabel.includes(q)
-          );
-        });
+    const list = papers.filter((item) => {
+      if (folderFilter === 'unfiled') {
+        if (item.folder_id) return false;
+      } else if (folderFilter !== 'all') {
+        if (item.folder_id !== folderFilter) return false;
+      }
+      if (!q) return true;
+      const domainLabel = getDomainProfile(item.domain).label.toLowerCase();
+      return (
+        (item.title || '').toLowerCase().includes(q) ||
+        (item.filename || '').toLowerCase().includes(q) ||
+        (item.arxiv_id || '').toLowerCase().includes(q) ||
+        (item.source_id || '').toLowerCase().includes(q) ||
+        domainLabel.includes(q)
+      );
+    });
     // Float actively analyzing papers to the top for instant multi-paper visibility
     return [...list].sort((a, b) => {
       const aRun = Boolean(analysisTasksByPaperId?.[a.id]?.running || a.active_stage) ? 1 : 0;
       const bRun = Boolean(analysisTasksByPaperId?.[b.id]?.running || b.active_stage) ? 1 : 0;
       return bRun - aRun;
     });
-  }, [papers, query, analysisTasksByPaperId]);
+  }, [papers, query, folderFilter, analysisTasksByPaperId]);
+
+  const unfiledCount = useMemo(
+    () => papers.filter((p) => !p.folder_id).length,
+    [papers]
+  );
 
   if (!open) return null;
 
@@ -146,6 +158,53 @@ export function HistoryDrawer({
               </button>
             )}
           </div>
+
+          {folders.length > 0 && (
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setFolderFilter('all')}
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  folderFilter === 'all'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-paper-100 dark:bg-slate-800 text-ink-600 dark:text-slate-300 hover:bg-paper-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                全部 ({papers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFolderFilter('unfiled')}
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  folderFilter === 'unfiled'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-paper-100 dark:bg-slate-800 text-ink-600 dark:text-slate-300 hover:bg-paper-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                未分类 ({unfiledCount})
+              </button>
+              {folders.map((folder) => {
+                const active = folderFilter === folder.id;
+                const count = papers.filter((p) => p.folder_id === folder.id).length;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => setFolderFilter(active ? 'all' : folder.id)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-paper-100 dark:bg-slate-800 text-ink-600 dark:text-slate-300 hover:bg-paper-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <Folder className="w-2.5 h-2.5 shrink-0" />
+                    <span className="max-w-[96px] truncate">{folder.name}</span>
+                    <span className="font-mono text-[9.5px] opacity-80">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {onUploadFiles && (
             <>

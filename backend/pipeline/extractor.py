@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import math
 import re
@@ -2836,6 +2837,48 @@ FULL_PAPER_CHAT_MAX_CHARS = 200_000
 _SUGGESTED_Q_PREFIX_RE = re.compile(r"^(?:Q\d+[\s.:：\-]+|\d+[\s.、:：)\]]+|[\-•*]\s+)", re.IGNORECASE)
 
 
+def _trim_followup_question(text: str, *, max_len: int = 240) -> str:
+    """Trim an overly long follow-up question at a clean sentence/clause boundary without slicing inside $...$ math."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(s) <= max_len:
+        return s
+
+    # Find safe cut index <= max_len that does not leave an unclosed inline $ math delimiter
+    def _is_outside_math(prefix: str) -> bool:
+        unescaped_dollars = len(re.findall(r"(?<!\\)\$", prefix))
+        return unescaped_dollars % 2 == 0
+
+    candidate = s[:max_len]
+    # If cut lands inside an unclosed $...$ span, back up before the opening $
+    if not _is_outside_math(candidate):
+        last_dollar = candidate.rfind("$")
+        if last_dollar >= max_len // 3:
+            candidate = candidate[:last_dollar].rstrip()
+
+    # Prefer ending at a complete sentence boundary within the second half
+    min_keep = max(24, max_len // 2)
+    best_sent = -1
+    for idx in range(len(candidate) - 1, min_keep - 1, -1):
+        if candidate[idx] in "？?。！!;；":
+            if _is_outside_math(candidate[: idx + 1]):
+                best_sent = idx + 1
+                break
+    if best_sent > 0:
+        return candidate[:best_sent].strip()
+
+    # Next prefer a clean clause/word boundary
+    best_clause = -1
+    for idx in range(len(candidate) - 1, min_keep - 1, -1):
+        if candidate[idx] in "，,、 ":
+            if _is_outside_math(candidate[:idx]):
+                best_clause = idx
+                break
+    trimmed = (candidate[:best_clause] if best_clause > 0 else candidate).rstrip("，,、;:：-— ")
+    if trimmed and trimmed[-1] not in "？?。！!":
+        trimmed += "？"
+    return trimmed
+
+
 def _sanitize_suggested_questions(raw_questions: Any, *, max_items: int = 4) -> list[str]:
     if not isinstance(raw_questions, list):
         return []
@@ -2846,8 +2889,7 @@ def _sanitize_suggested_questions(raw_questions: Any, *, max_items: int = 4) -> 
         s = _SUGGESTED_Q_PREFIX_RE.sub("", s).strip()
         if len(s) < 6:
             continue
-        if len(s) > 140:
-            s = s[:140].rstrip()
+        s = _trim_followup_question(s, max_len=240)
         key = s.lower()
         if key in seen:
             continue
@@ -3293,11 +3335,17 @@ async def chat_with_paper(
     question: str,
     history: list[dict[str, str]],
     llm_config: LLMConfig,
+    user_images: list[dict[str, Any]] | None = None,
     llm_client: UnifiedLLMClient | None = None,
 ) -> dict[str, Any]:
-    """Answer user questions with FULL ordered page-by-page paper visibility (plus structured context & scanned vision) and resolve real PDF Anchor[] citations."""
+    """Answer user questions with FULL ordered page-by-page paper visibility (plus structured context, user-attached images & scanned vision) and resolve real PDF Anchor[] citations."""
     client = llm_client or default_llm_client
+    attached_images = [
+        img for img in (user_images or []) if isinstance(img, dict) and str(img.get("data_url") or "").strip()
+    ][:4]
     cleaned_question = (question or "").strip()
+    if not cleaned_question and attached_images:
+        cleaned_question = "请结合论文上下文详细解读这张图片。"
     if not cleaned_question:
         raise ValueError("提问内容不能为空。")
     if len(cleaned_question) > 3000:
@@ -3346,21 +3394,39 @@ async def chat_with_paper(
         max_chars=FULL_PAPER_CHAT_MAX_CHARS,
     )
 
+    effective_llm_config = (
+        dataclasses.replace(llm_config, use_vision=True) if attached_images else llm_config
+    )
+
     images_b64: list[tuple[str, str]] = []
-    if is_scanned_doc and llm_config.use_vision:
+    for idx, img in enumerate(attached_images, start=1):
+        data_url = str(img.get("data_url") or "").strip()
+        caption = str(img.get("caption") or "").strip()
+        label = f"用户附图 {idx}：{caption}" if caption else f"用户附图 {idx}"
+        images_b64.append((label, data_url))
+
+    scanned_images_count = 0
+    if is_scanned_doc and effective_llm_config.use_vision:
         fig_dir = get_figures_dir() / paper_id
-        images_b64 = await asyncio.to_thread(
-            load_scanned_page_images_base64,
-            fig_dir,
-            pdf_path=pdf_path,
-            page_count=page_count,
-            max_pages=10,
+        remaining_slots = max(0, 10 - len(images_b64))
+        scanned_imgs = (
+            await asyncio.to_thread(
+                load_scanned_page_images_base64,
+                fig_dir,
+                pdf_path=pdf_path,
+                page_count=page_count,
+                max_pages=remaining_slots,
+            )
+            if remaining_slots > 0
+            else []
         )
-        if images_b64:
+        if scanned_imgs:
+            scanned_images_count = len(scanned_imgs)
+            images_b64.extend(scanned_imgs)
             coverage["mode"] = "vision_pages"
-            coverage["covered_pages"] = max(int(coverage.get("covered_pages") or 0), len(images_b64))
+            coverage["covered_pages"] = max(int(coverage.get("covered_pages") or 0), scanned_images_count)
             scan_chat_note = (
-                f"[扫描版 PDF 视觉直读：已附带 {len(images_b64)} 页清晰扫描图像供直接阅读]"
+                f"[扫描版 PDF 视觉直读：已附带 {scanned_images_count} 页清晰扫描图像供直接阅读]"
             )
             full_paper_context = f"{scan_chat_note}\n{full_paper_context}".strip()
 
@@ -3369,17 +3435,19 @@ async def chat_with_paper(
     elif coverage["mode"] == "full_no_refs":
         coverage_note = f"已完整提供正文与附录 {coverage['covered_pages']}/{coverage['total_pages']} 页、共 {coverage['covered_blocks']} 个区块（仅折叠参考文献）"
     elif coverage["mode"] == "vision_pages":
-        coverage_note = f"扫描版视觉直读模式：已附带 {len(images_b64)}/{coverage['total_pages']} 页图像"
+        coverage_note = f"扫描版视觉直读模式：已附带 {scanned_images_count}/{coverage['total_pages']} 页图像"
     else:
         coverage_note = (
             f"超长文档全页均衡压缩模式：覆盖 {coverage['covered_pages']}/{coverage['total_pages']} 页、"
             f"保留全文章节大纲与 {coverage['covered_blocks']}/{coverage['total_blocks']} 个关键及问题相关区块"
         )
+    if attached_images:
+        coverage_note += f"；另附带用户上传/截取的 {len(attached_images)} 张图片，请结合图片与论文原文作答"
 
     start_ts = time.perf_counter()
     raw_resp, usage = await _call_client_with_usage(
         client,
-        config=llm_config,
+        config=effective_llm_config,
         system_prompt=build_paper_chat_system_prompt(
             domain=domain,
             has_vision_images=bool(images_b64),
@@ -3507,14 +3575,14 @@ async def chat_with_paper(
             if len(anchors) >= 2:
                 break
 
-    # Clean 2-3 suggested followups
+    # Clean 2-3 suggested followups (preserve complete sentences & math up to 240 chars)
     raw_followups = raw_resp.get("suggested_followups")
     followups: list[str] = []
     if isinstance(raw_followups, list):
         for item in raw_followups:
-            s = str(item or "").strip()
+            s = _trim_followup_question(str(item or ""), max_len=240)
             if s and s not in followups:
-                followups.append(s[:120])
+                followups.append(s)
             if len(followups) >= 3:
                 break
 
@@ -3545,11 +3613,21 @@ async def chat_with_paper(
         requested_reasoning_effort=llm_config.reasoning_effort,
     )
 
+    raw_vision_fallback = getattr(usage, "vision_fallback_reason", None)
+    vision_fallback_reason: str | None = None
+    if raw_vision_fallback:
+        vision_fallback_reason = (
+            f"当前模型（{effective_llm_config.model}）不支持图片输入，已回退为纯文本回答。"
+            if attached_images
+            else str(raw_vision_fallback)
+        )
+
     return {
         "answer": answer,
         "anchors": [a.model_dump() for a in anchors],
         "suggested_followups": followups[:3],
         "context_coverage": coverage,
+        "vision_fallback_reason": vision_fallback_reason,
         "usage": usage_stats.model_dump(),
     }
 

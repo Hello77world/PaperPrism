@@ -3,11 +3,19 @@ import {
   ArrowRight,
   BookMarked,
   BookOpenCheck,
+  Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Compass,
   FileText,
   FileUp,
   Filter,
+  Folder,
+  FolderInput,
+  FolderOpen,
+  FolderPlus,
   GitBranch,
   Info,
   KeyRound,
@@ -16,6 +24,7 @@ import {
   List,
   Loader2,
   Menu,
+  Pencil,
   Play,
   Plus,
   ScanEye,
@@ -37,6 +46,7 @@ import type {
   HealthResponse,
   LlmSettings,
   PaperAnalysisTaskState,
+  PaperFolder,
   PaperListItem,
 } from '../types';
 import {
@@ -60,6 +70,7 @@ import { formatElapsedTime } from './TopBar';
 
 interface HomePageProps {
   papers: PaperListItem[];
+  folders?: PaperFolder[];
   loadingPapers: boolean;
   busyAction: string | null;
   batchProgress?: BatchUploadProgress | null;
@@ -90,10 +101,27 @@ interface HomePageProps {
   onDeletePaper: (paperId: string) => void;
   onToggleFavorite: (paperId: string, nextFavorite: boolean) => void;
   onUpdatePaperTags: (paperId: string, nextTags: string[]) => void;
+  onCreateFolder?: (name: string, color?: string) => Promise<void>;
+  onRenameFolder?: (folderId: string, name: string) => Promise<void>;
+  onDeleteFolder?: (folderId: string) => Promise<void>;
+  onMovePaperToFolder?: (paperId: string, folderId: string | null) => Promise<void>;
+  onBatchMoveToFolder?: (paperIds: string[], folderId: string | null) => Promise<void>;
+  onBatchDeletePapers?: (paperIds: string[]) => Promise<void>;
   onOpenSettings: () => void;
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
 }
+
+const PAPER_DRAG_MIME = 'application/x-paperlens-paper-id';
+
+const FOLDER_COLOR_DOT: Record<string, string> = {
+  slate: 'bg-slate-400',
+  indigo: 'bg-indigo-500',
+  emerald: 'bg-emerald-500',
+  amber: 'bg-amber-500',
+  rose: 'bg-rose-500',
+  sky: 'bg-sky-500',
+};
 
 type StatusFilter = 'all' | 'analyzing' | 'favorites' | 'analyzed' | 'partial' | 'pending';
 type SortMode = 'updated' | 'created' | 'title';
@@ -170,12 +198,13 @@ function formatCompactDate(iso: string): string {
 
 export function HomePage({
   papers,
+  folders = [],
   loadingPapers,
   busyAction,
   batchProgress,
   analysisTasksByPaperId,
-  autoAnalyzeMulti = true,
-  onChangeAutoAnalyzeMulti,
+  autoAnalyzeMulti: _autoAnalyzeMulti = true,
+  onChangeAutoAnalyzeMulti: _onChangeAutoAnalyzeMulti,
   demoOptions,
   settings,
   health,
@@ -200,26 +229,55 @@ export function HomePage({
   onDeletePaper,
   onToggleFavorite,
   onUpdatePaperTags,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onMovePaperToFolder,
+  onBatchMoveToFolder,
+  onBatchDeletePapers,
   onOpenSettings,
   themeMode,
   onChangeTheme,
 }: HomePageProps) {
   const [draggingLocal, setDraggingLocal] = useState(false);
   const [urlInput, setUrlInput] = useState('');
+  const [importOptionsOpen, setImportOptionsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [folderFilter, setFolderFilter] = useState<'all' | 'unfiled' | string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [domainFilter, setDomainFilter] = useState<'all' | DomainId>('all');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [domainsExpanded, setDomainsExpanded] = useState(false);
+  const [tagsExpanded, setTagsExpanded] = useState(false);
   const [selectedDemoId, setSelectedDemoId] = useState<string>('demo-gsca-v1');
   const [tagEditorPaperId, setTagEditorPaperId] = useState<string | null>(null);
+  const [folderMenuPaperId, setFolderMenuPaperId] = useState<string | null>(null);
   const [newTagDraft, setNewTagDraft] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('updated');
   const [viewMode, setViewMode] = useState<ViewMode>(() => loadViewMode());
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
 
+  // Folder management state (#6)
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [savingFolder, setSavingFolder] = useState(false);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState('');
+  const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
+  const [dragOverFolderKey, setDragOverFolderKey] = useState<string | null>(null);
+
+  // Multi-select bulk actions state (#8.5)
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedPaperIds, setSelectedPaperIds] = useState<Set<string>>(() => new Set());
+  const [bulkFolderMenuOpen, setBulkFolderMenuOpen] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const tagPopoverRef = useRef<HTMLDivElement | null>(null);
+  const folderPopoverRef = useRef<HTMLDivElement | null>(null);
+  const bulkFolderMenuRef = useRef<HTMLDivElement | null>(null);
 
   const effectiveDemos = useMemo(
     () => (demoOptions && demoOptions.length > 0 ? demoOptions : FALLBACK_DEMO_OPTIONS),
@@ -233,16 +291,26 @@ export function HomePage({
   }, [effectiveDemos, selectedDemoId]);
 
   useEffect(() => {
-    if (!tagEditorPaperId) return;
+    if (!tagEditorPaperId && !folderMenuPaperId && !bulkFolderMenuOpen) return;
     const onDocDown = (e: MouseEvent) => {
-      if (tagPopoverRef.current?.contains(e.target as Node)) return;
-      setTagEditorPaperId(null);
-      setNewTagDraft('');
+      const target = e.target as Node;
+      if (tagEditorPaperId && !tagPopoverRef.current?.contains(target)) {
+        setTagEditorPaperId(null);
+        setNewTagDraft('');
+      }
+      if (folderMenuPaperId && !folderPopoverRef.current?.contains(target)) {
+        setFolderMenuPaperId(null);
+      }
+      if (bulkFolderMenuOpen && !bulkFolderMenuRef.current?.contains(target)) {
+        setBulkFolderMenuOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setTagEditorPaperId(null);
         setNewTagDraft('');
+        setFolderMenuPaperId(null);
+        setBulkFolderMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocDown);
@@ -251,7 +319,41 @@ export function HomePage({
       document.removeEventListener('mousedown', onDocDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [tagEditorPaperId]);
+  }, [tagEditorPaperId, folderMenuPaperId, bulkFolderMenuOpen]);
+
+  // Reset folderFilter if selected folder was deleted
+  useEffect(() => {
+    if (
+      folderFilter !== 'all' &&
+      folderFilter !== 'unfiled' &&
+      !folders.some((f) => f.id === folderFilter)
+    ) {
+      setFolderFilter('all');
+    }
+  }, [folders, folderFilter]);
+
+  // Prune removed paper IDs from bulk selection
+  useEffect(() => {
+    if (selectedPaperIds.size === 0) return;
+    const validIds = new Set(papers.map((p) => p.id));
+    setSelectedPaperIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [papers, selectedPaperIds.size]);
+
+  const folderById = useMemo(() => {
+    const map = new Map<string, PaperFolder>();
+    for (const f of folders) map.set(f.id, f);
+    return map;
+  }, [folders]);
+
+  const unfiledCount = useMemo(() => papers.filter((p) => !p.folder_id).length, [papers]);
 
   useEffect(() => {
     try {
@@ -381,6 +483,11 @@ export function HomePage({
   const filteredPapers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = papers.filter((item) => {
+      if (folderFilter === 'unfiled') {
+        if (item.folder_id) return false;
+      } else if (folderFilter !== 'all') {
+        if (item.folder_id !== folderFilter) return false;
+      }
       if (statusFilter === 'analyzing') {
         if (!runningPaperIdSet.has(item.id)) return false;
       } else if (statusFilter === 'favorites') {
@@ -397,6 +504,7 @@ export function HomePage({
       if (!q) return true;
       const domProfile = getDomainProfile(item.domain);
       const typeLabel = item.paper_type ? PAPER_TYPE_LABELS[item.paper_type]?.label || '' : '';
+      const folderName = item.folder_id ? folderById.get(item.folder_id)?.name || '' : '';
       return (
         (item.title || '').toLowerCase().includes(q) ||
         (item.filename || '').toLowerCase().includes(q) ||
@@ -405,6 +513,7 @@ export function HomePage({
         (item.source_url || '').toLowerCase().includes(q) ||
         domProfile.label.toLowerCase().includes(q) ||
         typeLabel.toLowerCase().includes(q) ||
+        folderName.toLowerCase().includes(q) ||
         (item.tags ?? []).some((t) => t.toLowerCase().includes(q))
       );
     });
@@ -427,7 +536,17 @@ export function HomePage({
       );
     }
     return sorted;
-  }, [papers, searchQuery, statusFilter, domainFilter, tagFilter, sortMode, runningPaperIdSet]);
+  }, [
+    papers,
+    searchQuery,
+    folderFilter,
+    folderById,
+    statusFilter,
+    domainFilter,
+    tagFilter,
+    sortMode,
+    runningPaperIdSet,
+  ]);
 
   const unanalyzedVisibleIds = useMemo(
     () =>
@@ -439,14 +558,23 @@ export function HomePage({
 
   const hasActiveFilter =
     Boolean(searchQuery.trim()) ||
+    folderFilter !== 'all' ||
     statusFilter !== 'all' ||
     domainFilter !== 'all' ||
     Boolean(tagFilter);
 
   const currentHeading = useMemo(() => {
+    const folderLabel =
+      folderFilter === 'all'
+        ? null
+        : folderFilter === 'unfiled'
+          ? '未分类'
+          : folderById.get(folderFilter)?.name ?? '文件夹';
     const statusText =
       statusFilter === 'all'
-        ? '全部论文'
+        ? folderLabel
+          ? null
+          : '全部论文'
         : statusFilter === 'analyzing'
           ? '并发解析中'
           : statusFilter === 'favorites'
@@ -457,11 +585,12 @@ export function HomePage({
                 ? '部分解析（可续传）'
                 : '待解析';
     const parts: string[] = [];
+    if (folderLabel) parts.push(folderLabel);
     if (domainFilter !== 'all') parts.push(getDomainProfile(domainFilter).shortLabel);
-    parts.push(statusText);
+    if (statusText) parts.push(statusText);
     if (tagFilter) parts.push(`#${tagFilter}`);
-    return parts.join(' · ');
-  }, [statusFilter, domainFilter, tagFilter]);
+    return parts.join(' · ') || '全部论文';
+  }, [folderFilter, folderById, statusFilter, domainFilter, tagFilter]);
 
   const handleDropLocal = (e: React.DragEvent) => {
     e.preventDefault();
@@ -486,9 +615,131 @@ export function HomePage({
 
   const resetAllFilters = () => {
     setSearchQuery('');
+    setFolderFilter('all');
     setStatusFilter('all');
     setDomainFilter('all');
     setTagFilter(null);
+  };
+
+  const togglePaperSelection = (paperId: string) => {
+    setSelectedPaperIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(paperId)) next.delete(paperId);
+      else next.add(paperId);
+      return next;
+    });
+    setConfirmBulkDelete(false);
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    const visibleIds = filteredPapers.map((p) => p.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedPaperIds.has(id));
+    if (allSelected) {
+      setSelectedPaperIds(new Set());
+    } else {
+      setSelectedPaperIds(new Set(visibleIds));
+    }
+    setConfirmBulkDelete(false);
+  };
+
+  const handleCreateFolderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newFolderName.trim();
+    if (!name || !onCreateFolder || savingFolder) return;
+    setSavingFolder(true);
+    try {
+      await onCreateFolder(name);
+      setNewFolderName('');
+      setCreatingFolder(false);
+    } finally {
+      setSavingFolder(false);
+    }
+  };
+
+  const handleRenameFolderSubmit = async (folderId: string) => {
+    const name = renameFolderDraft.trim();
+    if (!name || !onRenameFolder || savingFolder) {
+      setRenamingFolderId(null);
+      return;
+    }
+    setSavingFolder(true);
+    try {
+      await onRenameFolder(folderId, name);
+      setRenamingFolderId(null);
+    } finally {
+      setSavingFolder(false);
+    }
+  };
+
+  const handleFolderDrop = async (e: React.DragEvent, targetFolderId: string | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverFolderKey(null);
+    const paperId = e.dataTransfer.getData(PAPER_DRAG_MIME);
+    if (!paperId || !onMovePaperToFolder) return;
+    await onMovePaperToFolder(paperId, targetFolderId);
+  };
+
+  const handleFolderDragOver = (e: React.DragEvent, key: string) => {
+    if (!Array.from(e.dataTransfer.types || []).includes(PAPER_DRAG_MIME)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverFolderKey !== key) setDragOverFolderKey(key);
+  };
+
+  const renderFolderMovePopover = (item: PaperListItem) => {
+    if (folderMenuPaperId !== item.id || !onMovePaperToFolder) return null;
+    return (
+      <div
+        ref={folderPopoverRef}
+        onClick={(e) => e.stopPropagation()}
+        className="absolute right-0 top-full mt-1.5 z-40 w-48 rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 space-y-0.5 text-xs"
+      >
+        <div className="px-2 py-1 text-[10.5px] font-semibold text-ink-500 dark:text-slate-400">
+          移入文件夹
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setFolderMenuPaperId(null);
+            void onMovePaperToFolder(item.id, null);
+          }}
+          className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between gap-1.5 transition-colors ${
+            !item.folder_id
+              ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 font-semibold'
+              : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <span>未分类</span>
+          {!item.folder_id && <Check className="w-3 h-3 shrink-0" />}
+        </button>
+        {folders.map((folder) => {
+          const isCurrent = item.folder_id === folder.id;
+          return (
+            <button
+              key={folder.id}
+              type="button"
+              onClick={() => {
+                setFolderMenuPaperId(null);
+                void onMovePaperToFolder(item.id, folder.id);
+              }}
+              className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between gap-1.5 transition-colors ${
+                isCurrent
+                  ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 font-semibold'
+                  : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <Folder className="w-3 h-3 opacity-75 shrink-0" />
+                <span className="truncate">{folder.name}</span>
+              </span>
+              {isCurrent && <Check className="w-3 h-3 shrink-0" />}
+            </button>
+          );
+        })}
+      </div>
+    );
   };
 
   const handleAddTagToPaper = (item: PaperListItem, rawTag: string) => {
@@ -646,26 +897,20 @@ export function HomePage({
   const sidebarContent = (
     <div className="h-full flex flex-col bg-white/90 dark:bg-slate-900/95 border-r border-paper-200 dark:border-slate-800 select-none">
       {/* Scrollable top/middle */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-4">
-        {/* Section 1: Compact Import Panel */}
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between px-0.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
-              导入论文
-            </span>
-            <span className="text-[10px] text-ink-400 dark:text-slate-500">支持全窗口拖放 PDF</span>
-          </div>
-
-          {/* Compact PDF Drop Zone (~96px) */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
+        {/* Section 1: Streamlined Compact Import Panel (#5) */}
+        <div className="space-y-2">
+          {/* Compact PDF Drop / Upload Button */}
           <div
             onDragOver={(e) => {
+              if (Array.from(e.dataTransfer.types || []).includes(PAPER_DRAG_MIME)) return;
               e.preventDefault();
               if (!busyAction) setDraggingLocal(true);
             }}
             onDragLeave={() => setDraggingLocal(false)}
             onDrop={handleDropLocal}
             onClick={() => !busyAction && fileInputRef.current?.click()}
-            className={`rounded-xl border border-dashed px-3 py-3 min-h-[96px] flex flex-col items-center justify-center text-center transition-all ${
+            className={`rounded-xl border border-dashed px-3 py-2.5 flex items-center justify-center gap-2.5 transition-all ${
               busyAction ? 'cursor-default' : 'cursor-pointer'
             } ${
               draggingLocal
@@ -682,10 +927,10 @@ export function HomePage({
               className="hidden"
             />
             {busyAction === 'upload' ? (
-              <div className="space-y-2 w-full">
-                <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300">
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>正在解析 PDF 结构与坐标...</span>
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="truncate">正在解析 PDF...</span>
                 </div>
                 {onCancelImport && (
                   <button
@@ -694,219 +939,430 @@ export function HomePage({
                       e.stopPropagation();
                       onCancelImport();
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-[11px] font-semibold transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold shrink-0"
                   >
                     <Square className="w-2.5 h-2.5 fill-current" />
-                    <span>取消上传</span>
+                    <span>取消</span>
                   </button>
                 )}
               </div>
             ) : (
               <>
-                <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 flex items-center justify-center text-indigo-600 dark:text-indigo-400 mb-1.5 shadow-sm">
-                  <FileUp className="w-4 h-4" />
+                <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shadow-sm shrink-0">
+                  <FileUp className="w-3.5 h-3.5" />
                 </div>
-                <p className="text-xs font-semibold text-ink-900 dark:text-slate-100">
-                  拖入 PDF 或点击选择（支持多选）
-                </p>
-                <p className="text-[10.5px] text-ink-400 dark:text-slate-500 mt-0.5">
-                  单篇直开 · 多篇自动入库并支持多篇并发解析
-                </p>
+                <div className="min-w-0 text-left flex-1">
+                  <p className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate">
+                    导入 / 拖入 PDF
+                  </p>
+                  <p className="text-[10px] text-ink-400 dark:text-slate-500 truncate">
+                    支持多选与全窗口拖放
+                  </p>
+                </div>
               </>
             )}
           </div>
 
-          {onChangeAutoAnalyzeMulti && (
-            <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border border-paper-200 dark:border-slate-800 bg-paper-50/75 dark:bg-slate-800/50 cursor-pointer">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-700 dark:text-slate-300">
-                <Zap className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                <span>多篇导入后自动并发解析</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={autoAnalyzeMulti}
-                onChange={(e) => onChangeAutoAnalyzeMulti(e.target.checked)}
-                className="rounded border-paper-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
-              />
-            </label>
-          )}
-
-          {/* Unified Online Link Import */}
-          <form onSubmit={handleUrlSubmit} className="space-y-1.5">
-            <div className="relative">
-              <Link2 className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                disabled={Boolean(busyAction)}
-                placeholder="arXiv / DOI / PubMed / bioRxiv / PDF URL"
-                className="w-full rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800/90 pl-8 pr-7 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-              />
-              {urlInput && !busyAction && (
+          {/* 1-Line Online Link Import */}
+          <form onSubmit={handleUrlSubmit} className="space-y-1">
+            <div className="flex items-center gap-1">
+              <div className="relative flex-1 min-w-0">
+                <Link2 className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  disabled={Boolean(busyAction)}
+                  placeholder="arXiv / DOI / PDF 链接"
+                  className="w-full rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800/90 pl-8 pr-6 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+                {urlInput && !busyAction && (
+                  <button
+                    type="button"
+                    onClick={() => setUrlInput('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-400 dark:text-slate-500 hover:text-ink-700 dark:hover:text-slate-200"
+                    aria-label="清空链接"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              {busyAction === 'url' && onCancelImport ? (
                 <button
                   type="button"
-                  onClick={() => setUrlInput('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 dark:text-slate-500 hover:text-ink-700 dark:hover:text-slate-200"
-                  aria-label="清空链接"
+                  onClick={onCancelImport}
+                  className="inline-flex items-center justify-center px-2 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-semibold shrink-0"
+                  title="取消在线抓取"
                 >
-                  <X className="w-3 h-3" />
+                  <Square className="w-3 h-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!urlInput.trim() || Boolean(busyAction)}
+                  className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+                  title="在线导入解析"
+                  aria-label="在线导入解析"
+                >
+                  {busyAction === 'url' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  )}
                 </button>
               )}
             </div>
 
             {detectedSource && (
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <span
-                  className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${detectedSource.badgeCls}`}
-                >
-                  识别来源：{detectedSource.label}
-                </span>
-              </div>
-            )}
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="submit"
-                disabled={!urlInput.trim() || Boolean(busyAction)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-ink-900 dark:bg-indigo-600 text-white text-xs font-medium hover:bg-ink-700 dark:hover:bg-indigo-500 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+              <span
+                className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${detectedSource.badgeCls}`}
               >
-                {busyAction === 'url' ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>抓取中...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>在线导入解析</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </>
-                )}
-              </button>
-              {busyAction === 'url' && onCancelImport && (
-                <button
-                  type="button"
-                  onClick={onCancelImport}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors shrink-0"
-                  title="取消在线抓取"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>取消</span>
-                </button>
-              )}
-            </div>
-
-            {/* Cross-disciplinary quick examples */}
-            <div className="flex items-center flex-wrap gap-1 pt-0.5">
-              {QUICK_EXAMPLES.map((sample) => (
-                <button
-                  key={sample.id}
-                  type="button"
-                  disabled={Boolean(busyAction)}
-                  onClick={() => setUrlInput(sample.id)}
-                  title={`点击填入 ${sample.id}`}
-                  className="px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-800 hover:bg-paper-200 dark:hover:bg-slate-700 text-[10px] text-ink-600 dark:text-slate-300 transition-colors disabled:opacity-50"
-                >
-                  {sample.label}
-                </button>
-              ))}
-            </div>
+                识别：{detectedSource.label}
+              </span>
+            )}
           </form>
 
-          {/* Analysis Domain Preset Selector */}
-          <div className="pt-2 border-t border-paper-100 dark:border-slate-800 space-y-1">
-            <label
-              htmlFor="home-domain-preset"
-              className="flex items-center gap-1.5 text-[11px] font-medium text-ink-600 dark:text-slate-300 px-0.5"
+          {/* Collapsible 1-line Import Options Disclosure (replaces 3 heavy cards now in Settings Center) */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setImportOptionsOpen((v) => !v)}
+              className="inline-flex items-center gap-1 px-1 py-0.5 text-[11px] font-medium text-ink-500 dark:text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors"
             >
-              <Compass className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span>解析学科预设</span>
-            </label>
-            <select
-              id="home-domain-preset"
-              value={domainPreset}
-              onChange={(e) => onChangeDomainPreset(e.target.value as DomainPreset)}
-              className="w-full rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            >
-              {DOMAIN_PRESET_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+              {importOptionsOpen ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronRight className="w-3 h-3" />
+              )}
+              <span>导入选项</span>
+              {(domainPreset !== 'auto' || surveyMode) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 ml-0.5" />
+              )}
+            </button>
 
-          {/* Survey Mode Toggle */}
-          <div
-            className={`rounded-xl border px-2.5 py-2 transition-colors ${
-              surveyMode
-                ? 'border-teal-300 dark:border-teal-500/50 bg-teal-50/75 dark:bg-teal-950/35'
-                : 'border-paper-200 dark:border-slate-800 bg-paper-50/75 dark:bg-slate-800/50'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <BookOpenCheck
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    surveyMode
-                      ? 'text-teal-600 dark:text-teal-400'
-                      : 'text-ink-500 dark:text-slate-400'
-                  }`}
-                />
-                <span className="text-[11.5px] font-semibold text-ink-800 dark:text-slate-200 truncate">
-                  综述模式
-                </span>
-                <span
-                  className={`px-1.5 py-0 rounded-full text-[9.5px] font-medium whitespace-nowrap ${
-                    surveyMode
-                      ? 'bg-teal-600 text-white'
-                      : 'bg-paper-200/80 dark:bg-slate-700 text-ink-500 dark:text-slate-400'
-                  }`}
-                >
-                  {surveyMode ? '已开启' : '自动'}
-                </span>
+            {importOptionsOpen && (
+              <div className="mt-1.5 rounded-xl border border-paper-200 dark:border-slate-800 bg-paper-50/80 dark:bg-slate-800/60 p-2.5 space-y-2">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="home-domain-preset"
+                    className="flex items-center gap-1 text-[10.5px] font-medium text-ink-600 dark:text-slate-300"
+                  >
+                    <Compass className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                    <span>本次学科预设</span>
+                  </label>
+                  <select
+                    id="home-domain-preset"
+                    value={domainPreset}
+                    onChange={(e) => onChangeDomainPreset(e.target.value as DomainPreset)}
+                    className="w-full rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11.5px] text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  >
+                    {DOMAIN_PRESET_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-700 dark:text-slate-300 cursor-pointer">
+                  <span className="inline-flex items-center gap-1">
+                    <BookOpenCheck className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                    <span>综述全章模式</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={surveyMode}
+                    disabled={Boolean(busyAction)}
+                    onChange={(e) => onChangeSurveyMode(e.target.checked)}
+                    className="rounded border-paper-300 dark:border-slate-600 text-teal-600 focus:ring-teal-500"
+                  />
+                </label>
+
+                <div className="flex items-center flex-wrap gap-1 pt-1 border-t border-paper-200/70 dark:border-slate-700/70">
+                  {QUICK_EXAMPLES.map((sample) => (
+                    <button
+                      key={sample.id}
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => setUrlInput(sample.id)}
+                      title={`点击填入 ${sample.id}`}
+                      className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 hover:border-indigo-300 text-[10px] text-ink-600 dark:text-slate-300 transition-colors"
+                    >
+                      {sample.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={surveyMode}
-                aria-label="切换导入论文综述模式"
-                disabled={Boolean(busyAction)}
-                onClick={() => onChangeSurveyMode(!surveyMode)}
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
-                  surveyMode
-                    ? 'bg-teal-600 dark:bg-teal-500'
-                    : 'bg-paper-300 dark:bg-slate-600'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
-                    surveyMode ? 'translate-x-4' : 'translate-x-0.5'
-                  }`}
-                />
-              </button>
-            </div>
-            <p className="text-[10px] text-ink-500 dark:text-slate-400 leading-relaxed mt-1">
-              开启后强制按综述全章分层解析，生成分类图谱、综述洞察与主流方法族横向对比表
-            </p>
+            )}
           </div>
         </div>
 
-        {/* Section 2: Status Filter Navigation */}
+        {/* Section 2: One-Level Folders (#6 — Drag-and-drop paper cards onto folders!) */}
         <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-1">
+          <div className="flex items-center justify-between px-1.5 pb-0.5">
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
+              <Folder className="w-3 h-3" />
+              <span>文件夹</span>
+            </span>
+            {onCreateFolder && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingFolder((v) => !v);
+                  setNewFolderName('');
+                }}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors"
+                title="新建文件夹"
+              >
+                <FolderPlus className="w-3 h-3" />
+                <span>新建</span>
+              </button>
+            )}
+          </div>
+
+          {creatingFolder && onCreateFolder && (
+            <form
+              onSubmit={(e) => void handleCreateFolderSubmit(e)}
+              className="flex items-center gap-1 px-1 pb-1"
+            >
+              <input
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setCreatingFolder(false);
+                    setNewFolderName('');
+                  }
+                }}
+                autoFocus
+                maxLength={40}
+                disabled={savingFolder}
+                placeholder="文件夹名称..."
+                className="flex-1 min-w-0 rounded-lg border border-indigo-300 dark:border-indigo-500/50 bg-white dark:bg-slate-800 px-2 py-1 text-xs text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!newFolderName.trim() || savingFolder}
+                className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium disabled:opacity-45 shrink-0"
+              >
+                添加
+              </button>
+            </form>
+          )}
+
+          {/* All Papers Row */}
+          <button
+            type="button"
+            onClick={() => {
+              setFolderFilter('all');
+              setSidebarOpenMobile(false);
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+              folderFilter === 'all'
+                ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
+                : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              <span className="truncate">全部论文</span>
+            </span>
+            <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0">
+              {papers.length}
+            </span>
+          </button>
+
+          {/* Unfiled Drop Target Row */}
+          <button
+            type="button"
+            onClick={() => {
+              setFolderFilter('unfiled');
+              setSidebarOpenMobile(false);
+            }}
+            onDragOver={(e) => handleFolderDragOver(e, '__unfiled__')}
+            onDragLeave={() => setDragOverFolderKey((k) => (k === '__unfiled__' ? null : k))}
+            onDrop={(e) => void handleFolderDrop(e, null)}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-all ${
+              dragOverFolderKey === '__unfiled__'
+                ? 'bg-indigo-100 dark:bg-indigo-500/30 ring-2 ring-indigo-500 text-indigo-900 dark:text-indigo-100 font-semibold'
+                : folderFilter === 'unfiled'
+                  ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
+                  : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+            }`}
+            title="拖拽论文卡片到此处可移出文件夹"
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              <span className="truncate">未分类</span>
+            </span>
+            <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0">
+              {unfiledCount}
+            </span>
+          </button>
+
+          {/* Custom Folder Rows (Drop Targets + Hover Rename/Delete) */}
+          {folders.map((folder) => {
+            const active = folderFilter === folder.id;
+            const isRenaming = renamingFolderId === folder.id;
+            const isConfirmingDel = confirmDeleteFolderId === folder.id;
+            const isDragTarget = dragOverFolderKey === folder.id;
+            const liveCount = papers.filter((p) => p.folder_id === folder.id).length;
+
+            if (isRenaming) {
+              return (
+                <form
+                  key={folder.id}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleRenameFolderSubmit(folder.id);
+                  }}
+                  className="flex items-center gap-1 px-1 py-0.5"
+                >
+                  <input
+                    type="text"
+                    value={renameFolderDraft}
+                    onChange={(e) => setRenameFolderDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setRenamingFolderId(null);
+                    }}
+                    autoFocus
+                    maxLength={40}
+                    className="flex-1 min-w-0 rounded-md border border-indigo-400 bg-white dark:bg-slate-800 px-2 py-0.5 text-xs text-ink-900 dark:text-slate-100 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="p-1 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
+                    title="保存名称"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenamingFolderId(null)}
+                    className="p-1 rounded text-ink-400 hover:bg-paper-100 dark:hover:bg-slate-800"
+                    title="取消"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              );
+            }
+
+            if (isConfirmingDel && onDeleteFolder) {
+              return (
+                <div
+                  key={folder.id}
+                  className="rounded-lg border border-rose-200 dark:border-rose-500/40 bg-rose-50/80 dark:bg-rose-950/40 px-2 py-1.5 space-y-1 text-[11px]"
+                >
+                  <p className="text-rose-900 dark:text-rose-200 leading-snug">
+                    删除「{folder.name}」？（其中的 {liveCount} 篇论文将保留在「未分类」）
+                  </p>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteFolderId(null)}
+                      className="px-2 py-0.5 rounded text-ink-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteFolderId(null);
+                        void onDeleteFolder(folder.id);
+                      }}
+                      className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-medium"
+                    >
+                      确认删除
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={folder.id}
+                onClick={() => {
+                  setFolderFilter(active ? 'all' : folder.id);
+                  setSidebarOpenMobile(false);
+                }}
+                onDragOver={(e) => handleFolderDragOver(e, folder.id)}
+                onDragLeave={() => setDragOverFolderKey((k) => (k === folder.id ? null : k))}
+                onDrop={(e) => void handleFolderDrop(e, folder.id)}
+                className={`group w-full flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-all ${
+                  isDragTarget
+                    ? 'bg-indigo-100 dark:bg-indigo-500/30 ring-2 ring-indigo-500 text-indigo-900 dark:text-indigo-100 font-semibold'
+                    : active
+                      ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
+                      : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+                }`}
+                title={`拖拽论文卡片到「${folder.name}」即可归类`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      FOLDER_COLOR_DOT[folder.color] ?? 'bg-indigo-500'
+                    }`}
+                  />
+                  <span className="truncate">{folder.name}</span>
+                </span>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {onRenameFolder && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRenamingFolderId(folder.id);
+                        setRenameFolderDraft(folder.name);
+                        setConfirmDeleteFolderId(null);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-ink-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-opacity"
+                      title="重命名文件夹"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  )}
+                  {onDeleteFolder && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteFolderId(folder.id);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-ink-400 hover:text-rose-600 dark:hover:text-rose-400 transition-opacity"
+                      title="删除文件夹（论文保留在未分类）"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                  <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 ml-0.5">
+                    {liveCount}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Section 3: Concise Status Filter Navigation */}
+        <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-0.5">
           <div className="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
             <BookMarked className="w-3 h-3" />
             <span>文库状态</span>
           </div>
           {(
             [
-              { id: 'all', label: '全部论文', count: statusCounts.all },
+              { id: 'all', label: '全部状态', count: statusCounts.all },
               ...(statusCounts.analyzing > 0
                 ? [{ id: 'analyzing' as const, label: '正在解析', count: statusCounts.analyzing }]
                 : []),
               { id: 'favorites', label: '我的收藏', count: statusCounts.favorites },
               { id: 'analyzed', label: '已解析', count: statusCounts.analyzed },
-              { id: 'partial', label: '部分解析（可续传）', count: statusCounts.partial },
+              ...(statusCounts.partial > 0
+                ? [{ id: 'partial' as const, label: '部分解析', count: statusCounts.partial }]
+                : []),
               { id: 'pending', label: '待解析', count: statusCounts.pending },
             ] as const
           ).map((row) => {
@@ -952,14 +1408,26 @@ export function HomePage({
           })}
         </div>
 
-        {/* Section 3: Dynamic Domain Filter */}
+        {/* Section 4: Collapsible Domain Filter */}
         {domainCounts.length > 0 && (
           <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-1">
-            <div className="flex items-center justify-between px-1.5 pb-1">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
+            <div className="flex items-center justify-between px-1">
+              <button
+                type="button"
+                onClick={() => setDomainsExpanded((v) => !v)}
+                className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400 hover:text-ink-800 dark:hover:text-slate-200"
+              >
+                {domainsExpanded || domainFilter !== 'all' ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
                 <Filter className="w-3 h-3" />
                 <span>学科分类</span>
-              </span>
+                <span className="font-mono text-[10px] font-normal opacity-75">
+                  ({domainCounts.length})
+                </span>
+              </button>
               {domainFilter !== 'all' && (
                 <button
                   type="button"
@@ -970,47 +1438,63 @@ export function HomePage({
                 </button>
               )}
             </div>
-            {domainCounts.map(([domId, count]) => {
-              const prof = getDomainProfile(domId);
-              const active = domainFilter === domId;
-              return (
-                <button
-                  key={domId}
-                  type="button"
-                  onClick={() => {
-                    setDomainFilter(active ? 'all' : domId);
-                    setSidebarOpenMobile(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                    active
-                      ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
-                      : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: prof.dotColor }}
-                    />
-                    <span className="truncate">{prof.shortLabel}</span>
-                  </span>
-                  <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+            {(domainsExpanded || domainFilter !== 'all') && (
+              <div className="space-y-0.5">
+                {domainCounts.map(([domId, count]) => {
+                  const prof = getDomainProfile(domId);
+                  const active = domainFilter === domId;
+                  return (
+                    <button
+                      key={domId}
+                      type="button"
+                      onClick={() => {
+                        setDomainFilter(active ? 'all' : domId);
+                        setSidebarOpenMobile(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                        active
+                          ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
+                          : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: prof.dotColor }}
+                        />
+                        <span className="truncate">{prof.shortLabel}</span>
+                      </span>
+                      <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
-        {/* Section 4: Dynamic Tag Filter */}
+        {/* Section 5: Collapsible Tag Filter */}
         {tagCounts.length > 0 && (
           <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-1.5">
-            <div className="flex items-center justify-between px-1.5">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
+            <div className="flex items-center justify-between px-1">
+              <button
+                type="button"
+                onClick={() => setTagsExpanded((v) => !v)}
+                className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400 hover:text-ink-800 dark:hover:text-slate-200"
+              >
+                {tagsExpanded || tagFilter ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
                 <Tag className="w-3 h-3" />
                 <span>标签筛选</span>
-              </span>
+                <span className="font-mono text-[10px] font-normal opacity-75">
+                  ({tagCounts.length})
+                </span>
+              </button>
               {tagFilter && (
                 <button
                   type="button"
@@ -1021,102 +1505,137 @@ export function HomePage({
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap gap-1 px-1">
-              {tagCounts.map(([tag, count]) => {
-                const active = tagFilter === tag;
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() => {
-                      setTagFilter(active ? null : tag);
-                      setSidebarOpenMobile(false);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] transition-colors ${
-                      active
-                        ? 'bg-indigo-600 text-white border-indigo-600 font-medium'
-                        : 'bg-paper-50 dark:bg-slate-800/80 border-paper-200 dark:border-slate-700 text-ink-700 dark:text-slate-300 hover:border-indigo-300 dark:hover:border-indigo-500/50'
-                    }`}
-                  >
-                    <span className="truncate max-w-[120px]">#{tag}</span>
-                    <span className={`font-mono text-[9.5px] ${active ? 'text-indigo-100' : 'text-ink-400 dark:text-slate-500'}`}>
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {(tagsExpanded || tagFilter) && (
+              <div className="flex flex-wrap gap-1 px-1">
+                {tagCounts.map(([tag, count]) => {
+                  const active = tagFilter === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        setTagFilter(active ? null : tag);
+                        setSidebarOpenMobile(false);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] transition-colors ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-600 font-medium'
+                          : 'bg-paper-50 dark:bg-slate-800/80 border-paper-200 dark:border-slate-700 text-ink-700 dark:text-slate-300 hover:border-indigo-300 dark:hover:border-indigo-500/50'
+                      }`}
+                    >
+                      <span className="truncate max-w-[120px]">#{tag}</span>
+                      <span
+                        className={`font-mono text-[9.5px] ${
+                          active ? 'text-indigo-100' : 'text-ink-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Fixed Sidebar Footer: 3 Cross-Disciplinary Demo Switcher & API Key Prompt */}
+      {/* Sidebar Footer: Slim 1-line link when papers exist, full demo switcher only when empty (#5) */}
       <div className="shrink-0 p-3 border-t border-paper-200 dark:border-slate-800 bg-paper-50/75 dark:bg-slate-900 space-y-2">
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between px-0.5">
-            <span className="text-[10.5px] font-semibold text-ink-600 dark:text-slate-300">
-              免 Key 跨学科示例
-            </span>
-            <span className="text-[10px] text-ink-400 dark:text-slate-500">3 篇可选</span>
+        {papers.length > 0 ? (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => onOpenDemo(selectedDemoId)}
+              className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors disabled:opacity-50"
+            >
+              {busyAction === 'demo' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+              )}
+              <span>体验示例论文</span>
+            </button>
+            {!hasEffectiveKey && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+              >
+                配置 API Key
+              </button>
+            )}
           </div>
-          <div className="grid grid-cols-3 gap-1">
-            {effectiveDemos.map((demo) => {
-              const active = selectedDemoId === demo.id;
-              return (
-                <button
-                  key={demo.id}
-                  type="button"
-                  disabled={Boolean(busyAction)}
-                  onClick={() => setSelectedDemoId(demo.id)}
-                  title={`${demo.title}\n${demo.summary}`}
-                  className={`px-1.5 py-1 rounded-lg text-[10.5px] font-medium border truncate transition-colors ${
-                    active
-                      ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-500/60 text-indigo-800 dark:text-indigo-200'
-                      : 'bg-white dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:border-paper-300 dark:hover:border-slate-600'
-                  }`}
-                >
-                  {demo.badge || demo.domain_label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        ) : (
+          <>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10.5px] font-semibold text-ink-600 dark:text-slate-300">
+                  免 Key 跨学科示例
+                </span>
+                <span className="text-[10px] text-ink-400 dark:text-slate-500">3 篇可选</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {effectiveDemos.map((demo) => {
+                  const active = selectedDemoId === demo.id;
+                  return (
+                    <button
+                      key={demo.id}
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => setSelectedDemoId(demo.id)}
+                      title={`${demo.title}\n${demo.summary}`}
+                      className={`px-1.5 py-1 rounded-lg text-[10.5px] font-medium border truncate transition-colors ${
+                        active
+                          ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-500/60 text-indigo-800 dark:text-indigo-200'
+                          : 'bg-white dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:border-paper-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      {demo.badge || demo.domain_label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-        <button
-          type="button"
-          onClick={() => onOpenDemo(selectedDemoId)}
-          disabled={Boolean(busyAction)}
-          className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all disabled:opacity-55 ${
-            !hasEffectiveKey
-              ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white shadow-sm shadow-indigo-500/20'
-              : 'border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-800 dark:text-slate-200'
-          }`}
-        >
-          {busyAction === 'demo' ? (
-            <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>正在加载示例工作台...</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>
-                体验「
-                {effectiveDemos.find((d) => d.id === selectedDemoId)?.badge || '内置示例'}
-                」（免 Key）
-              </span>
-            </>
-          )}
-        </button>
+            <button
+              type="button"
+              onClick={() => onOpenDemo(selectedDemoId)}
+              disabled={Boolean(busyAction)}
+              className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all disabled:opacity-55 ${
+                !hasEffectiveKey
+                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white shadow-sm shadow-indigo-500/20'
+                  : 'border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-800 dark:text-slate-200'
+              }`}
+            >
+              {busyAction === 'demo' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>正在加载示例工作台...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    体验「
+                    {effectiveDemos.find((d) => d.id === selectedDemoId)?.badge || '内置示例'}
+                    」（免 Key）
+                  </span>
+                </>
+              )}
+            </button>
 
-        {!hasEffectiveKey && (
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="w-full text-center text-[11px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-medium py-0.5 transition-colors"
-          >
-            尚未配置 API Key？前往设置模型 →
-          </button>
+            {!hasEffectiveKey && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="w-full text-center text-[11px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-medium py-0.5 transition-colors"
+              >
+                尚未配置 API Key？前往设置模型 →
+              </button>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -1141,9 +1660,6 @@ export function HomePage({
           </div>
           <span className="font-serif font-bold text-[15px] tracking-tight text-ink-900 dark:text-slate-100">
             PaperLens
-          </span>
-          <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-paper-100 dark:bg-slate-800 text-ink-500 dark:text-slate-400 border border-paper-200 dark:border-slate-700">
-            多学科论文精读工作台
           </span>
         </div>
 
@@ -1198,7 +1714,7 @@ export function HomePage({
             </button>
           )}
 
-          <ThemeToggle mode={themeMode} onChange={onChangeTheme} />
+          <ThemeToggle variant="cycle" mode={themeMode} onChange={onChangeTheme} />
 
           <button
             type="button"
@@ -1214,7 +1730,7 @@ export function HomePage({
               }`}
             />
             <KeyRound className="w-3.5 h-3.5 text-ink-500 dark:text-slate-400 shrink-0" />
-            <span className="max-w-[170px] truncate hidden sm:inline">
+            <span className="max-w-[160px] truncate hidden sm:inline">
               {formatProviderModelLabel(settings)}
             </span>
           </button>
@@ -1427,6 +1943,32 @@ export function HomePage({
                 </button>
               )}
 
+              {papers.length > 0 && (onBatchMoveToFolder || onBatchDeletePapers) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectMode((v) => {
+                      const next = !v;
+                      if (!next) {
+                        setSelectedPaperIds(new Set());
+                        setConfirmBulkDelete(false);
+                        setBulkFolderMenuOpen(false);
+                      }
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    selectMode
+                      ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200'
+                      : 'bg-white dark:bg-slate-900 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
+                  }`}
+                  title="批量移动论文到文件夹或批量删除"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>{selectMode ? '退出批量' : '批量管理'}</span>
+                </button>
+              )}
+
               <select
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as SortMode)}
@@ -1470,6 +2012,150 @@ export function HomePage({
               </div>
             </div>
           </div>
+
+          {/* Multi-Select Bulk Action Bar (#8.5) */}
+          {selectMode && (
+            <div className="shrink-0 px-4 py-2 bg-indigo-50/80 dark:bg-indigo-950/40 border-b border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-between flex-wrap gap-2 text-xs">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleToggleSelectAllVisible}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/40 text-[11.5px] font-medium text-indigo-800 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>
+                    {filteredPapers.length > 0 &&
+                    filteredPapers.every((p) => selectedPaperIds.has(p.id))
+                      ? '取消全选'
+                      : '全选当前'}
+                  </span>
+                </button>
+                <span className="text-[11.5px] font-semibold text-indigo-900 dark:text-indigo-200">
+                  已选 <span className="font-mono">{selectedPaperIds.size}</span> 篇
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {onBatchMoveToFolder && (
+                  <div ref={bulkFolderMenuRef} className="relative">
+                    <button
+                      type="button"
+                      disabled={selectedPaperIds.size === 0 || bulkBusy}
+                      onClick={() => setBulkFolderMenuOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 text-[11.5px] font-medium text-ink-800 dark:text-slate-200 hover:border-indigo-400 disabled:opacity-45 transition-colors"
+                    >
+                      <FolderInput className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                      <span>移入文件夹</span>
+                      <ChevronDown className="w-3 h-3 opacity-70" />
+                    </button>
+                    {bulkFolderMenuOpen && (
+                      <div className="absolute right-0 top-full mt-1.5 z-40 w-48 rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 space-y-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ids = Array.from(selectedPaperIds);
+                            setBulkFolderMenuOpen(false);
+                            setBulkBusy(true);
+                            try {
+                              await onBatchMoveToFolder(ids, null);
+                              setSelectedPaperIds(new Set());
+                            } finally {
+                              setBulkBusy(false);
+                            }
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800"
+                        >
+                          未分类（移出文件夹）
+                        </button>
+                        {folders.map((folder) => (
+                          <button
+                            key={folder.id}
+                            type="button"
+                            onClick={async () => {
+                              const ids = Array.from(selectedPaperIds);
+                              setBulkFolderMenuOpen(false);
+                              setBulkBusy(true);
+                              try {
+                                await onBatchMoveToFolder(ids, folder.id);
+                                setSelectedPaperIds(new Set());
+                              } finally {
+                                setBulkBusy(false);
+                              }
+                            }}
+                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800 flex items-center gap-1.5"
+                          >
+                            <Folder className="w-3 h-3 opacity-75 shrink-0" />
+                            <span className="truncate">{folder.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {onBatchDeletePapers &&
+                  (confirmBulkDelete ? (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={async () => {
+                          const ids = Array.from(selectedPaperIds);
+                          setBulkBusy(true);
+                          try {
+                            await onBatchDeletePapers(ids);
+                            setSelectedPaperIds(new Set());
+                            setConfirmBulkDelete(false);
+                            setSelectMode(false);
+                          } finally {
+                            setBulkBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11.5px] font-semibold disabled:opacity-50"
+                      >
+                        {bulkBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3 h-3" />
+                        )}
+                        <span>确认删除 {selectedPaperIds.size} 篇</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={() => setConfirmBulkDelete(false)}
+                        className="px-2 py-1 rounded-lg text-[11px] text-ink-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={selectedPaperIds.size === 0 || bulkBusy}
+                      onClick={() => setConfirmBulkDelete(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 text-[11.5px] font-medium disabled:opacity-45 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>批量删除</span>
+                    </button>
+                  ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectMode(false);
+                    setSelectedPaperIds(new Set());
+                    setConfirmBulkDelete(false);
+                    setBulkFolderMenuOpen(false);
+                  }}
+                  className="px-2 py-1 rounded-lg text-[11.5px] text-ink-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+                >
+                  退出
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Scrollable Library Content */}
           <div className="flex-1 overflow-y-auto p-4">
@@ -1627,21 +2313,44 @@ export function HomePage({
                         : 15;
                   const runningMsg = task?.message || item.active_message || '正在后台解析...';
                   const bucket = getPaperStatusBucket(item);
+                  const isSelected = selectedPaperIds.has(item.id);
+                  const paperFolder = item.folder_id ? folderById.get(item.folder_id) ?? null : null;
 
                   return (
                     <div
                       key={item.id}
-                      onClick={() => onSelectPaper(item.id)}
+                      draggable={!selectMode && Boolean(onMovePaperToFolder)}
+                      onDragStart={(e) => {
+                        if (selectMode) return;
+                        e.dataTransfer.setData(PAPER_DRAG_MIME, item.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onClick={() => {
+                        if (selectMode) togglePaperSelection(item.id);
+                        else onSelectPaper(item.id);
+                      }}
                       className={`group rounded-xl border bg-white dark:bg-slate-900 hover:shadow-md transition-all p-3.5 cursor-pointer flex flex-col justify-between gap-3 ${
-                        isRunning
-                          ? 'border-indigo-300 dark:border-indigo-500/60 ring-1 ring-indigo-400/20'
-                          : 'border-paper-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60'
+                        isSelected
+                          ? 'border-indigo-500 dark:border-indigo-400 ring-2 ring-indigo-500/25 bg-indigo-50/25 dark:bg-indigo-950/25'
+                          : isRunning
+                            ? 'border-indigo-300 dark:border-indigo-500/60 ring-1 ring-indigo-400/20'
+                            : 'border-paper-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60'
                       }`}
                     >
                       <div className="space-y-2 min-w-0">
-                        {/* Top Badges & Favorite / Tag / Delete Actions */}
+                        {/* Top Badges & Favorite / Folder / Tag / Delete Actions */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                            {selectMode && (
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => togglePaperSelection(item.id)}
+                                onClick={(e) => e.stopPropagation()}
+                                className="rounded border-paper-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                                aria-label={`选择 ${item.title || item.filename}`}
+                              />
+                            )}
                             <span
                               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${domainProfile.badgeCls}`}
                             >
@@ -1651,6 +2360,20 @@ export function HomePage({
                               />
                               {domainProfile.shortLabel}
                             </span>
+                            {paperFolder && (
+                              <span
+                                onClick={(e) => {
+                                  if (selectMode) return;
+                                  e.stopPropagation();
+                                  setFolderFilter(paperFolder.id);
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-[10px] font-medium text-ink-600 dark:text-slate-300 max-w-[110px] truncate"
+                                title={`文件夹：${paperFolder.name}`}
+                              >
+                                <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                <span className="truncate">{paperFolder.name}</span>
+                              </span>
+                            )}
                             {typeBadge && (
                               <span
                                 className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${typeBadge.cls}`}
@@ -1669,6 +2392,7 @@ export function HomePage({
                             )}
                           </div>
 
+                          {!selectMode && (
                           <div className="flex items-center gap-0.5 shrink-0 relative">
                             <button
                               type="button"
@@ -1688,10 +2412,30 @@ export function HomePage({
                               />
                             </button>
 
+                            {onMovePaperToFolder && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTagEditorPaperId(null);
+                                  setFolderMenuPaperId((cur) => (cur === item.id ? null : item.id));
+                                }}
+                                className={`p-1 rounded-md transition-all ${
+                                  folderMenuPaperId === item.id
+                                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/20'
+                                    : 'text-ink-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-paper-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                }`}
+                                title="移入文件夹"
+                              >
+                                <FolderInput className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                setFolderMenuPaperId(null);
                                 setNewTagDraft('');
                                 setTagEditorPaperId((cur) => (cur === item.id ? null : item.id));
                               }}
@@ -1718,7 +2462,9 @@ export function HomePage({
                             </button>
 
                             {renderTagPopover(item)}
+                            {renderFolderMovePopover(item)}
                           </div>
+                          )}
                         </div>
 
                         {/* Title & Filename */}
@@ -1875,37 +2621,71 @@ export function HomePage({
                           ? PAPER_TYPE_LABELS[item.paper_type]?.label || item.paper_type
                           : null;
                         const source = resolvePaperSourceDisplay(item);
+                        const isSelected = selectedPaperIds.has(item.id);
+                        const paperFolder = item.folder_id
+                          ? folderById.get(item.folder_id) ?? null
+                          : null;
                         return (
                           <tr
                             key={item.id}
-                            onClick={() => onSelectPaper(item.id)}
-                            className="group hover:bg-indigo-50/45 dark:hover:bg-slate-800/75 cursor-pointer transition-colors"
+                            draggable={!selectMode && Boolean(onMovePaperToFolder)}
+                            onDragStart={(e) => {
+                              if (selectMode) return;
+                              e.dataTransfer.setData(PAPER_DRAG_MIME, item.id);
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            onClick={() => {
+                              if (selectMode) togglePaperSelection(item.id);
+                              else onSelectPaper(item.id);
+                            }}
+                            className={`group cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-indigo-50/70 dark:bg-indigo-950/35'
+                                : 'hover:bg-indigo-50/45 dark:hover:bg-slate-800/75'
+                            }`}
                           >
                             <td className="py-2 pl-3.5 pr-2 max-w-[380px]">
                               <div className="flex items-center gap-2 min-w-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleFavorite(item.id, !item.is_favorite);
-                                  }}
-                                  className={`p-0.5 rounded shrink-0 transition-colors ${
-                                    item.is_favorite
-                                      ? 'text-amber-500'
-                                      : 'text-ink-300 dark:text-slate-600 hover:text-amber-500'
-                                  }`}
-                                  title={item.is_favorite ? '取消收藏' : '收藏论文'}
-                                >
-                                  <Star
-                                    className={`w-3.5 h-3.5 ${item.is_favorite ? 'fill-current' : ''}`}
+                                {selectMode ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={() => togglePaperSelection(item.id)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="rounded border-paper-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                                    aria-label={`选择 ${item.title || item.filename}`}
                                   />
-                                </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onToggleFavorite(item.id, !item.is_favorite);
+                                    }}
+                                    className={`p-0.5 rounded shrink-0 transition-colors ${
+                                      item.is_favorite
+                                        ? 'text-amber-500'
+                                        : 'text-ink-300 dark:text-slate-600 hover:text-amber-500'
+                                    }`}
+                                    title={item.is_favorite ? '取消收藏' : '收藏论文'}
+                                  >
+                                    <Star
+                                      className={`w-3.5 h-3.5 ${item.is_favorite ? 'fill-current' : ''}`}
+                                    />
+                                  </button>
+                                )}
                                 <FileText className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 shrink-0" />
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     <span className="font-medium text-ink-900 dark:text-slate-100 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 truncate">
                                       {item.title || item.filename}
                                     </span>
+                                    {paperFolder && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-[9.5px] font-medium text-ink-600 dark:text-slate-300 shrink-0 max-w-[96px] truncate">
+                                        <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                        <span className="truncate">{paperFolder.name}</span>
+                                      </span>
+                                    )}
                                     {item.is_scanned && (
                                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[9.5px] font-medium whitespace-nowrap bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35 shrink-0">
                                         <ScanEye className="w-2.5 h-2.5" />
@@ -1962,6 +2742,7 @@ export function HomePage({
                               {formatCompactDate(item.updated_at || item.created_at)}
                             </td>
                             <td className="py-2 pl-2 pr-3 text-right relative">
+                              {!selectMode && (
                               <div className="inline-flex items-center gap-0.5">
                                 {(() => {
                                   const rowTask = analysisTasksByPaperId?.[item.id];
@@ -1999,10 +2780,27 @@ export function HomePage({
                                   }
                                   return null;
                                 })()}
+                                {onMovePaperToFolder && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setTagEditorPaperId(null);
+                                      setFolderMenuPaperId((cur) =>
+                                        cur === item.id ? null : item.id
+                                      );
+                                    }}
+                                    className="p-1 rounded-md text-ink-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-paper-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+                                    title="移入文件夹"
+                                  >
+                                    <FolderInput className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    setFolderMenuPaperId(null);
                                     setNewTagDraft('');
                                     setTagEditorPaperId((cur) =>
                                       cur === item.id ? null : item.id
@@ -2025,7 +2823,9 @@ export function HomePage({
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
+                              )}
                               {renderTagPopover(item)}
+                              {renderFolderMovePopover(item)}
                             </td>
                           </tr>
                         );

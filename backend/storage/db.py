@@ -281,6 +281,18 @@ def init_db(db_path: Path | None = None) -> None:
             ON paper_annotations (paper_id, page ASC, created_at ASC)
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_folders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                color TEXT NOT NULL DEFAULT 'slate',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
         # Lightweight schema migrations for existing SQLite databases
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
         if "interaction_usage_json" not in cols:
@@ -315,6 +327,14 @@ def init_db(db_path: Path | None = None) -> None:
             conn.execute("ALTER TABLE papers ADD COLUMN source_id TEXT")
         if "source_url" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN source_url TEXT")
+        if "folder_id" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN folder_id TEXT")
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_papers_folder_id
+            ON papers (folder_id)
+            """
+        )
 
         # Backfill migrated legacy rows where analysis_json, arxiv_id, or estimated_tokens need normalization
         legacy_rows = conn.execute(
@@ -434,6 +454,7 @@ def _row_to_record(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "page_count": row["page_count"],
         "status": row["status"],
         "tags": _parse_tags_json(row["tags_json"]) if "tags_json" in keys else [],
+        "folder_id": row["folder_id"] if "folder_id" in keys else None,
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "is_scanned": bool(row["is_scanned"]) if "is_scanned" in keys else False,
         "estimated_tokens": int(row["estimated_tokens"] or 0) if "estimated_tokens" in keys else 0,
@@ -474,6 +495,7 @@ def list_papers(
                 id, title, filename, arxiv_id,
                 domain, domain_preset, paper_type,
                 source_type, source_id, source_url,
+                folder_id,
                 page_count, status, tags_json, is_favorite, is_scanned, estimated_tokens,
                 CASE WHEN partial_json IS NOT NULL AND partial_json != '' THEN 1 ELSE 0 END AS has_partial,
                 analysis_provider AS last_provider,
@@ -665,26 +687,181 @@ def update_paper_user_meta(
     *,
     tags: list[str] | None = None,
     is_favorite: bool | None = None,
+    folder_id: str | None = None,
+    update_folder: bool = False,
     db_path: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Update user-managed library metadata (custom tags and favorite flag) for a paper."""
+    """Update user-managed library metadata (custom tags, favorite flag, and optional folder) for a paper."""
     existing = get_paper(paper_id, db_path=db_path)
     if existing is None:
         return None
     new_tags = sanitize_tags(tags) if tags is not None else existing.get("tags", [])
     new_fav = bool(is_favorite) if is_favorite is not None else bool(existing.get("is_favorite", False))
+    new_folder_id = folder_id if update_folder else existing.get("folder_id")
     now = utc_now_iso()
     with _connect(db_path) as conn:
         conn.execute(
             """
             UPDATE papers
-            SET tags_json = ?, is_favorite = ?, updated_at = ?
+            SET tags_json = ?, is_favorite = ?, folder_id = ?, updated_at = ?
             WHERE id = ?
             """,
-            (json.dumps(new_tags, ensure_ascii=False), 1 if new_fav else 0, now, paper_id),
+            (json.dumps(new_tags, ensure_ascii=False), 1 if new_fav else 0, new_folder_id, now, paper_id),
         )
         conn.commit()
     return get_paper(paper_id, db_path=db_path)
+
+
+def batch_assign_papers_folder(
+    paper_ids: list[str],
+    folder_id: str | None,
+    *,
+    db_path: Path | None = None,
+) -> int:
+    """Assign (or clear) folder_id for multiple papers at once and return the number of updated rows."""
+    cleaned_ids: list[str] = []
+    seen: set[str] = set()
+    for pid in paper_ids or []:
+        s = str(pid or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            cleaned_ids.append(s)
+    if not cleaned_ids:
+        return 0
+    now = utc_now_iso()
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            f"UPDATE papers SET folder_id = ?, updated_at = ? WHERE id IN ({placeholders})",
+            (folder_id, now, *cleaned_ids),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+
+
+def _normalize_folder_color(color: str | None) -> str:
+    raw = re.sub(r"[^a-z0-9_-]", "", str(color or "").strip().lower())
+    return raw[:24] if raw else "slate"
+
+
+def _folder_row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    keys = set(row.keys())
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "color": _normalize_folder_color(row["color"]),
+        "sort_order": int(row["sort_order"] or 0),
+        "paper_count": int(row["paper_count"] or 0) if "paper_count" in keys else 0,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_folders(db_path: Path | None = None) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT f.*, COUNT(p.id) AS paper_count
+            FROM paper_folders f
+            LEFT JOIN papers p ON p.folder_id = f.id
+            GROUP BY f.id
+            ORDER BY f.sort_order ASC, f.created_at ASC
+            """
+        ).fetchall()
+    return [d for r in rows if (d := _folder_row_to_dict(r)) is not None]
+
+
+def get_folder(folder_id: str, db_path: Path | None = None) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT f.*, COUNT(p.id) AS paper_count
+            FROM paper_folders f
+            LEFT JOIN papers p ON p.folder_id = f.id
+            WHERE f.id = ?
+            GROUP BY f.id
+            """,
+            (folder_id,),
+        ).fetchone()
+    return _folder_row_to_dict(row)
+
+
+def create_folder(
+    *,
+    name: str,
+    color: str = "slate",
+    sort_order: int | None = None,
+    folder_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    clean_name = re.sub(r"\s+", " ", str(name or "")).strip()[:60]
+    if not clean_name:
+        raise ValueError("文件夹名称不能为空。")
+    clean_color = _normalize_folder_color(color)
+    fid = (folder_id or "").strip() or str(uuid.uuid4())
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        if sort_order is None:
+            row = conn.execute("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM paper_folders").fetchone()
+            effective_order = int(row["next_order"]) if row else 0
+        else:
+            effective_order = int(sort_order)
+        conn.execute(
+            """
+            INSERT INTO paper_folders (id, name, color, sort_order, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (fid, clean_name, clean_color, effective_order, now, now),
+        )
+        conn.commit()
+    return get_folder(fid, db_path=db_path)  # type: ignore[return-value]
+
+
+def update_folder(
+    folder_id: str,
+    *,
+    name: str | None = None,
+    color: str | None = None,
+    sort_order: int | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    existing = get_folder(folder_id, db_path=db_path)
+    if existing is None:
+        return None
+    if name is not None:
+        new_name = re.sub(r"\s+", " ", str(name)).strip()[:60]
+        if not new_name:
+            raise ValueError("文件夹名称不能为空。")
+    else:
+        new_name = existing["name"]
+    new_color = _normalize_folder_color(color) if color is not None else existing["color"]
+    new_order = int(sort_order) if sort_order is not None else int(existing["sort_order"])
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE paper_folders
+            SET name = ?, color = ?, sort_order = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_name, new_color, new_order, now, folder_id),
+        )
+        conn.commit()
+    return get_folder(folder_id, db_path=db_path)
+
+
+def delete_folder(folder_id: str, db_path: Path | None = None) -> bool:
+    """Safely delete a folder by unfiling all papers in it first (folder_id = NULL); never delete papers."""
+    with _connect(db_path) as conn:
+        exists = conn.execute("SELECT 1 FROM paper_folders WHERE id = ?", (folder_id,)).fetchone()
+        if exists is None:
+            return False
+        conn.execute("UPDATE papers SET folder_id = NULL WHERE folder_id = ?", (folder_id,))
+        cur = conn.execute("DELETE FROM paper_folders WHERE id = ?", (folder_id,))
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def update_paper_survey_mode(
@@ -1210,6 +1387,7 @@ def append_chat_turn(
     session_id: str | None,
     question: str,
     answer: str,
+    images: list[dict[str, Any]] | None = None,
     anchors: list[dict[str, Any]] | None = None,
     suggested_followups: list[str] | None = None,
     context_coverage: dict[str, Any] | None = None,
@@ -1231,6 +1409,7 @@ def append_chat_turn(
         "id": f"u-{uuid.uuid4().hex[:10]}",
         "role": "user",
         "content": question,
+        "images": list(images or []),
         "anchors": [],
         "suggested_followups": [],
         "context_coverage": None,
@@ -1241,6 +1420,7 @@ def append_chat_turn(
         "id": f"a-{uuid.uuid4().hex[:10]}",
         "role": "assistant",
         "content": answer,
+        "images": [],
         "anchors": list(anchors or []),
         "suggested_followups": list(suggested_followups or []),
         "context_coverage": dict(context_coverage) if isinstance(context_coverage, dict) else None,

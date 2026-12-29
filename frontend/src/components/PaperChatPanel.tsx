@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUp,
   Check,
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   Crosshair,
   FileText,
   History,
+  ImagePlus,
   KeyRound,
   Loader2,
   MessageSquarePlus,
@@ -17,11 +19,13 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   ChatAnchor,
   ChatContextCoverage,
   ChatHistoryItem,
+  ChatImageInput,
   ChatSessionItem,
   ChatSessionMessage,
   DomainId,
@@ -38,7 +42,7 @@ import {
   normalizeErrorDiagnostic,
 } from '../lib/api';
 import { getDomainProfile, resolveDomainId } from '../lib/domainProfiles';
-import { isEffectiveVisionEnabled } from '../lib/settings';
+import { inferModelSupportsVision, isEffectiveVisionEnabled } from '../lib/settings';
 import { MathText, stripLeakedBlockIds } from './MathText';
 import { copyTextReliable } from './ContextMenu';
 
@@ -46,11 +50,62 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  images?: ChatImageInput[];
   anchors?: ChatAnchor[];
   suggestedFollowups?: string[];
   contextCoverage?: ChatContextCoverage | null;
   usage?: UsageStats | null;
+  visionFallbackReason?: string | null;
   error?: ErrorDiagnostic | null;
+}
+
+export interface PendingSnipImage {
+  dataUrl: string;
+  page: number;
+  id: number;
+}
+
+interface AttachedChatImage {
+  id: string;
+  data_url: string;
+  caption?: string;
+}
+
+const MAX_CHAT_IMAGES = 4;
+const MAX_IMAGE_DIM = 1600;
+
+async function compressImageFileToDataUrl(file: Blob): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('无法读取图片'));
+      el.src = objectUrl;
+    });
+    const srcW = img.naturalWidth || img.width || 1;
+    const srcH = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(srcW, srcH));
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 不可用');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, dstW, dstH);
+    ctx.drawImage(img, 0, 0, dstW, dstH);
+    const pngUrl = canvas.toDataURL('image/png');
+    if (pngUrl.length <= 1_100_000) {
+      return pngUrl;
+    }
+    return canvas.toDataURL('image/jpeg', 0.86);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 interface PaperChatPanelProps {
@@ -62,6 +117,7 @@ interface PaperChatPanelProps {
   isAnalyzing?: boolean;
   isActiveTab?: boolean;
   settings: LlmSettings;
+  pendingSnipImage?: PendingSnipImage | null;
   onLocateAnchor: (anchor: ChatAnchor) => void;
   onOpenSettings: () => void;
   onUsageUpdated?: (usage: InteractionUsageStats) => void;
@@ -107,6 +163,7 @@ function mapSessionMessages(raw: ChatSessionMessage[] | undefined): ChatMessage[
     id: m.id || `m-${idx}`,
     role: m.role,
     content: m.content || '',
+    images: Array.isArray(m.images) ? m.images : [],
     anchors: Array.isArray(m.anchors) ? m.anchors : [],
     suggestedFollowups: Array.isArray(m.suggested_followups) ? m.suggested_followups : [],
     contextCoverage: m.context_coverage ?? null,
@@ -1094,6 +1151,7 @@ export function PaperChatPanel({
   isAnalyzing = false,
   isActiveTab = true,
   settings,
+  pendingSnipImage = null,
   onLocateAnchor,
   onOpenSettings,
   onUsageUpdated,
@@ -1106,7 +1164,10 @@ export function PaperChatPanel({
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [attachedImages, setAttachedImages] = useState<AttachedChatImage[]>([]);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [generatedQuestions, setGeneratedQuestions] = useState<string[]>([]);
@@ -1118,8 +1179,26 @@ export function PaperChatPanel({
   const autoFetchedPapersRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const historyMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastConsumedSnipIdRef = useRef<number | null>(null);
   const msgSeqRef = useRef(0);
+  const imgSeqRef = useRef(0);
+
+  const visionSupport = useMemo(
+    () => inferModelSupportsVision(settings.provider, settings.model),
+    [settings.provider, settings.model]
+  );
+  const visionExplicitlyUnsupported = visionSupport === false;
+  const imageSendBlocked = attachedImages.length > 0 && visionExplicitlyUnsupported;
+
+  // Auto-grow composer textarea smoothly between 44px and 144px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(144, Math.max(44, el.scrollHeight))}px`;
+  }, [input]);
 
   const domainId = resolveDomainId(domain);
   const domainProfile = getDomainProfile(domainId);
@@ -1237,13 +1316,61 @@ export function PaperChatPanel({
     questionsAbortRef.current?.abort();
     questionsAbortRef.current = null;
     setInput('');
+    setAttachedImages([]);
+    setPreviewImageUrl(null);
     setLoading(false);
+    setElapsedSeconds(0);
     setHistoryMenuOpen(false);
     setGeneratedQuestions([]);
     setLoadingQuestions(false);
     setQuestionsError(null);
     void reloadSessions(null);
   }, [paperId, reloadSessions]);
+
+  // Live 1s elapsed timer while waiting for AI chat reply (#8.4)
+  useEffect(() => {
+    if (!loading) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedSeconds(0);
+    const id = window.setInterval(() => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [loading]);
+
+  // Consume incoming PDF region snip image once per unique id (#8.1)
+  useEffect(() => {
+    if (!pendingSnipImage) return;
+    if (lastConsumedSnipIdRef.current === pendingSnipImage.id) return;
+    lastConsumedSnipIdRef.current = pendingSnipImage.id;
+    setAttachedImages((prev) => {
+      const nextItem: AttachedChatImage = {
+        id: `snip-${++imgSeqRef.current}`,
+        data_url: pendingSnipImage.dataUrl,
+        caption: `P.${pendingSnipImage.page} 截图`,
+      };
+      if (prev.length >= MAX_CHAT_IMAGES) {
+        return [...prev.slice(1), nextItem];
+      }
+      return [...prev, nextItem];
+    });
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 40);
+  }, [pendingSnipImage]);
+
+  // Close image preview lightbox on Escape
+  useEffect(() => {
+    if (!previewImageUrl) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImageUrl(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewImageUrl]);
 
   // Auto-generate paper-specific starter questions on demand for legacy papers when chat tab is opened
   useEffect(() => {
@@ -1320,9 +1447,65 @@ export function PaperChatPanel({
     }
   };
 
-  const sendQuestion = async (rawQuestion: string) => {
-    const question = rawQuestion.trim();
+  const appendImageBlobs = useCallback(async (blobs: Blob[]) => {
+    const valid = blobs.filter((b) => b.type.startsWith('image/'));
+    if (valid.length === 0) return;
+    const compressed: AttachedChatImage[] = [];
+    for (const blob of valid.slice(0, MAX_CHAT_IMAGES)) {
+      try {
+        const data_url = await compressImageFileToDataUrl(blob);
+        compressed.push({
+          id: `img-${++imgSeqRef.current}`,
+          data_url,
+          caption: blob instanceof File && blob.name ? blob.name.slice(0, 28) : '粘贴图片',
+        });
+      } catch {
+        // Skip unreadable image
+      }
+    }
+    if (compressed.length === 0) return;
+    setAttachedImages((prev) => [...prev, ...compressed].slice(0, MAX_CHAT_IMAGES));
+  }, []);
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const items = e.clipboardData?.items;
+      if (!items || items.length === 0) return;
+      const imageFiles: Blob[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void appendImageBlobs(imageFiles);
+      }
+    },
+    [appendImageBlobs]
+  );
+
+  const sendQuestion = async (
+    rawQuestion: string,
+    options?: { ignoreAttachedImages?: boolean }
+  ) => {
+    const imagesToSend: ChatImageInput[] = options?.ignoreAttachedImages
+      ? []
+      : attachedImages.map((img) => ({
+          data_url: img.data_url,
+          caption: img.caption || '',
+        }));
+    const trimmed = rawQuestion.trim();
+    const question =
+      trimmed || (imagesToSend.length > 0 ? '请结合论文全文解释所附图片的内容与关键细节。' : '');
     if (!question || loading) return;
+    if (imagesToSend.length > 0 && visionExplicitlyUnsupported) return;
+
+    // Single-turn image send passes use_vision: true for this request only without mutating global settings.useVision
+    const effectiveUseVision =
+      imagesToSend.length > 0 ? true : isEffectiveVisionEnabled(settings);
 
     const history: ChatHistoryItem[] = messages
       .filter((m) => !m.error && m.content.trim())
@@ -1333,11 +1516,15 @@ export function PaperChatPanel({
       id: `u-${++msgSeqRef.current}`,
       role: 'user',
       content: question,
+      images: imagesToSend,
     };
 
     const targetSessionId = activeSessionId;
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+    if (!options?.ignoreAttachedImages) {
+      setAttachedImages([]);
+    }
     setLoading(true);
 
     abortRef.current?.abort();
@@ -1351,7 +1538,8 @@ export function PaperChatPanel({
           question,
           history,
           session_id: targetSessionId,
-          use_vision: isEffectiveVisionEnabled(settings),
+          use_vision: effectiveUseVision,
+          images: imagesToSend,
         },
         settings,
         controller.signal
@@ -1372,6 +1560,7 @@ export function PaperChatPanel({
           : [],
         contextCoverage: res.context_coverage ?? null,
         usage: res.usage ?? null,
+        visionFallbackReason: res.vision_fallback_reason ?? null,
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
@@ -1628,13 +1817,15 @@ export function PaperChatPanel({
                       key={`${hasPaperSpecificQuestions ? 'paper' : 'domain'}-${idx}`}
                       type="button"
                       disabled={loading}
-                      onClick={() => void sendQuestion(q)}
-                      className="w-full text-left px-4 py-3 rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/10 text-[13px] text-ink-800 dark:text-slate-200 leading-relaxed transition-all flex items-start gap-2.5 shadow-sm disabled:opacity-50"
+                      onClick={() => void sendQuestion(q, { ignoreAttachedImages: true })}
+                      className="w-full text-left px-4 py-3 rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/10 text-[13px] text-ink-800 dark:text-slate-200 leading-[1.65] transition-all flex items-start gap-2.5 shadow-sm disabled:opacity-50"
                     >
                       <span className="w-5 h-5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-mono text-[10.5px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                         Q{idx + 1}
                       </span>
-                      <span className="min-w-0 flex-1">{q}</span>
+                      <span className="min-w-0 flex-1 break-words">
+                        <MathText text={q} disablePlainHeuristics />
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -1646,8 +1837,34 @@ export function PaperChatPanel({
             if (msg.role === 'user') {
               return (
                 <div key={msg.id} className="flex justify-end min-w-0 max-w-full">
-                  <div className="max-w-[85%] min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-ink-900 dark:bg-indigo-600 text-white px-4 py-2.5 text-[13.5px] leading-[1.68] shadow-sm whitespace-pre-wrap break-words">
-                    {msg.content}
+                  <div className="max-w-[85%] min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-ink-900 dark:bg-indigo-600 text-white px-4 py-2.5 text-[13.5px] leading-[1.68] shadow-sm space-y-2">
+                    {msg.images && msg.images.length > 0 && (
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        {msg.images.map((img, iIdx) => (
+                          <button
+                            key={iIdx}
+                            type="button"
+                            onClick={() => setPreviewImageUrl(img.data_url)}
+                            className="group relative rounded-lg overflow-hidden border border-white/25 bg-black/20 hover:border-white/60 transition-colors"
+                            title={img.caption ? `${img.caption}（点击查看大图）` : '点击查看大图'}
+                          >
+                            <img
+                              src={img.data_url}
+                              alt={img.caption || `附图 ${iIdx + 1}`}
+                              className="h-16 max-w-[140px] object-cover"
+                            />
+                            {img.caption && (
+                              <span className="absolute bottom-0 inset-x-0 bg-black/60 text-[9.5px] text-white/95 px-1.5 py-0.5 truncate text-left">
+                                {img.caption}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {msg.content && (
+                      <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                    )}
                   </div>
                 </div>
               );
@@ -1735,6 +1952,13 @@ export function PaperChatPanel({
                   </button>
                 </div>
 
+                {msg.visionFallbackReason && (
+                  <div className="rounded-xl border border-amber-200/90 dark:border-amber-500/35 bg-amber-50/85 dark:bg-amber-950/35 px-3 py-2 flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{msg.visionFallbackReason}</span>
+                  </div>
+                )}
+
                 <RichMathMarkdown
                   content={msg.content}
                   anchors={msg.anchors}
@@ -1743,7 +1967,7 @@ export function PaperChatPanel({
 
                 {/* Clickable Original PDF Anchor Citations */}
                 {msg.anchors && msg.anchors.length > 0 && (
-                  <div className="pt-2.5 border-t border-paper-100 dark:border-slate-800 space-y-1.5">
+                  <div className="pt-2.5 border-t border-paper-100 dark:border-slate-800 space-y-2">
                     <div className="text-[11px] font-medium text-ink-500 dark:text-slate-400 flex items-center gap-1">
                       <Crosshair className="w-3 h-3 text-indigo-500" />
                       <span>原文引用锚点（点击立即定位左侧 PDF）</span>
@@ -1754,14 +1978,14 @@ export function PaperChatPanel({
                           key={`${anchor.block_id}-${idx}`}
                           type="button"
                           onClick={() => onLocateAnchor(anchor)}
-                          title={anchor.quote ? `${anchor.block_id}：${anchor.quote}` : anchor.block_id}
-                          className="group inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-indigo-50/85 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-200/80 dark:border-indigo-500/35 text-[11.5px] text-indigo-800 dark:text-indigo-200 transition-colors"
+                          title={anchor.quote ? `第 ${anchor.page} 页：${anchor.quote}` : `定位至第 ${anchor.page} 页`}
+                          className="group inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-indigo-50/85 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-200/80 dark:border-indigo-500/35 text-[12.5px] text-indigo-800 dark:text-indigo-200 transition-colors"
                         >
-                          <span className="font-mono font-semibold shrink-0">
-                            [p.{anchor.page}] 原文引用
+                          <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100/90 dark:bg-indigo-500/30 text-indigo-700 dark:text-indigo-200 shrink-0">
+                            P.{anchor.page}
                           </span>
                           {anchor.quote && (
-                            <span className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 truncate max-w-[200px]">
+                            <span className="text-[12.5px] text-ink-700 dark:text-slate-200 truncate max-w-[260px]">
                               {anchor.quote}
                             </span>
                           )}
@@ -1773,20 +1997,20 @@ export function PaperChatPanel({
 
                 {/* Recommended Follow-up Questions */}
                 {msg.suggestedFollowups && msg.suggestedFollowups.length > 0 && (
-                  <div className="pt-2.5 border-t border-paper-100 dark:border-slate-800 space-y-1.5">
+                  <div className="pt-2.5 border-t border-paper-100 dark:border-slate-800 space-y-2">
                     <div className="text-[11px] font-medium text-ink-400 dark:text-slate-500">
                       推荐继续追问
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-col gap-1.5">
                       {msg.suggestedFollowups.map((follow, fIdx) => (
                         <button
                           key={fIdx}
                           type="button"
                           disabled={loading}
-                          onClick={() => void sendQuestion(follow)}
-                          className="text-left px-3 py-1.5 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800/80 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:bg-indigo-50/50 dark:hover:bg-indigo-500/15 text-[12px] text-ink-700 dark:text-slate-300 transition-colors disabled:opacity-50"
+                          onClick={() => void sendQuestion(follow, { ignoreAttachedImages: true })}
+                          className="text-left px-3.5 py-2.5 rounded-xl border border-paper-200 dark:border-slate-700/90 bg-paper-50/80 dark:bg-slate-800/80 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:bg-indigo-50/50 dark:hover:bg-indigo-500/15 text-[13px] leading-[1.65] text-ink-800 dark:text-slate-200 transition-colors disabled:opacity-50 break-words"
                         >
-                          {follow}
+                          <MathText text={follow} disablePlainHeuristics />
                         </button>
                       ))}
                     </div>
@@ -1798,54 +2022,210 @@ export function PaperChatPanel({
         )}
 
         {loading && (
-          <div className="rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-3.5 flex items-center gap-2.5 text-[13px] text-ink-600 dark:text-slate-300 shadow-sm">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>正在结合论文全文与上下文生成回答…</span>
+          <div className="rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-3.5 flex items-center justify-between gap-2.5 text-[13px] text-ink-600 dark:text-slate-300 shadow-sm">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span className="truncate">正在深度思考与检索全文…</span>
+            </div>
+            <span className="font-mono text-xs text-indigo-600 dark:text-indigo-400 tabular-nums shrink-0">
+              已用 {elapsedSeconds}s
+            </span>
           </div>
         )}
         </div>
       </div>
 
-      {/* Bottom Input Composer */}
+      {/* Bottom Input Composer (Multimodal Image Paste / Upload / Snip + Non-Vision Warning) */}
       <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
-        <div className="max-w-[78ch] mx-auto flex items-end gap-2 rounded-2xl border border-paper-300 dark:border-slate-700 bg-paper-50/75 dark:bg-slate-800/80 px-3.5 py-2.5 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 focus-within:bg-white dark:focus-within:bg-slate-800 transition-all">
-          <textarea
-            ref={textareaRef}
-            rows={2}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={loading}
-            placeholder="就本文方法、公式、实验细节继续提问…（Enter 发送，Shift+Enter 换行）"
-            className="flex-1 resize-none bg-transparent text-[13.5px] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:outline-none leading-relaxed max-h-28"
-          />
-          {loading ? (
-            <button
-              type="button"
-              onClick={handleStop}
-              className="group inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-ink-900 dark:bg-slate-100 hover:bg-ink-700 dark:hover:bg-white text-paper-50 dark:text-slate-900 text-[11px] font-medium shadow-sm transition-all shrink-0 active:scale-[0.97]"
-              title="停止生成"
-              aria-label="停止生成"
-            >
-              <span className="relative flex items-center justify-center w-2.5 h-2.5">
-                <span className="w-2 h-2 rounded-[2px] bg-current" />
-              </span>
-              <span>停止</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!input.trim()}
-              onClick={() => void sendQuestion(input)}
-              className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-paper-50 dark:text-white disabled:opacity-35 disabled:cursor-not-allowed shrink-0 transition-all shadow-sm active:scale-[0.97]"
-              title="发送问题 (Enter)"
-              aria-label="发送问题"
-            >
-              <ArrowUp className="w-4 h-4 stroke-[2.25]" />
-            </button>
+        <div className="max-w-[78ch] mx-auto space-y-2">
+          {/* Non-Vision Model Warning Banner */}
+          {imageSendBlocked && (
+            <div className="rounded-xl border border-amber-300/90 dark:border-amber-500/45 bg-amber-50/95 dark:bg-amber-950/50 px-3 py-2 flex items-center justify-between flex-wrap gap-2 text-xs text-amber-950 dark:text-amber-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="leading-snug">
+                  当前模型（<code className="font-mono font-semibold">{settings.model || settings.provider}</code>）不支持图片识别，请切换至支持视觉的模型（如 Gemini / DeepSeek V4.1 Flash）
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold transition-colors"
+                >
+                  <KeyRound className="w-3 h-3" />
+                  <span>切换模型</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAttachedImages([])}
+                  className="px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-500/40 text-[11px] font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-500/20 transition-colors"
+                >
+                  移除图片
+                </button>
+              </div>
+            </div>
           )}
+
+          {/* Attached Images Thumbnail Strip */}
+          {attachedImages.length > 0 && (
+            <div className="flex items-center flex-wrap gap-2 px-1">
+              {attachedImages.map((img) => (
+                <div
+                  key={img.id}
+                  className="group relative rounded-xl border border-paper-300 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 p-1 shadow-sm"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPreviewImageUrl(img.data_url)}
+                    className="block rounded-lg overflow-hidden"
+                    title={img.caption ? `${img.caption}（点击预览）` : '点击预览图片'}
+                  >
+                    <img
+                      src={img.data_url}
+                      alt={img.caption || '待发送图片'}
+                      className="w-14 h-14 object-cover"
+                    />
+                  </button>
+                  {img.caption && (
+                    <div className="mt-0.5 max-w-[56px] truncate text-[9.5px] text-center text-ink-500 dark:text-slate-400">
+                      {img.caption}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))
+                    }
+                    className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-ink-900 dark:bg-slate-700 text-white hover:bg-rose-600 flex items-center justify-center shadow transition-colors"
+                    title="移除图片"
+                    aria-label="移除图片"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Two-Tier Unified Antigravity-Style Input Card */}
+          <div className="rounded-2xl border border-paper-300 dark:border-slate-700 bg-paper-50/75 dark:bg-slate-800/80 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 focus-within:bg-white dark:focus-within:bg-slate-800 transition-all overflow-hidden">
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                if (files.length > 0) {
+                  void appendImageBlobs(files);
+                }
+                e.target.value = '';
+              }}
+            />
+
+            {/* Top Tier: Full-Width Auto-Growing Textarea */}
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={handleKeyDown}
+              disabled={loading}
+              placeholder="就本文方法、公式、实验细节提问，或直接 Ctrl+V 粘贴公式/图表截图…"
+              className="w-full block resize-none bg-transparent px-3.5 pt-3 pb-1.5 min-h-[44px] max-h-36 text-[13.5px] leading-[1.6] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:outline-none"
+            />
+
+            {/* Bottom Action Bar: Aligned Left Tools + Right Send/Stop */}
+            <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  disabled={loading || attachedImages.length >= MAX_CHAT_IMAGES}
+                  onClick={() => imageInputRef.current?.click()}
+                  className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                    visionExplicitlyUnsupported
+                      ? 'border-amber-300/80 dark:border-amber-500/40 bg-amber-50/70 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-100/80'
+                      : 'border-transparent hover:border-paper-200 dark:hover:border-slate-700 bg-transparent hover:bg-paper-100/90 dark:hover:bg-slate-700/80 text-ink-500 dark:text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-300'
+                  }`}
+                  title={
+                    visionExplicitlyUnsupported
+                      ? '当前模型不支持图片识别，如需发图请先切换至视觉模型（如 Gemini / DeepSeek V4.1 Flash）'
+                      : `上传图片或 Ctrl+V 粘贴截图（最多 ${MAX_CHAT_IMAGES} 张，也可用左侧 PDF「截图提问」）`
+                  }
+                  aria-label="上传图片"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                </button>
+                <span className="text-[11px] text-ink-400 dark:text-slate-500 truncate select-none">
+                  {attachedImages.length > 0
+                    ? `已附加 ${attachedImages.length}/${MAX_CHAT_IMAGES} 张图片`
+                    : 'Enter 发送 · Shift+Enter 换行'}
+                </span>
+              </div>
+
+              {loading ? (
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  className="group inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-ink-900 dark:bg-slate-100 hover:bg-ink-700 dark:hover:bg-white text-paper-50 dark:text-slate-900 text-[11px] font-medium shadow-sm transition-all shrink-0 active:scale-[0.97]"
+                  title="停止生成"
+                  aria-label="停止生成"
+                >
+                  <span className="relative flex items-center justify-center w-2.5 h-2.5">
+                    <span className="w-2 h-2 rounded-[2px] bg-current" />
+                  </span>
+                  <span>停止</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={(!input.trim() && attachedImages.length === 0) || imageSendBlocked}
+                  onClick={() => void sendQuestion(input)}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-paper-50 dark:text-white disabled:opacity-35 disabled:cursor-not-allowed shrink-0 transition-all shadow-sm active:scale-[0.97]"
+                  title={
+                    imageSendBlocked
+                      ? '当前模型不支持图片识别，请切换模型或移除图片'
+                      : '发送问题 (Enter)'
+                  }
+                  aria-label="发送问题"
+                >
+                  <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
+
+      {/* Image Preview Lightbox Modal */}
+      {previewImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-6"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <div
+            className="relative max-w-[90vw] max-h-[88vh] flex flex-col items-end gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewImageUrl(null)}
+              className="p-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors"
+              aria-label="关闭图片预览"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={previewImageUrl}
+              alt="图片预览"
+              className="max-w-[88vw] max-h-[82vh] rounded-xl shadow-2xl border border-white/15 bg-white object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

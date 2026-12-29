@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  StickyNote,
   Trash2,
   Wallet,
   X,
@@ -96,6 +97,8 @@ interface SettingsModalProps {
   onReanalyzePaper?: () => void;
   autoAnalyzeMulti?: boolean;
   onChangeAutoAnalyzeMulti?: (next: boolean) => void;
+  showPdfNoteIcons?: boolean;
+  onChangeShowPdfNoteIcons?: (show: boolean) => void;
 }
 
 const PROVIDER_ORDER: LlmProvider[] = ['gemini', 'deepseek', 'openai_compatible'];
@@ -196,6 +199,8 @@ export function SettingsModal({
   onReanalyzePaper,
   autoAnalyzeMulti,
   onChangeAutoAnalyzeMulti,
+  showPdfNoteIcons = true,
+  onChangeShowPdfNoteIcons,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [configDraft, setConfigDraft] = useState<StoredLlmConfig>(() => loadAllProviderProfiles());
@@ -505,32 +510,19 @@ export function SettingsModal({
     updateActiveProfile((prev) => ({
       ...prev,
       model: modelId,
-      useVision:
-        inferredVision === true
-          ? true
-          : inferredVision === false
-            ? false
-            : prev.useVision,
+      // Only force-off for text-only models; preserve user's parsing vision toggle otherwise
+      useVision: inferredVision === false ? false : prev.useVision,
     }));
   };
 
   const handleModelInputChange = (nextModel: string) => {
     const matchedRemote = remoteModels.find((m) => m.id === nextModel.trim()) ?? null;
-    const prevVisionCap = inferModelSupportsVision(draft.provider, draft.model, selectedRemoteModel);
     const nextVisionCap = inferModelSupportsVision(draft.provider, nextModel, matchedRemote);
-    updateActiveProfile((prev) => {
-      let nextUseVision = prev.useVision;
-      if (draft.provider === 'deepseek' && nextVisionCap === false) {
-        nextUseVision = false;
-      } else if (prevVisionCap !== true && nextVisionCap === true) {
-        nextUseVision = true;
-      }
-      return {
-        ...prev,
-        model: nextModel,
-        useVision: nextUseVision,
-      };
-    });
+    updateActiveProfile((prev) => ({
+      ...prev,
+      model: nextModel,
+      useVision: nextVisionCap === false ? false : prev.useVision,
+    }));
   };
 
   const saveAndClose = () => {
@@ -682,9 +674,9 @@ export function SettingsModal({
   return (
     /* Backdrop intentionally has NO onClick so accidental outside clicks never close SettingsModal */
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 dark:bg-black/65 backdrop-blur-[2px] p-4">
-      <div className="relative w-full max-w-2xl rounded-2xl bg-paper-50 dark:bg-slate-900 border border-paper-200 dark:border-slate-700/90 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Header + 4-Tab Switcher */}
-        <div className="bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800">
+      <div className="relative w-full max-w-[700px] h-[min(720px,86vh)] rounded-2xl bg-paper-50 dark:bg-slate-900 border border-paper-200 dark:border-slate-700/90 shadow-2xl overflow-hidden flex flex-col">
+        {/* Header + 4-Tab Switcher (Pinned) */}
+        <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800">
           <div className="flex items-center justify-between px-6 pt-4 pb-3">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-700 dark:text-indigo-300">
@@ -791,7 +783,8 @@ export function SettingsModal({
         </div>
 
         {activeTab === 'reading' ? (
-          <div className="overflow-y-auto px-6 py-5 space-y-4">
+          <div className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4">
             {/* 1. Theme Appearance */}
             <div className="flex items-center justify-between flex-wrap gap-3 rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5">
               <div className="flex items-center gap-2.5">
@@ -907,48 +900,81 @@ export function SettingsModal({
               )}
             </div>
 
-            {/* 3. Batch Import Preference */}
-            {typeof autoAnalyzeMulti === 'boolean' && onChangeAutoAnalyzeMulti && (
-              <div className="flex items-center justify-between gap-4 rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5">
-                <div>
-                  <div className="flex items-center gap-1.5 text-sm font-medium text-ink-900 dark:text-slate-100">
-                    <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    <span>批量导入多篇 PDF 自动并发解析</span>
+            {/* 3. Reading & Batch Import Preferences */}
+            <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 divide-y divide-paper-100 dark:divide-slate-700/80">
+              {onChangeShowPdfNoteIcons && (
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-sm font-medium text-ink-900 dark:text-slate-100">
+                      <StickyNote className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span>在 PDF 页面显示笔记图标</span>
+                    </div>
+                    <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      在有笔记的高亮所在行外侧页边距显示小图标，点击可就地快速查看或编辑笔记（也可在 PDF 工具栏一键开关）。
+                    </p>
                   </div>
-                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                    一次拖入或选择多篇 PDF 时，每上传完成一篇即自动在后台并发启动 AI 解析；关闭则仅先入库。
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoAnalyzeMulti}
-                  onClick={() => onChangeAutoAnalyzeMulti(!autoAnalyzeMulti)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
-                    autoAnalyzeMulti ? 'bg-indigo-600' : 'bg-paper-300 dark:bg-slate-600'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                      autoAnalyzeMulti ? 'translate-x-5' : 'translate-x-0'
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showPdfNoteIcons}
+                    onClick={() => onChangeShowPdfNoteIcons(!showPdfNoteIcons)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                      showPdfNoteIcons ? 'bg-indigo-600' : 'bg-paper-300 dark:bg-slate-600'
                     }`}
-                  />
-                </button>
-              </div>
-            )}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                        showPdfNoteIcons ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
 
-            <div className="flex items-center justify-end pt-2 border-t border-paper-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={handleRequestClose}
-                className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
-              >
-                完成
-              </button>
+              {typeof autoAnalyzeMulti === 'boolean' && onChangeAutoAnalyzeMulti && (
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-sm font-medium text-ink-900 dark:text-slate-100">
+                      <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      <span>批量导入多篇 PDF 自动并发解析</span>
+                    </div>
+                    <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      一次拖入或选择多篇 PDF 时，每上传完成一篇即自动在后台并发启动 AI 解析；关闭则仅先入库。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoAnalyzeMulti}
+                    onClick={() => onChangeAutoAnalyzeMulti(!autoAnalyzeMulti)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                      autoAnalyzeMulti ? 'bg-indigo-600' : 'bg-paper-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                        autoAnalyzeMulti ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
+
+          <div className="shrink-0 flex items-center justify-end px-6 py-3.5 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={handleRequestClose}
+              className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
+            >
+              完成
+            </button>
+          </div>
+          </div>
         ) : activeTab === 'usage' ? (
-          <div className="overflow-y-auto px-6 py-5 space-y-4">
+          <div className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4">
             {activePaper && (usageStats || hasInteractionUsage) ? (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1152,18 +1178,21 @@ export function SettingsModal({
               </div>
             )}
 
-            <div className="flex items-center justify-end pt-2 border-t border-paper-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={handleRequestClose}
-                className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
-              >
-                完成
-              </button>
-            </div>
+          </div>
+
+          <div className="shrink-0 flex items-center justify-end px-6 py-3.5 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={handleRequestClose}
+              className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
+            >
+              完成
+            </button>
+          </div>
           </div>
         ) : activeTab === 'graph' && graphSettings && onChangeGraphSettings ? (
-          <div className="overflow-y-auto px-6 py-5 space-y-4">
+          <div className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4">
             {/* 1. Layout Strategy */}
             <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-4 space-y-2.5">
               <div>
@@ -1442,27 +1471,30 @@ export function SettingsModal({
               </div>
             </div>
 
-            {/* Graph Tab Footer */}
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-paper-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => onChangeGraphSettings({ ...DEFAULT_GRAPH_SETTINGS })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-700 dark:text-slate-200 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>恢复默认</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleRequestClose}
-                className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
-              >
-                完成
-              </button>
-            </div>
+          </div>
+
+          {/* Graph Tab Footer (Pinned) */}
+          <div className="shrink-0 flex items-center justify-between gap-2 px-6 py-3.5 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => onChangeGraphSettings({ ...DEFAULT_GRAPH_SETTINGS })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-700 dark:text-slate-200 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>恢复默认</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRequestClose}
+              className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm"
+            >
+              完成
+            </button>
+          </div>
           </div>
         ) : (
-        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-5">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
           {/* Provider Preset Cards */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400 mb-2.5">
@@ -1990,7 +2022,7 @@ export function SettingsModal({
                   )}
                 </div>
                 <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
-                  开启后会将论文裁切架构图与 Method 关键页截图一并发送给模型，显著提升网络结构与张量维度解析精度。
+                  仅控制整篇论文解析时是否自动附带架构图与 Method 关键页截图（会额外消耗解析 Token）。在「论文追问」中手动粘贴图片或 PDF 框选截图时，只要所选模型支持视觉即可直接发送，无需开启此开关。
                 </p>
               </div>
               <button
@@ -2112,8 +2144,10 @@ export function SettingsModal({
             )}
           </div>
 
-          {/* Footer actions */}
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-paper-200 dark:border-slate-800">
+          </div>
+
+          {/* Footer actions (Pinned) */}
+          <div className="shrink-0 flex items-center justify-end gap-2.5 px-6 py-3.5 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
             <button
               type="button"
               onClick={handleRequestClose}

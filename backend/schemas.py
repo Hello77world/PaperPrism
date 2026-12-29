@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import math
+import re
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
@@ -371,6 +374,7 @@ class PaperListItem(BaseModel):
     page_count: int
     status: str
     tags: list[str] = Field(default_factory=list)
+    folder_id: str | None = None
     is_favorite: bool = False
     is_scanned: bool = False
     estimated_tokens: int = 0
@@ -463,6 +467,38 @@ class PaperDetailResponse(BaseModel):
 class PaperMetaUpdateRequest(BaseModel):
     tags: list[str] | None = None
     is_favorite: bool | None = None
+    folder_id: str | None = None
+
+
+class PaperFolderItem(BaseModel):
+    id: str
+    name: str
+    color: str = "slate"
+    sort_order: int = 0
+    paper_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class PaperFolderCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    color: str = "slate"
+
+
+class PaperFolderUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    color: str | None = None
+    sort_order: int | None = None
+
+
+class PaperBatchFolderRequest(BaseModel):
+    paper_ids: list[str] = Field(default_factory=list)
+    folder_id: str | None = None
+
+
+class PaperBatchFolderResponse(BaseModel):
+    updated: int
+    folder_id: str | None = None
 
 
 class PaperModeUpdateRequest(BaseModel):
@@ -524,9 +560,50 @@ class ChatContextCoverage(BaseModel):
     total_chars: int = 0
 
 
+_CHAT_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+_MAX_CHAT_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MB decoded per image
+
+
+class ChatImageInput(BaseModel):
+    data_url: str
+    caption: str = ""
+
+    @field_validator("data_url", mode="before")
+    @classmethod
+    def validate_data_url(cls, value: object) -> str:
+        raw = str(value or "").strip()
+        m = _CHAT_IMAGE_DATA_URL_RE.match(raw)
+        if not m:
+            raise ValueError("图片格式仅支持 base64 编码的 PNG / JPEG / WebP data URL。")
+        mime_sub = m.group(1).lower()
+        if mime_sub == "jpg":
+            mime_sub = "jpeg"
+        b64_clean = re.sub(r"\s+", "", m.group(2))
+        if not b64_clean:
+            raise ValueError("图片内容不能为空。")
+        try:
+            decoded = base64.b64decode(b64_clean, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("图片 base64 编码无效。") from exc
+        if len(decoded) == 0:
+            raise ValueError("图片内容不能为空。")
+        if len(decoded) > _MAX_CHAT_IMAGE_BYTES:
+            raise ValueError("单张图片大小不能超过 8MB。")
+        return f"data:image/{mime_sub};base64,{b64_clean}"
+
+    @field_validator("caption", mode="before")
+    @classmethod
+    def validate_caption(cls, value: object) -> str:
+        return str(value or "").strip()[:200]
+
+
 class PaperChatRequest(BaseModel):
-    question: str
+    question: str = ""
     history: list[ChatHistoryItem] = Field(default_factory=list)
+    images: list[ChatImageInput] = Field(default_factory=list, max_length=4)
     session_id: str | None = None
     provider: str | None = None
     api_key: str | None = None
@@ -540,6 +617,7 @@ class ChatSessionMessage(BaseModel):
     id: str
     role: Literal["user", "assistant"]
     content: str
+    images: list[ChatImageInput] = Field(default_factory=list)
     anchors: list[Anchor] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
     context_coverage: ChatContextCoverage | None = None
@@ -616,6 +694,7 @@ class PaperChatResponse(BaseModel):
     anchors: list[Anchor] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
     context_coverage: ChatContextCoverage | None = None
+    vision_fallback_reason: str | None = None
     usage: UsageStats | None = None
     interaction_usage: InteractionUsageStats | None = None
 

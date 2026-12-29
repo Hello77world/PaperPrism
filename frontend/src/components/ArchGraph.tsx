@@ -7,7 +7,6 @@ import {
   getSmoothStepPath,
   Handle,
   MarkerType,
-  MiniMap,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -2697,7 +2696,6 @@ function ArchGraphInner({
     [autoFitMinZoom]
   );
   const proOptionsMemo = useMemo(() => ({ hideAttribution: true }), []);
-  const miniMapStyleMemo = useMemo(() => ({ width: 200, height: 112 }), []);
 
   const handleFlowNodeClick = useCallback(
     (_e: React.MouseEvent, node: CombinedFlowNode) => {
@@ -2728,27 +2726,6 @@ function ArchGraphInner({
   const handleFlowPaneClick = useCallback(() => {
     onSelectNode(null);
   }, [onSelectNode]);
-
-  const miniMapNodeColor = useCallback(
-    (n: Node) => {
-      if (n.type === 'zoneNode') {
-        return isDark ? 'rgba(99, 102, 241, 0.24)' : 'rgba(99, 102, 241, 0.16)';
-      }
-      if (n.type === 'macroSummaryNode') return '#6366f1';
-      const d = n.data as ArchFlowNodeData | undefined;
-      const tag = d?.archNode?.diff_tag ?? 'backbone';
-      return DIFF_TAG_STYLE[tag]?.minimap ?? '#64748b';
-    },
-    [isDark]
-  );
-  const miniMapNodeStrokeColor = useCallback(
-    (n: Node) => {
-      if (n.type === 'zoneNode') return '#818cf8';
-      if (n.type === 'macroSummaryNode') return isDark ? '#c7d2fe' : '#3730a3';
-      return isDark ? '#e2e8f0' : '#ffffff';
-    },
-    [isDark]
-  );
 
   const flowNodesRef = useRef<CombinedFlowNode[]>([]);
   flowNodesRef.current = flowNodes;
@@ -3311,21 +3288,6 @@ function ArchGraphInner({
         >
           <Background color={isDark ? '#334155' : '#d6cec0'} gap={22} size={1.2} />
           <Controls showInteractive={false} position="bottom-left" />
-          <MiniMap
-            position="bottom-right"
-            pannable
-            zoomable
-            offsetScale={3}
-            nodeStrokeWidth={2}
-            style={miniMapStyleMemo}
-            bgColor={isDark ? '#0f172a' : '#faf9f6'}
-            maskColor={isDark ? 'rgba(15, 23, 42, 0.58)' : 'rgba(226, 232, 240, 0.52)'}
-            maskStrokeColor={isDark ? '#818cf8' : '#4f46e5'}
-            maskStrokeWidth={1.5}
-            nodeColor={miniMapNodeColor}
-            nodeStrokeColor={miniMapNodeStrokeColor}
-            className="hidden sm:block"
-          />
         </ReactFlow>
 
         {/* Node Drill-down Floating Card */}

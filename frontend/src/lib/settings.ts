@@ -14,6 +14,25 @@ const LEGACY_STORAGE_KEY = 'paperlens_llm_settings_v1';
 const PROFILES_STORAGE_KEY = 'paperlens_llm_profiles_v2';
 const DOMAIN_PRESET_STORAGE_KEY = 'paperlens_domain_preset_v1';
 const GRAPH_SETTINGS_STORAGE_KEY = 'paperlens_graph_settings_v1';
+const SHOW_PDF_NOTE_ICONS_STORAGE_KEY = 'paperlens_show_pdf_note_icons_v1';
+
+export function loadShowPdfNoteIcons(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SHOW_PDF_NOTE_ICONS_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
+
+export function saveShowPdfNoteIcons(show: boolean): void {
+  try {
+    window.localStorage.setItem(SHOW_PDF_NOTE_ICONS_STORAGE_KEY, show ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export const DEFAULT_GRAPH_SETTINGS: GraphDisplaySettings = {
   layoutStrategy: 'auto',
@@ -743,6 +762,7 @@ export function profileToLlmSettings(
       useVision: profile.useVision,
     }),
     reasoningEffort: normalizeReasoningEffort(profile.reasoningEffort),
+    showPdfNoteIcons: loadShowPdfNoteIcons(),
   };
 }
 
@@ -752,6 +772,9 @@ export function loadLlmSettings(): LlmSettings {
 }
 
 export function saveLlmSettings(settings: LlmSettings): void {
+  if (typeof settings.showPdfNoteIcons === 'boolean') {
+    saveShowPdfNoteIcons(settings.showPdfNoteIcons);
+  }
   const all = loadAllProviderProfiles();
   all.activeProvider = settings.provider;
   all.profiles[settings.provider] = sanitizeProfile(settings.provider, {

@@ -19,6 +19,8 @@ interface SummaryBannerProps {
   hasSurveyOverview?: boolean;
   onGenerateSurveyOverview?: () => void;
   onReviseSummary?: () => void;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }
 
 export function SummaryBanner({
@@ -28,8 +30,17 @@ export function SummaryBanner({
   hasSurveyOverview = false,
   onGenerateSurveyOverview,
   onReviseSummary: _onReviseSummary,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
 }: SummaryBannerProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (next: boolean) => {
+    if (controlledCollapsed === undefined) {
+      setInternalCollapsed(next);
+    }
+    onCollapsedChange?.(next);
+  };
   const [expanded, setExpanded] = useState(false);
   const isSurvey = isSurveyPaperType(paperType ?? meta.paper_type ?? paper?.paper_type);
 
@@ -164,21 +175,21 @@ export function SummaryBanner({
 
         {/* Minimal Borderless Two-Column Problem & Method Strip */}
         {expanded && (
-          <div className="mt-2.5 pt-2.5 border-t border-paper-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-0 md:divide-x md:divide-paper-200/80 dark:md:divide-slate-700/80 bg-paper-50/70 dark:bg-slate-800/60 rounded-lg px-3 py-2.5">
+          <div className="mt-2.5 pt-2.5 border-t border-paper-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-0 md:divide-x md:divide-paper-200/80 dark:md:divide-slate-700/80 bg-paper-50/70 dark:bg-slate-800/60 rounded-lg px-3.5 py-3">
             <div className="md:pr-4 min-w-0">
               <div className="text-[11px] font-semibold tracking-wide text-amber-800/90 dark:text-amber-300 mb-1">
                 {isSurvey ? '综述范围与核心问题' : '核心问题'}
               </div>
-              <p className="text-xs text-ink-700 dark:text-slate-300 leading-relaxed break-words">
-                <MathText text={meta.core_problem} />
+              <p className="text-[13px] text-ink-800 dark:text-slate-200 leading-[1.7] break-words">
+                <MathText text={meta.core_problem} disablePlainHeuristics />
               </p>
             </div>
             <div className="md:pl-4 min-w-0">
               <div className="text-[11px] font-semibold tracking-wide text-indigo-800/90 dark:text-indigo-300 mb-1">
                 {isSurvey ? '分类框架与组织脉络' : '核心方法'}
               </div>
-              <p className="text-xs text-ink-700 dark:text-slate-300 leading-relaxed break-words">
-                <MathText text={meta.core_method} />
+              <p className="text-[13px] text-ink-800 dark:text-slate-200 leading-[1.7] break-words">
+                <MathText text={meta.core_method} disablePlainHeuristics />
               </p>
             </div>
           </div>

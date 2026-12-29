@@ -10,19 +10,23 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Crop,
   Crosshair,
+  ExternalLink,
   Hand,
   Highlighter,
   KeyRound,
   Languages,
   Loader2,
   Maximize2,
+  Pencil,
   RefreshCw,
   Search,
   Sparkles,
   Square,
   StickyNote,
   TextCursorInput,
+  Trash2,
   X,
   ZoomIn,
   ZoomOut,
@@ -41,6 +45,7 @@ import type {
 } from '../types';
 import { explainPaperSelection, normalizeErrorDiagnostic } from '../lib/api';
 import {
+  deoverlapPageAnnotationRects,
   deoverlapVerticalLineRects,
   extractPdfSelection,
   findAllSearchMatchesInTextLayer,
@@ -83,6 +88,16 @@ interface PdfViewerProps {
   activeAnnotationId?: string | null;
   onCreateAnnotation?: (payload: CreatePdfAnnotationPayload) => Promise<void> | void;
   onSelectAnnotation?: (annotation: PaperAnnotation) => void;
+  onUpdateAnnotation?: (
+    id: string,
+    patch: { note?: string; color?: AnnotationColor }
+  ) => Promise<void> | void;
+  onDeleteAnnotation?: (id: string) => Promise<void> | void;
+  showNoteIcons?: boolean;
+  onToggleNoteIcons?: (show: boolean) => void;
+  onSnipToChat?: (payload: { dataUrl: string; page: number }) => void;
+  initialPage?: number;
+  onCurrentPageChange?: (page: number) => void;
 }
 
 interface SearchHit {
@@ -311,38 +326,42 @@ const ANNOTATION_COLORS: Array<{
   {
     id: 'yellow',
     label: '黄色',
-    swatch: 'bg-amber-300 border-amber-500',
-    rectIdle: 'bg-amber-300/40 border-b border-amber-400/70',
-    rectActive: 'bg-amber-300/60 ring-2 ring-amber-500/85 border-b border-amber-500',
-    badge: 'bg-amber-400/95 text-amber-950 border-amber-500/80 hover:bg-amber-400',
-    badgeActive: 'bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300',
+    swatch: 'bg-yellow-300 border-amber-400',
+    rectIdle: 'bg-yellow-300/25',
+    rectActive: 'bg-yellow-300/38 outline outline-1 outline-amber-400/70',
+    badge:
+      'bg-amber-100/95 text-amber-800 border-amber-300/90 hover:bg-amber-200 dark:bg-amber-500/25 dark:text-amber-200 dark:border-amber-400/50',
+    badgeActive: 'bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300/80',
   },
   {
     id: 'green',
     label: '绿色',
     swatch: 'bg-emerald-300 border-emerald-500',
-    rectIdle: 'bg-emerald-300/35 border-b border-emerald-500/65',
-    rectActive: 'bg-emerald-300/55 ring-2 ring-emerald-500/85 border-b border-emerald-600',
-    badge: 'bg-emerald-400/95 text-emerald-950 border-emerald-500/80 hover:bg-emerald-400',
-    badgeActive: 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-emerald-300',
+    rectIdle: 'bg-emerald-300/22',
+    rectActive: 'bg-emerald-300/36 outline outline-1 outline-emerald-500/65',
+    badge:
+      'bg-emerald-100/95 text-emerald-800 border-emerald-300/90 hover:bg-emerald-200 dark:bg-emerald-500/25 dark:text-emerald-200 dark:border-emerald-400/50',
+    badgeActive: 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-emerald-300/80',
   },
   {
     id: 'blue',
     label: '蓝色',
     swatch: 'bg-sky-300 border-sky-500',
-    rectIdle: 'bg-sky-300/35 border-b border-sky-500/65',
-    rectActive: 'bg-sky-300/55 ring-2 ring-sky-500/85 border-b border-sky-600',
-    badge: 'bg-sky-400/95 text-sky-950 border-sky-500/80 hover:bg-sky-400',
-    badgeActive: 'bg-sky-600 text-white border-sky-700 ring-2 ring-sky-300',
+    rectIdle: 'bg-sky-300/22',
+    rectActive: 'bg-sky-300/36 outline outline-1 outline-sky-500/65',
+    badge:
+      'bg-sky-100/95 text-sky-800 border-sky-300/90 hover:bg-sky-200 dark:bg-sky-500/25 dark:text-sky-200 dark:border-sky-400/50',
+    badgeActive: 'bg-sky-600 text-white border-sky-700 ring-2 ring-sky-300/80',
   },
   {
     id: 'pink',
     label: '粉色',
     swatch: 'bg-rose-300 border-rose-500',
-    rectIdle: 'bg-rose-300/35 border-b border-rose-400/70',
-    rectActive: 'bg-rose-300/55 ring-2 ring-rose-500/85 border-b border-rose-500',
-    badge: 'bg-rose-400/95 text-rose-950 border-rose-500/80 hover:bg-rose-400',
-    badgeActive: 'bg-rose-600 text-white border-rose-700 ring-2 ring-rose-300',
+    rectIdle: 'bg-rose-300/22',
+    rectActive: 'bg-rose-300/36 outline outline-1 outline-rose-400/70',
+    badge:
+      'bg-rose-100/95 text-rose-800 border-rose-300/90 hover:bg-rose-200 dark:bg-rose-500/25 dark:text-rose-200 dark:border-rose-400/50',
+    badgeActive: 'bg-rose-600 text-white border-rose-700 ring-2 ring-rose-300/80',
   },
 ];
 
@@ -404,6 +423,14 @@ function getBlockLineRects(block: PdfBlock): NormalizedRect[] {
   return deoverlapVerticalLineRects(out);
 }
 
+interface SnipDraftBox {
+  page: number;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+}
+
 interface PdfPageCanvasProps {
   pdfDoc: pdfjsLib.PDFDocumentProxy;
   pageNumber: number;
@@ -413,6 +440,8 @@ interface PdfPageCanvasProps {
   fitWidth: boolean;
   defaultAspectRatio: number;
   panMode: boolean;
+  snipMode: boolean;
+  snipBox: { x: number; y: number; width: number; height: number } | null;
   renderQueue: PdfRenderQueue;
   pageHighlights: PdfBlock[];
   focusedBlockId: string | null;
@@ -422,7 +451,11 @@ interface PdfPageCanvasProps {
   highlightQuote?: string;
   pageAnnotations: PaperAnnotation[];
   activeAnnotationId: string | null;
-  onSelectAnnotation?: (annotation: PaperAnnotation) => void;
+  showNoteIcons: boolean;
+  onOpenAnnotationPopover: (
+    annotation: PaperAnnotation,
+    anchorPoint: { clientX: number; clientY: number }
+  ) => void;
   searchQuery: string;
   activeSearchHitIndexInPage: number | null;
   onClearHighlight: () => void;
@@ -440,6 +473,8 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   fitWidth,
   defaultAspectRatio,
   panMode,
+  snipMode,
+  snipBox,
   renderQueue,
   pageHighlights,
   focusedBlockId,
@@ -449,7 +484,8 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   highlightQuote,
   pageAnnotations,
   activeAnnotationId,
-  onSelectAnnotation,
+  showNoteIcons,
+  onOpenAnnotationPopover,
   searchQuery,
   activeSearchHitIndexInPage,
   onClearHighlight,
@@ -812,125 +848,194 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         P.{pageNumber}
       </div>
 
-      {/* Saved User Annotations Highlight Layer (sits above canvas & below TextLayer so text stays selectable) */}
-      {pageAnnotations.length > 0 && (
-        <div className="pointer-events-none absolute inset-0 z-[4]">
-          {pageAnnotations.map((ann) => {
-            if (!ann.rects || ann.rects.length === 0) return null;
-            const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
-            const isActive = ann.id === activeAnnotationId;
-            return ann.rects.map((r, rIdx) => (
-              <div
-                key={`ann-${ann.id}-${rIdx}`}
-                ref={
-                  rIdx === 0
-                    ? (el) => registerAnnotationEl(ann.id, el)
-                    : undefined
-                }
-                onClick={
-                  panMode && onSelectAnnotation
-                    ? (e) => {
-                        e.stopPropagation();
-                        onSelectAnnotation(ann);
-                      }
-                    : undefined
-                }
-                style={{
-                  left: `${Math.max(0, Math.min(1, r.x)) * 100}%`,
-                  top: `${Math.max(0, Math.min(1, r.y)) * 100}%`,
-                  width: `${Math.max(0.005, Math.min(1, r.width)) * 100}%`,
-                  height: `${Math.max(0.006, Math.min(1, r.height)) * 100}%`,
-                }}
-                title={ann.note.trim() ? `${ann.note.trim()}` : ann.quote || '已保存高亮'}
-                className={`pdf-annotation-rect absolute rounded-[2px] transition-all ${
-                  isActive ? style.rectActive : style.rectIdle
-                } ${panMode && onSelectAnnotation ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}`}
-              />
-            ));
-          })}
-        </div>
-      )}
+      {/* Saved User Annotations Highlight Layer (de-overlapped & soft translucent tint below TextLayer) */}
+      {pageAnnotations.length > 0 && (() => {
+        const cleanRectsByAnn = deoverlapPageAnnotationRects(pageAnnotations);
+        // Compute non-overlapping outer-margin note icon slots (never covering PDF body text)
+        const marginIcons: Array<{
+          ann: PaperAnnotation;
+          side: 'left' | 'right';
+          topPct: number;
+          hasNote: boolean;
+        }> = [];
+        if (showNoteIcons) {
+          const leftUsedTops: number[] = [];
+          const rightUsedTops: number[] = [];
+          const withRects = pageAnnotations
+            .map((ann) => ({ ann, rects: cleanRectsByAnn.get(ann.id) ?? [] }))
+            .filter((item) => item.rects.length > 0)
+            .sort((a, b) => a.rects[0].y - b.rects[0].y);
 
-      {/* Saved User Annotations Interactive Note & Page-Note Badges */}
-      {pageAnnotations.length > 0 && (
-        <div className="pointer-events-none absolute inset-0 z-[17]">
-          {/* Inline note badges anchored to highlighted rects */}
-          {pageAnnotations.map((ann) => {
-            if (!ann.rects || ann.rects.length === 0) return null;
+          for (const { ann, rects } of withRects) {
             const hasNote = ann.note.trim().length > 0;
             const isActive = ann.id === activeAnnotationId;
-            if (!hasNote && !isActive) return null;
-            const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
-            const firstRect = ann.rects[0];
-            const rightPct = Math.min(97, (firstRect.x + firstRect.width) * 100);
-            const topPct = Math.max(0.5, firstRect.y * 100 - 0.6);
-            return (
-              <button
-                key={`ann-badge-${ann.id}`}
-                type="button"
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectAnnotation?.(ann);
-                }}
-                style={{
-                  left: `calc(${rightPct}% + 2px)`,
-                  top: `${topPct}%`,
-                }}
-                title={hasNote ? `笔记：${ann.note.trim()}` : ann.quote || '查看标注'}
-                aria-label={hasNote ? `查看笔记：${ann.note.trim()}` : '查看高亮标注'}
-                className={`pointer-events-auto absolute -translate-y-1/4 inline-flex items-center justify-center w-4 h-4 rounded-full border shadow-sm transition-transform hover:scale-110 ${
-                  isActive ? style.badgeActive : style.badge
-                }`}
-              >
-                {hasNote ? (
-                  <StickyNote className="w-2.5 h-2.5" />
-                ) : (
-                  <Highlighter className="w-2.5 h-2.5" />
-                )}
-              </button>
-            );
-          })}
+            if (!hasNote && !isActive) continue;
+            const first = rects[0];
+            const centerX = first.x + first.width * 0.5;
+            const side: 'left' | 'right' =
+              centerX < 0.48 && first.x + first.width <= 0.56 ? 'left' : 'right';
+            const used = side === 'left' ? leftUsedTops : rightUsedTops;
+            let topPct = Math.max(1.2, Math.min(95, first.y * 100));
+            for (const prevTop of used) {
+              if (Math.abs(topPct - prevTop) < 2.6) {
+                topPct = Math.min(96, prevTop + 2.6);
+              }
+            }
+            used.push(topPct);
+            marginIcons.push({ ann, side, topPct, hasNote });
+          }
+        }
+        const placeOutsidePage = outerGutterPx >= 28;
 
-          {/* Standalone page-level notes / bookmarks (annotations without rects) */}
-          {pageAnnotations.some((ann) => !ann.rects || ann.rects.length === 0) && (
-            <div className="pointer-events-auto absolute top-2 left-2 flex flex-wrap items-center gap-1 max-w-[75%]">
-              {pageAnnotations
-                .filter((ann) => !ann.rects || ann.rects.length === 0)
-                .map((ann) => {
-                  const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
-                  const isActive = ann.id === activeAnnotationId;
-                  const label =
-                    ann.note.trim() || ann.quote.trim() || (ann.kind === 'bookmark' ? '页签' : '页级笔记');
-                  return (
-                    <div
-                      key={`ann-page-${ann.id}`}
-                      ref={(el) => registerAnnotationEl(ann.id, el)}
-                    >
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectAnnotation?.(ann);
-                        }}
-                        title={label}
-                        className={`inline-flex items-center gap-1 max-w-[180px] px-1.5 py-0.5 rounded-full border text-[10px] font-medium shadow-sm transition-all ${
-                          isActive ? style.badgeActive : style.badge
-                        }`}
-                      >
-                        {ann.kind === 'bookmark' ? (
-                          <Bookmark className="w-2.5 h-2.5 shrink-0" />
-                        ) : (
-                          <StickyNote className="w-2.5 h-2.5 shrink-0" />
-                        )}
-                        <span className="truncate">{label}</span>
-                      </button>
-                    </div>
-                  );
-                })}
+        return (
+          <>
+            <div className="pointer-events-none absolute inset-0 z-[4]">
+              {pageAnnotations.map((ann) => {
+                const rects = cleanRectsByAnn.get(ann.id) ?? [];
+                if (rects.length === 0) return null;
+                const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
+                const isActive = ann.id === activeAnnotationId;
+                return rects.map((r, rIdx) => (
+                  <div
+                    key={`ann-${ann.id}-${rIdx}`}
+                    ref={
+                      rIdx === 0
+                        ? (el) => registerAnnotationEl(ann.id, el)
+                        : undefined
+                    }
+                    onClick={
+                      panMode && !snipMode
+                        ? (e) => {
+                            e.stopPropagation();
+                            onOpenAnnotationPopover(ann, {
+                              clientX: e.clientX,
+                              clientY: e.clientY,
+                            });
+                          }
+                        : undefined
+                    }
+                    style={{
+                      left: `${Math.max(0, Math.min(1, r.x)) * 100}%`,
+                      top: `${Math.max(0, Math.min(1, r.y)) * 100}%`,
+                      width: `${Math.max(0.005, Math.min(1, r.width)) * 100}%`,
+                      height: `${Math.max(0.0055, Math.min(1, r.height)) * 100}%`,
+                    }}
+                    title={ann.note.trim() ? ann.note.trim() : ann.quote || '已保存高亮'}
+                    className={`pdf-annotation-rect absolute rounded-[2px] transition-colors ${
+                      isActive ? style.rectActive : style.rectIdle
+                    } ${panMode && !snipMode ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}`}
+                  />
+                ));
+              })}
             </div>
-          )}
+
+            {/* Outer-Margin Note Icons & Standalone Page-Level Notes */}
+            <div className="pointer-events-none absolute inset-0 z-[17]">
+              {marginIcons.map(({ ann, side, topPct, hasNote }) => {
+                const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
+                const isActive = ann.id === activeAnnotationId;
+                return (
+                  <button
+                    key={`ann-badge-${ann.id}`}
+                    type="button"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      onOpenAnnotationPopover(ann, {
+                        clientX: side === 'left' ? rect.right + 6 : rect.left - 6,
+                        clientY: rect.top + rect.height / 2,
+                      });
+                    }}
+                    style={{
+                      top: `${topPct}%`,
+                      ...(side === 'left'
+                        ? { left: placeOutsidePage ? '-24px' : '3px' }
+                        : { right: placeOutsidePage ? '-24px' : '3px' }),
+                    }}
+                    title={hasNote ? `笔记：${ann.note.trim()}` : ann.quote || '查看高亮标注'}
+                    aria-label={hasNote ? `查看或编辑笔记：${ann.note.trim()}` : '查看高亮标注'}
+                    className={`pointer-events-auto absolute inline-flex items-center justify-center w-[18px] h-[18px] rounded-md border shadow-sm opacity-85 hover:opacity-100 hover:scale-110 transition-all ${
+                      isActive ? style.badgeActive : style.badge
+                    }`}
+                  >
+                    {hasNote ? (
+                      <StickyNote className="w-2.5 h-2.5" />
+                    ) : (
+                      <Highlighter className="w-2.5 h-2.5" />
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* Standalone page-level notes / bookmarks (annotations without rects) */}
+              {showNoteIcons &&
+                pageAnnotations.some((ann) => !ann.rects || ann.rects.length === 0) && (
+                  <div className="pointer-events-auto absolute top-2 left-2 flex flex-wrap items-center gap-1 max-w-[75%]">
+                    {pageAnnotations
+                      .filter((ann) => !ann.rects || ann.rects.length === 0)
+                      .map((ann) => {
+                        const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
+                        const isActive = ann.id === activeAnnotationId;
+                        const label =
+                          ann.note.trim() ||
+                          ann.quote.trim() ||
+                          (ann.kind === 'bookmark' ? '页签' : '页级笔记');
+                        return (
+                          <div
+                            key={`ann-page-${ann.id}`}
+                            ref={(el) => registerAnnotationEl(ann.id, el)}
+                          >
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                onOpenAnnotationPopover(ann, {
+                                  clientX: rect.left + rect.width / 2,
+                                  clientY: rect.bottom + 6,
+                                });
+                              }}
+                              title={label}
+                              className={`inline-flex items-center gap-1 max-w-[180px] px-1.5 py-0.5 rounded-full border text-[10px] font-medium shadow-sm transition-all ${
+                                isActive ? style.badgeActive : style.badge
+                              }`}
+                            >
+                              {ann.kind === 'bookmark' ? (
+                                <Bookmark className="w-2.5 h-2.5 shrink-0" />
+                              ) : (
+                                <StickyNote className="w-2.5 h-2.5 shrink-0" />
+                              )}
+                              <span className="truncate">{label}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+            </div>
+          </>
+        );
+      })()}
+
+      {/* Region Snip Marquee Overlay */}
+      {snipBox && snipBox.width >= 2 && snipBox.height >= 2 && (
+        <div className="pointer-events-none absolute inset-0 z-[25] overflow-hidden rounded-sm">
+          <div
+            style={{
+              left: `${snipBox.x}px`,
+              top: `${snipBox.y}px`,
+              width: `${snipBox.width}px`,
+              height: `${snipBox.height}px`,
+              boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.22)',
+            }}
+            className="absolute border-2 border-indigo-500 bg-indigo-500/10 rounded-[2px]"
+          >
+            <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-indigo-600 text-white font-mono text-[10px] whitespace-nowrap shadow">
+              {Math.round(snipBox.width)} × {Math.round(snipBox.height)}
+            </span>
+          </div>
         </div>
       )}
 
@@ -1205,6 +1310,13 @@ export function PdfViewer({
   activeAnnotationId = null,
   onCreateAnnotation,
   onSelectAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  showNoteIcons: controlledShowNoteIcons,
+  onToggleNoteIcons,
+  onSnipToChat,
+  initialPage,
+  onCurrentPageChange,
 }: PdfViewerProps) {
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1218,7 +1330,34 @@ export function PdfViewer({
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
   const explainAbortRef = useRef<AbortController | null>(null);
   const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
+  const quickPopoverRef = useRef<HTMLDivElement | null>(null);
   const isSelectingInPdfRef = useRef(false);
+  const appliedInitialPageForPdfRef = useRef<string | null>(null);
+
+  const [internalShowNoteIcons, setInternalShowNoteIcons] = useState(true);
+  const effectiveShowNoteIcons = controlledShowNoteIcons ?? internalShowNoteIcons;
+  const handleToggleNoteIcons = useCallback(() => {
+    const next = !effectiveShowNoteIcons;
+    if (controlledShowNoteIcons === undefined) {
+      setInternalShowNoteIcons(next);
+    }
+    onToggleNoteIcons?.(next);
+  }, [controlledShowNoteIcons, effectiveShowNoteIcons, onToggleNoteIcons]);
+
+  const [snipMode, setSnipMode] = useState(false);
+  const [snipDraft, setSnipDraft] = useState<SnipDraftBox | null>(null);
+
+  const [quickPopover, setQuickPopover] = useState<{
+    annotationId: string;
+    left: number;
+    top: number;
+    editing: boolean;
+    noteDraft: string;
+    colorDraft: AnnotationColor;
+    saving: boolean;
+    deleting: boolean;
+    error: string | null;
+  } | null>(null);
 
   const [selectionMenu, setSelectionMenu] = useState<{
     text: string;
@@ -1571,12 +1710,81 @@ export function PdfViewer({
 
   const annotationsRef = useRef(annotations);
   annotationsRef.current = annotations;
-  const onSelectAnnotationRef = useRef(onSelectAnnotation);
-  onSelectAnnotationRef.current = onSelectAnnotation;
+  const onUpdateAnnotationRef = useRef(onUpdateAnnotation);
+  onUpdateAnnotationRef.current = onUpdateAnnotation;
+
+  const openAnnotationPopover = useCallback(
+    (ann: PaperAnnotation, anchorPoint: { clientX: number; clientY: number }) => {
+      const root = viewerRootRef.current;
+      if (!root) return;
+      const rootRect = root.getBoundingClientRect();
+      const popWidth = 288;
+      const popHeight = 230;
+      const rawLeft = anchorPoint.clientX - rootRect.left;
+      const rawTop = anchorPoint.clientY - rootRect.top;
+      const left = Math.min(
+        Math.max(12, rawLeft > rootRect.width * 0.55 ? rawLeft - popWidth - 8 : rawLeft + 8),
+        Math.max(12, rootRect.width - popWidth - 12)
+      );
+      const top = Math.min(
+        Math.max(48, rawTop - 24),
+        Math.max(48, rootRect.height - popHeight - 12)
+      );
+      setSelectionMenu(null);
+      setQuickPopover({
+        annotationId: ann.id,
+        left,
+        top,
+        editing: !ann.note.trim() && Boolean(onUpdateAnnotationRef.current),
+        noteDraft: ann.note,
+        colorDraft: ann.color,
+        saving: false,
+        deleting: false,
+        error: null,
+      });
+    },
+    []
+  );
+
+  // Close quick popover on outside click, Esc, or if annotation was deleted
+  useEffect(() => {
+    if (!quickPopover) return;
+    if (!annotations.some((a) => a.id === quickPopover.annotationId)) {
+      setQuickPopover(null);
+      return;
+    }
+    const onMouseDownOutside = (e: MouseEvent) => {
+      if (quickPopoverRef.current?.contains(e.target as Node)) return;
+      setQuickPopover(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQuickPopover(null);
+    };
+    window.addEventListener('mousedown', onMouseDownOutside, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDownOutside, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [quickPopover, annotations]);
+
+  // Cancel region snip mode on Esc
+  useEffect(() => {
+    if (!snipMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSnipMode(false);
+        setSnipDraft(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [snipMode]);
 
   const capturePdfSelection = useCallback(
     (clickPoint?: { clientX: number; clientY: number }) => {
-      if (interactionMode !== 'select') {
+      if (snipMode || interactionMode !== 'select') {
         setSelectionMenu(null);
         return;
       }
@@ -1589,8 +1797,8 @@ export function PdfViewer({
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
           setSelectionMenu(null);
-          // In select mode, a plain click inside a saved annotation rect still selects that annotation
-          if (clickPoint && onSelectAnnotationRef.current && annotationsRef.current.length > 0) {
+          // In select mode, a plain click inside a saved annotation rect opens its quick popover
+          if (clickPoint && annotationsRef.current.length > 0) {
             const hitEl = document.elementFromPoint(clickPoint.clientX, clickPoint.clientY);
             const hitPageEl =
               hitEl instanceof HTMLElement
@@ -1616,7 +1824,7 @@ export function PdfViewer({
                     )
                 );
                 if (matched) {
-                  onSelectAnnotationRef.current(matched);
+                  openAnnotationPopover(matched, clickPoint);
                 }
               }
             }
@@ -1689,7 +1897,7 @@ export function PdfViewer({
         });
       }, 20);
     },
-    [interactionMode]
+    [interactionMode, snipMode, openAnnotationPopover]
   );
 
   const handleViewportMouseUp = useCallback(
@@ -1864,6 +2072,92 @@ export function PdfViewer({
   }, [interactionMode, capturePageAnchorAt, commitGpuZoom, renderQueue]);
 
   const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea')) return;
+
+    // Region Snip mode: drag a box on any rendered PDF page canvas to send cropped image to Paper Chat
+    if (snipMode && e.button === 0 && onSnipToChat) {
+      const pageEl = target?.closest('[data-page-number]') as HTMLElement | null;
+      const pageNum = pageEl?.dataset.pageNumber
+        ? Number.parseInt(pageEl.dataset.pageNumber, 10)
+        : NaN;
+      if (!pageEl || !Number.isFinite(pageNum)) return;
+
+      if (isGpuZoomingRef.current) {
+        commitGpuZoom();
+      }
+
+      e.preventDefault();
+      const pageRect = pageEl.getBoundingClientRect();
+      const clampX = (cx: number) => Math.max(0, Math.min(pageRect.width, cx - pageRect.left));
+      const clampY = (cy: number) => Math.max(0, Math.min(pageRect.height, cy - pageRect.top));
+      const startX = clampX(e.clientX);
+      const startY = clampY(e.clientY);
+      let latestX = startX;
+      let latestY = startY;
+
+      setSnipDraft({ page: pageNum, startX, startY, curX: startX, curY: startY });
+
+      const onMove = (me: MouseEvent) => {
+        const liveRect = pageEl.getBoundingClientRect();
+        latestX = Math.max(0, Math.min(liveRect.width, me.clientX - liveRect.left));
+        latestY = Math.max(0, Math.min(liveRect.height, me.clientY - liveRect.top));
+        setSnipDraft({ page: pageNum, startX, startY, curX: latestX, curY: latestY });
+      };
+
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+
+        const x = Math.min(startX, latestX);
+        const y = Math.min(startY, latestY);
+        const w = Math.abs(latestX - startX);
+        const h = Math.abs(latestY - startY);
+        setSnipDraft(null);
+
+        if (w < 16 || h < 16) return;
+
+        const srcCanvas = pageEl.querySelector('canvas') as HTMLCanvasElement | null;
+        const liveRect = pageEl.getBoundingClientRect();
+        if (!srcCanvas || srcCanvas.width <= 0 || srcCanvas.height <= 0 || liveRect.width <= 0 || liveRect.height <= 0) {
+          return;
+        }
+
+        const scaleX = srcCanvas.width / liveRect.width;
+        const scaleY = srcCanvas.height / liveRect.height;
+        const sx = Math.max(0, Math.floor(x * scaleX));
+        const sy = Math.max(0, Math.floor(y * scaleY));
+        const sw = Math.max(1, Math.min(srcCanvas.width - sx, Math.ceil(w * scaleX)));
+        const sh = Math.max(1, Math.min(srcCanvas.height - sy, Math.ceil(h * scaleY)));
+
+        const maxSide = 1600;
+        const downscale = Math.max(sw, sh) > maxSide ? maxSide / Math.max(sw, sh) : 1;
+        const outW = Math.max(1, Math.round(sw * downscale));
+        const outH = Math.max(1, Math.round(sh * downscale));
+
+        const off = document.createElement('canvas');
+        off.width = outW;
+        off.height = outH;
+        const ctx = off.getContext('2d');
+        if (!ctx) return;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outW, outH);
+        ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+
+        let dataUrl = off.toDataURL('image/png');
+        if (dataUrl.length > 1_500_000) {
+          dataUrl = off.toDataURL('image/jpeg', 0.9);
+        }
+
+        setSnipMode(false);
+        onSnipToChat({ dataUrl, page: pageNum });
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      return;
+    }
+
     if (interactionMode === 'select' && e.button === 0) {
       isSelectingInPdfRef.current = true;
     }
@@ -1871,9 +2165,6 @@ export function PdfViewer({
       (interactionMode === 'pan' && e.button === 0) ||
       (interactionMode === 'select' && e.button === 1);
     if (!allowPan) return;
-
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input')) return;
 
     // If user starts panning while a GPU zoom hasn't committed yet, commit first so coordinates match
     if (isGpuZoomingRef.current) {
@@ -1958,6 +2249,10 @@ export function PdfViewer({
     setVisiblePages(new Set([1, 2]));
     setSearchHits([]);
     setActiveHitIdx(0);
+    setQuickPopover(null);
+    setSnipMode(false);
+    setSnipDraft(null);
+    appliedInitialPageForPdfRef.current = null;
     pageTextCacheRef.current.clear();
 
     const loadingTask = pdfjsLib.getDocument({
@@ -2178,6 +2473,30 @@ export function PdfViewer({
     }
   }, []);
 
+  // Restore per-paper initialPage once after PDF loads (unless an external jump target overrides)
+  useEffect(() => {
+    if (!pdfDoc || numPages <= 0) return;
+    if (appliedInitialPageForPdfRef.current === pdfUrl) return;
+    appliedInitialPageForPdfRef.current = pdfUrl;
+
+    if (initialPage && initialPage > 1 && !activeHighlight && !activeAnnotationId) {
+      const clamped = Math.max(1, Math.min(numPages, Math.floor(initialPage)));
+      setCurrentPage(clamped);
+      setPageInputValue(String(clamped));
+      const timer = window.setTimeout(() => {
+        pageElsRef.current.get(clamped)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+  }, [pdfDoc, numPages, pdfUrl, initialPage, activeHighlight, activeAnnotationId]);
+
+  // Persist currentPage changes back to parent only after initialPage restore has run
+  useEffect(() => {
+    if (!pdfDoc || numPages <= 0) return;
+    if (appliedInitialPageForPdfRef.current !== pdfUrl) return;
+    onCurrentPageChange?.(currentPage);
+  }, [currentPage, pdfDoc, numPages, pdfUrl, onCurrentPageChange]);
+
   const activeAnnotation = useMemo(
     () =>
       activeAnnotationId
@@ -2377,11 +2696,13 @@ export function PdfViewer({
           {/* Single-button Pan/Zoom <-> Select-Text Mode Toggle */}
           <button
             type="button"
-            onClick={() =>
-              setInteractionMode((prev) => (prev === 'pan' ? 'select' : 'pan'))
-            }
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors mr-1 whitespace-nowrap ${
-              interactionMode === 'select'
+            onClick={() => {
+              setSnipMode(false);
+              setSnipDraft(null);
+              setInteractionMode((prev) => (prev === 'pan' ? 'select' : 'pan'));
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+              !snipMode && interactionMode === 'select'
                 ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm hover:bg-indigo-700'
                 : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
             }`}
@@ -2405,6 +2726,52 @@ export function PdfViewer({
                 <span>拖拽</span>
               </>
             )}
+          </button>
+
+          {/* Region Snip -> AI Chat Button */}
+          {onSnipToChat && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMenu(null);
+                setQuickPopover(null);
+                setSnipDraft(null);
+                setSnipMode((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                snipMode
+                  ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm hover:bg-indigo-700'
+                  : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+              }`}
+              title={
+                snipMode
+                  ? '正在框选截图（拖拽框选图表/公式发给 AI 追问，按 Esc 取消）'
+                  : '截图提问：拖拽框选 PDF 图表/公式直接发送到论文追问'
+              }
+              aria-label="截图提问"
+            >
+              <Crop className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">{snipMode ? '框选中' : '截图提问'}</span>
+            </button>
+          )}
+
+          {/* Toggle PDF Outer-Margin Note Icons */}
+          <button
+            type="button"
+            onClick={handleToggleNoteIcons}
+            className={`p-1 rounded transition-colors ${
+              effectiveShowNoteIcons
+                ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15'
+                : 'text-ink-400 dark:text-slate-500 hover:bg-paper-100 dark:hover:bg-slate-800'
+            }`}
+            title={
+              effectiveShowNoteIcons
+                ? '隐藏 PDF 页边笔记图标（高亮仍保留）'
+                : '显示 PDF 页边笔记图标'
+            }
+            aria-label={effectiveShowNoteIcons ? '隐藏 PDF 页边笔记图标' : '显示 PDF 页边笔记图标'}
+          >
+            <StickyNote className="w-3.5 h-3.5" />
           </button>
 
           <button
@@ -2611,6 +2978,29 @@ export function PdfViewer({
         </div>
       )}
 
+      {/* Region Snip Hint Strip */}
+      {snipMode && (
+        <div className="shrink-0 bg-indigo-50/95 dark:bg-indigo-950/70 border-b border-indigo-200/80 dark:border-indigo-500/35 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-indigo-900 dark:text-indigo-200">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Crop className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span className="truncate">
+              在 PDF 页面上拖拽框选图表、表格或公式，松手后直接发送到「论文追问」
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSnipMode(false);
+              setSnipDraft(null);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-800 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-medium text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100/70 dark:hover:bg-slate-700 shrink-0"
+          >
+            <X className="w-3 h-3" />
+            <span>退出 (Esc)</span>
+          </button>
+        </div>
+      )}
+
       {/* Scrollable PDF Pages */}
       <div
         ref={scrollContainerRef}
@@ -2619,11 +3009,13 @@ export function PdfViewer({
         onMouseDown={handleViewportMouseDown}
         onMouseUp={handleViewportMouseUp}
         className={`flex-1 overflow-auto py-5 ${
-          interactionMode === 'pan'
-            ? isPanning
-              ? 'cursor-grabbing select-none'
-              : 'cursor-grab select-none'
-            : ''
+          snipMode
+            ? 'cursor-crosshair select-none'
+            : interactionMode === 'pan'
+              ? isPanning
+                ? 'cursor-grabbing select-none'
+                : 'cursor-grab select-none'
+              : ''
         }`}
       >
         {loading && (
@@ -2659,7 +3051,18 @@ export function PdfViewer({
                 zoom={zoom}
                 fitWidth={fitWidth}
                 defaultAspectRatio={defaultAspectRatio}
-                panMode={interactionMode === 'pan'}
+                panMode={interactionMode === 'pan' || snipMode}
+                snipMode={snipMode}
+                snipBox={
+                  snipDraft && snipDraft.page === pageNum
+                    ? {
+                        x: Math.min(snipDraft.startX, snipDraft.curX),
+                        y: Math.min(snipDraft.startY, snipDraft.curY),
+                        width: Math.abs(snipDraft.curX - snipDraft.startX),
+                        height: Math.abs(snipDraft.curY - snipDraft.startY),
+                      }
+                    : null
+                }
                 renderQueue={renderQueue}
                 pageHighlights={highlightsByPage.get(pageNum) ?? EMPTY_HIGHLIGHTS}
                 focusedBlockId={focusedBlock?.block_id ?? null}
@@ -2669,7 +3072,8 @@ export function PdfViewer({
                 highlightQuote={activeHighlight?.quote}
                 pageAnnotations={annotationsByPage.get(pageNum) ?? EMPTY_ANNOTATIONS}
                 activeAnnotationId={activeAnnotationId}
-                onSelectAnnotation={onSelectAnnotation}
+                showNoteIcons={effectiveShowNoteIcons}
+                onOpenAnnotationPopover={openAnnotationPopover}
                 searchQuery={searchOpen ? searchQuery : ''}
                 activeSearchHitIndexInPage={
                   activeSearchHit && activeSearchHit.page === pageNum
@@ -2685,6 +3089,308 @@ export function PdfViewer({
           </div>
         )}
       </div>
+
+      {/* Margin Note Quick-Preview / Quick-Edit Popover */}
+      {quickPopover && (() => {
+        const ann = annotations.find((a) => a.id === quickPopover.annotationId);
+        if (!ann) return null;
+        const colorCfg = ANNOTATION_STYLE_MAP[quickPopover.colorDraft] ?? ANNOTATION_STYLE_MAP.yellow;
+        return (
+          <div
+            ref={quickPopoverRef}
+            style={{
+              left: `${quickPopover.left}px`,
+              top: `${quickPopover.top}px`,
+            }}
+            className="absolute z-40 w-[288px] max-w-[calc(100%-24px)] rounded-xl border border-paper-300/95 dark:border-slate-700 bg-white/98 dark:bg-slate-900/98 backdrop-blur-md shadow-2xl shadow-ink-900/20 dark:shadow-black/60 overflow-hidden text-xs"
+          >
+            {/* Header */}
+            <div className="px-3 py-2 border-b border-paper-200/80 dark:border-slate-800 bg-paper-50/85 dark:bg-slate-800/70 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${colorCfg.swatch}`} />
+                <span className="font-mono text-[10.5px] font-semibold text-ink-600 dark:text-slate-300">
+                  P.{ann.page}
+                </span>
+                <span className="text-[11px] font-medium text-ink-500 dark:text-slate-400 truncate">
+                  {ann.note.trim() ? '批注笔记' : ann.kind === 'bookmark' ? '页签' : '高亮摘录'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {onSelectAnnotation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickPopover(null);
+                      onSelectAnnotation(ann);
+                    }}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors"
+                    title="跳转到右侧批注笔记栏查看"
+                  >
+                    <span>在笔记栏查看</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setQuickPopover(null)}
+                  className="p-0.5 rounded text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-200/70 dark:hover:bg-slate-700"
+                  aria-label="关闭笔记浮窗"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div className="p-3 space-y-2.5">
+              {ann.quote.trim() && (
+                <blockquote className="pl-2.5 border-l-2 border-amber-400/80 text-[11.5px] text-ink-500 dark:text-slate-400 italic leading-relaxed line-clamp-3 break-words">
+                  “{ann.quote.trim()}”
+                </blockquote>
+              )}
+
+              {quickPopover.editing && onUpdateAnnotation ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] text-ink-500 dark:text-slate-400">颜色</span>
+                    {ANNOTATION_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        disabled={quickPopover.saving}
+                        onClick={() =>
+                          setQuickPopover((prev) => (prev ? { ...prev, colorDraft: c.id } : null))
+                        }
+                        title={c.label}
+                        aria-label={`切换为${c.label}`}
+                        className={`w-4 h-4 rounded-full border transition-transform ${c.swatch} ${
+                          quickPopover.colorDraft === c.id
+                            ? 'ring-2 ring-offset-1 ring-ink-700 dark:ring-slate-200 dark:ring-offset-slate-900 scale-110'
+                            : 'opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    autoFocus
+                    disabled={quickPopover.saving}
+                    value={quickPopover.noteDraft}
+                    onChange={(e) =>
+                      setQuickPopover((prev) =>
+                        prev ? { ...prev, noteDraft: e.target.value, error: null } : null
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        const nextNote = quickPopover.noteDraft.trim();
+                        const nextColor = quickPopover.colorDraft;
+                        setQuickPopover((prev) => (prev ? { ...prev, saving: true, error: null } : null));
+                        Promise.resolve(
+                          onUpdateAnnotation(ann.id, { note: nextNote, color: nextColor })
+                        )
+                          .then(() => {
+                            setQuickPopover((prev) =>
+                              prev ? { ...prev, saving: false, editing: false } : null
+                            );
+                          })
+                          .catch((err) => {
+                            setQuickPopover((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    saving: false,
+                                    error: err instanceof Error ? err.message : '保存失败',
+                                  }
+                                : null
+                            );
+                          });
+                      }
+                    }}
+                    placeholder="添加或编辑笔记（Ctrl+Enter 保存）..."
+                    className="w-full rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50/70 dark:bg-slate-800/80 px-2.5 py-1.5 text-[12px] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/35 resize-none"
+                  />
+                  {quickPopover.error && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400">{quickPopover.error}</p>
+                  )}
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      disabled={quickPopover.saving}
+                      onClick={() =>
+                        setQuickPopover((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                editing: false,
+                                noteDraft: ann.note,
+                                colorDraft: ann.color,
+                                error: null,
+                              }
+                            : null
+                        )
+                      }
+                      className="px-2 py-1 rounded-md text-[11px] text-ink-500 dark:text-slate-400 hover:bg-paper-100 dark:hover:bg-slate-800"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={quickPopover.saving}
+                      onClick={() => {
+                        const nextNote = quickPopover.noteDraft.trim();
+                        const nextColor = quickPopover.colorDraft;
+                        setQuickPopover((prev) => (prev ? { ...prev, saving: true, error: null } : null));
+                        Promise.resolve(
+                          onUpdateAnnotation(ann.id, { note: nextNote, color: nextColor })
+                        )
+                          .then(() => {
+                            setQuickPopover((prev) =>
+                              prev ? { ...prev, saving: false, editing: false } : null
+                            );
+                          })
+                          .catch((err) => {
+                            setQuickPopover((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    saving: false,
+                                    error: err instanceof Error ? err.message : '保存失败',
+                                  }
+                                : null
+                            );
+                          });
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium disabled:opacity-50"
+                    >
+                      {quickPopover.saving && <Loader2 className="w-3 h-3 animate-spin" />}
+                      <span>保存</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {ann.note.trim() ? (
+                    <p className="text-[12.5px] leading-[1.65] text-ink-800 dark:text-slate-200 whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                      {ann.note.trim()}
+                    </p>
+                  ) : (
+                    <p className="text-[11.5px] text-ink-400 dark:text-slate-500">
+                      暂无笔记内容，点击下方可补充批注。
+                    </p>
+                  )}
+
+                  {quickPopover.error && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400">{quickPopover.error}</p>
+                  )}
+
+                  <div className="pt-1.5 border-t border-paper-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      {onUpdateAnnotation &&
+                        ANNOTATION_COLORS.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            disabled={quickPopover.saving || quickPopover.deleting}
+                            onClick={() => {
+                              if (c.id === ann.color) return;
+                              setQuickPopover((prev) =>
+                                prev ? { ...prev, colorDraft: c.id, saving: true, error: null } : null
+                              );
+                              Promise.resolve(onUpdateAnnotation(ann.id, { color: c.id }))
+                                .then(() => {
+                                  setQuickPopover((prev) =>
+                                    prev ? { ...prev, saving: false } : null
+                                  );
+                                })
+                                .catch((err) => {
+                                  setQuickPopover((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          colorDraft: ann.color,
+                                          saving: false,
+                                          error: err instanceof Error ? err.message : '更新颜色失败',
+                                        }
+                                      : null
+                                  );
+                                });
+                            }}
+                            title={`切换为${c.label}`}
+                            className={`w-3.5 h-3.5 rounded-full border transition-transform ${c.swatch} ${
+                              ann.color === c.id
+                                ? 'ring-2 ring-offset-1 ring-ink-700 dark:ring-slate-200 dark:ring-offset-slate-900 scale-110'
+                                : 'opacity-70 hover:opacity-100'
+                            }`}
+                          />
+                        ))}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {onUpdateAnnotation && (
+                        <button
+                          type="button"
+                          disabled={quickPopover.deleting}
+                          onClick={() =>
+                            setQuickPopover((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    editing: true,
+                                    noteDraft: ann.note,
+                                    colorDraft: ann.color,
+                                    error: null,
+                                  }
+                                : null
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>编辑</span>
+                        </button>
+                      )}
+                      {onDeleteAnnotation && (
+                        <button
+                          type="button"
+                          disabled={quickPopover.deleting}
+                          onClick={() => {
+                            setQuickPopover((prev) =>
+                              prev ? { ...prev, deleting: true, error: null } : null
+                            );
+                            Promise.resolve(onDeleteAnnotation(ann.id))
+                              .then(() => setQuickPopover(null))
+                              .catch((err) => {
+                                setQuickPopover((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        deleting: false,
+                                        error: err instanceof Error ? err.message : '删除失败',
+                                      }
+                                    : null
+                                );
+                              });
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors disabled:opacity-50"
+                        >
+                          {quickPopover.deleting ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3 h-3" />
+                          )}
+                          <span>删除</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Floating Selection Mini-Toolbar & Inline Highlight/Note Composer */}
       {selectionMenu && (

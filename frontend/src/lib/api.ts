@@ -23,6 +23,7 @@ import type {
   PaperChatRequest,
   PaperChatResponse,
   PaperDetailResponse,
+  PaperFolder,
   PaperListItem,
   PaperMetaUpdateRequest,
   PaperModeUpdateResponse,
@@ -397,6 +398,74 @@ export async function updatePaperMeta(
   return (await res.json()) as PaperListItem;
 }
 
+export async function listFolders(): Promise<PaperFolder[]> {
+  const res = await safeFetch('/api/folders');
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '获取文件夹列表失败'));
+  }
+  return (await res.json()) as PaperFolder[];
+}
+
+export async function createFolder(payload: {
+  name: string;
+  color?: string;
+}): Promise<PaperFolder> {
+  const res = await safeFetch('/api/folders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: payload.name.trim(),
+      color: payload.color ?? 'slate',
+    }),
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '新建文件夹失败'));
+  }
+  return (await res.json()) as PaperFolder;
+}
+
+export async function updateFolder(
+  folderId: string,
+  payload: { name?: string; color?: string; sort_order?: number }
+): Promise<PaperFolder> {
+  const res = await safeFetch(`/api/folders/${encodeURIComponent(folderId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '更新文件夹失败'));
+  }
+  return (await res.json()) as PaperFolder;
+}
+
+export async function deleteFolder(folderId: string): Promise<void> {
+  const res = await safeFetch(`/api/folders/${encodeURIComponent(folderId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '删除文件夹失败'));
+  }
+}
+
+export async function batchAssignPaperFolder(
+  paperIds: string[],
+  folderId: string | null
+): Promise<{ updated: number; folder_id: string | null }> {
+  const res = await safeFetch('/api/papers/batch-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      paper_ids: paperIds,
+      folder_id: folderId,
+    }),
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '批量移动论文文件夹失败'));
+  }
+  return (await res.json()) as { updated: number; folder_id: string | null };
+}
+
 export async function setPaperSurveyMode(
   paperId: string,
   surveyMode: boolean
@@ -557,6 +626,7 @@ export async function chatWithPaper(
       history: payload.history,
       session_id: payload.session_id ?? null,
       use_vision: payload.use_vision ?? isEffectiveVisionEnabled(settings),
+      images: payload.images ?? [],
     }),
     signal,
   });
