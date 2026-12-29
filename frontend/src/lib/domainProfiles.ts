@@ -504,6 +504,29 @@ export function getEffectiveUiProfile(
   if (!isSurveyPaperType(paperType)) {
     return base;
   }
+  const isHumanitiesOrSocial = base.id === 'econ_social' || base.id === 'general';
+  const surveyDiffTags: Record<DiffTag, { label: string; desc: string }> = isHumanitiesOrSocial
+    ? {
+        proposed: { label: '核心/前沿方向', desc: '该领域的主流核心议题或新兴前沿研究方向' },
+        modified: {
+          label: '拓展/细分分支',
+          desc: '在既有框架基础上延伸、细分或针对特定场景展开的研究分支',
+        },
+        backbone: { label: '基础/经典脉络', desc: '该领域的奠基理论、经典范式或早期基础研究' },
+        loss: { label: '核心争议/瓶颈', desc: '领域评测标准、治理挑战、关键瓶颈或共性局限' },
+        io: { label: '研究范围/目标', desc: '综述界定的核心问题域、研究对象或治理目标' },
+      }
+    : {
+        proposed: { label: '前沿/主流方向', desc: '当前主流研究范式或新兴前沿技术方向' },
+        modified: {
+          label: '演进/拓展分支',
+          desc: '在既有范式基础上演进优化、方法拓展或面向特定约束的衍生分支',
+        },
+        backbone: { label: '经典/早期范式', desc: '该领域的奠基工作、传统方法或早期范式' },
+        loss: { label: '评测基准/瓶颈', desc: '核心评测基准、关键指标体系或共性瓶颈挑战' },
+        io: { label: '研究范围/目标', desc: '综述界定的核心问题域、应用场景或研究目标' },
+      };
+
   return {
     ...base,
     isAiCs: false,
@@ -518,13 +541,7 @@ export function getEffectiveUiProfile(
       editPlaceholder: '例如：补充遗漏的技术流派分支 / 调整范式演进层级 / 补充流派对比关联边',
       nodeUnitLabel: '分支',
       shapeStripTitle: '覆盖范围 → 核心特征',
-      diffTags: {
-        proposed: { label: '前沿/主流路线', desc: '当前主流研究范式或新兴前沿技术方向' },
-        modified: { label: '混合/改进分支', desc: '融合多类思想或在经典范式上演进改进的分支' },
-        backbone: { label: '经典/早期范式', desc: '该领域的奠基工作、传统方法或早期范式' },
-        loss: { label: '评测基准/瓶颈', desc: '核心评测基准、关键指标体系或共性瓶颈挑战' },
-        io: { label: '研究范围/目标', desc: '综述界定的核心问题域、应用场景或研究目标' },
-      },
+      diffTags: surveyDiffTags,
       edgeLegends: {
         flow: '分类细分 / 演进脉络',
         skip: '范式融合 / 跨代借鉴',

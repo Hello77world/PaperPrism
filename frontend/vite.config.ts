@@ -102,25 +102,48 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
-    include: ['pdfjs-dist'],
+    include: ['react', 'react-dom', 'lucide-react', 'pdfjs-dist'],
   },
   build: {
+    target: 'es2022',
+    modulePreload: {
+      polyfill: false,
+    },
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/pdfjs-dist') || id.includes('node_modules\\pdfjs-dist')) {
-            return 'vendor-pdfjs';
+          // Keep CSS modules out of JS vendor chunks so lazy CSS imports never pull heavy JS bundles
+          if (id.endsWith('.css')) {
+            return undefined;
           }
-          if (id.includes('node_modules/@xyflow') || id.includes('node_modules\\@xyflow')) {
-            return 'vendor-xyflow';
-          }
-          if (id.includes('node_modules/katex') || id.includes('node_modules\\katex')) {
-            return 'vendor-katex';
+          const norm = id.replace(/\\/g, '/');
+          if (!norm.includes('/node_modules/')) {
+            return undefined;
           }
           if (
-            id.includes('node_modules/lucide-react') ||
-            id.includes('node_modules\\lucide-react')
+            norm.includes('/node_modules/react/') ||
+            norm.includes('/node_modules/react-dom/') ||
+            norm.includes('/node_modules/scheduler/')
           ) {
+            return 'vendor-react';
+          }
+          if (norm.includes('/node_modules/pdfjs-dist/')) {
+            return 'vendor-pdfjs';
+          }
+          if (norm.includes('/node_modules/@xyflow/')) {
+            return 'vendor-xyflow';
+          }
+          if (
+            norm.includes('/node_modules/dagre/') ||
+            norm.includes('/node_modules/graphlib/') ||
+            norm.includes('/node_modules/lodash/')
+          ) {
+            return 'vendor-dagre';
+          }
+          if (norm.includes('/node_modules/katex/')) {
+            return 'vendor-katex';
+          }
+          if (norm.includes('/node_modules/lucide-react/')) {
             return 'vendor-icons';
           }
           return undefined;

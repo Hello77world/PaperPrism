@@ -6,6 +6,7 @@ import type {
   LlmProvider,
   LlmSettings,
   ReasoningEffort,
+  RemoteModelItem,
 } from '../types';
 import { isValidDomainPreset } from './domainProfiles';
 
@@ -118,12 +119,12 @@ export const PROVIDER_PRESETS: Record<LlmProvider, ProviderPreset> = {
     provider: 'deepseek',
     name: 'DeepSeek API',
     shortName: 'DeepSeek',
-    badge: '高性价比 · 纯文本精解析',
-    tagline: '长文与数学公式推导极强，自动以纯文本结构化解析',
+    badge: '高性价比 · 支持 V4 多模态',
+    tagline: '长文与数学公式推导极强，V4.1 Flash 等多模态模型支持视觉增强',
     defaultBaseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     defaultUseVision: false,
-    visionSupported: false,
+    visionSupported: true,
   },
   openai_compatible: {
     provider: 'openai_compatible',
@@ -138,23 +139,227 @@ export const PROVIDER_PRESETS: Record<LlmProvider, ProviderPreset> = {
   },
 };
 
-export const REASONING_EFFORT_OPTIONS: {
-  value: ReasoningEffort;
+export type VisionSupportState = true | false | null;
+
+/**
+ * Infer whether a model supports multimodal vision (image_url) input:
+ * - `true`: known vision-capable model (e.g. Gemini, DeepSeek V4.1 Flash / V4* / VL, GPT-4o/4.1/5, Claude 3/4, Qwen-VL, GLM-V)
+ * - `false`: known text-only model (e.g. deepseek-chat, deepseek-reasoner, deepseek-v3/r1, embeddings)
+ * - `null`: unknown / custom model (user may toggle freely; backend auto-falls back to text-only if rejected)
+ */
+export function inferModelSupportsVision(
+  provider: LlmProvider,
+  model: string,
+  remoteModel?: RemoteModelItem | null
+): VisionSupportState {
+  if (remoteModel?.supports_vision === true) {
+    return true;
+  }
+
+  const low = (model || '').trim().toLowerCase();
+  if (!low) {
+    return provider === 'gemini' ? true : null;
+  }
+
+  if (
+    low.includes('embedding') ||
+    low.includes('aqa') ||
+    low.includes('whisper') ||
+    low.includes('tts') ||
+    low.includes('rerank') ||
+    low.includes('bge-') ||
+    low.includes('moderation')
+  ) {
+    return false;
+  }
+
+  if (provider === 'deepseek' || low.includes('deepseek') || low.includes('janus')) {
+    if (
+      /deepseek[-_/ ]?(v?4(\.\d+)?|flash|vl\d*|vision|omni)/.test(low) ||
+      low.includes('janus') ||
+      (low.includes('deepseek') &&
+        (low.includes('v4') ||
+          low.includes('vl') ||
+          low.includes('vision') ||
+          low.includes('omni') ||
+          low.includes('multimodal')))
+    ) {
+      return true;
+    }
+    if (/deepseek[-_/ ]?(chat|reasoner|r1|v3|v2|coder|math|llm)/.test(low)) {
+      return false;
+    }
+    return null;
+  }
+
+  if (provider === 'gemini' || low.includes('gemini')) {
+    return true;
+  }
+
+  if (
+    low.includes('gpt-3.5') ||
+    low.includes('o1-mini') ||
+    low.includes('o1-preview') ||
+    low.includes('o3-mini') ||
+    low.includes('codestral') ||
+    low.includes('qwen-coder') ||
+    low.includes('qwen2.5-coder') ||
+    low.includes('qwen3-coder') ||
+    low.includes('qwq') ||
+    low.includes('text-davinci')
+  ) {
+    return false;
+  }
+
+  const visionTokens = [
+    'vision',
+    'multimodal',
+    'gpt-4o',
+    'gpt-4.1',
+    'gpt-4.5',
+    'gpt-4-turbo',
+    'gpt-5',
+    'chatgpt-4o',
+    'claude-3',
+    'claude-4',
+    'claude-sonnet-4',
+    'claude-opus-4',
+    'claude-haiku-4',
+    'glm-4v',
+    'glm-4.1v',
+    'glm-4.5v',
+    'glm-4.6v',
+    'glm-4.7v',
+    'glm-5v',
+    'qwen-vl',
+    'qwen2-vl',
+    'qwen2.5-vl',
+    'qwen3-vl',
+    'kimi-vl',
+    'kimi-k2.5',
+    '-vl',
+    '_vl',
+    'qvq',
+    'omni',
+    'pixtral',
+    'llava',
+    'internvl',
+    'minicpm-v',
+    'llama-3.2-vision',
+    'llama-4',
+    'gemma-3',
+    'mistral-small-3.1',
+    'step-1v',
+    'yi-vision',
+    'doubao-vision',
+    'doubao-1.5-vision',
+    'o4',
+  ];
+  if (visionTokens.some((tok) => low.includes(tok)) || /(^|[/-])(o1|o3)([-.\b]|$)/.test(low)) {
+    return true;
+  }
+
+  return null;
+}
+
+/**
+ * Resolve whether Vision Enhancement is effectively enabled for the active settings.
+ * Only known text-only official DeepSeek models (e.g. deepseek-chat / deepseek-reasoner) are forced off;
+ * DeepSeek multimodal models (e.g. deepseek-v4.1-flash) and all custom API models respect the user's toggle.
+ */
+export function isEffectiveVisionEnabled(
+  settings: Pick<LlmSettings, 'provider' | 'model' | 'useVision'>,
+  remoteModel?: RemoteModelItem | null
+): boolean {
+  if (!settings.useVision) return false;
+  if (settings.provider === 'deepseek') {
+    return inferModelSupportsVision(settings.provider, settings.model, remoteModel) !== false;
+  }
+  return true;
+}
+
+export interface ReasoningEffortPresetOption {
+  value: string;
   label: string;
   shortLabel: string;
-}[] = [
-  { value: 'off', label: '关闭 (Off)', shortLabel: '关闭' },
-  { value: 'low', label: '低 (Low)', shortLabel: '低' },
-  { value: 'medium', label: '中 (Medium)', shortLabel: '中' },
-  { value: 'high', label: '高 (High)', shortLabel: '高' },
+  description: string;
+}
+
+export const REASONING_EFFORT_PRESETS: ReasoningEffortPresetOption[] = [
+  { value: 'default', label: '模型默认', shortLabel: '默认', description: '不传参数，遵循模型原生默认行为' },
+  { value: 'off', label: '关闭', shortLabel: '关闭', description: '关闭思考（off / disabled）' },
+  { value: 'minimal', label: '极低', shortLabel: '极低', description: 'minimal 档位' },
+  { value: 'low', label: '低', shortLabel: '低', description: 'low 档位' },
+  { value: 'medium', label: '中', shortLabel: '中', description: 'medium 档位' },
+  { value: 'high', label: '高', shortLabel: '高', description: 'high 档位' },
+  { value: 'xhigh', label: '极高', shortLabel: '极高', description: 'xhigh 档位' },
 ];
+
+export const REASONING_EFFORT_OPTIONS = REASONING_EFFORT_PRESETS;
+
+const CANONICAL_REASONING_EFFORTS = new Set([
+  'off',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+export function normalizeReasoningEffort(raw: unknown): ReasoningEffort {
+  if (typeof raw !== 'string') return 'medium';
+  const cleaned = raw.replace(/[\r\n\t]+/g, '').trim().slice(0, 64);
+  if (!cleaned) return 'default' as ReasoningEffort;
+  const lower = cleaned.toLowerCase();
+  if (lower === 'default' || lower === 'auto' || lower === 'model_default' || lower === 'unset') {
+    return 'default' as ReasoningEffort;
+  }
+  if (CANONICAL_REASONING_EFFORTS.has(lower)) {
+    return lower as ReasoningEffort;
+  }
+  return cleaned as ReasoningEffort;
+}
+
+export function isPresetReasoningEffort(effort: string): boolean {
+  return REASONING_EFFORT_PRESETS.some((opt) => opt.value === effort);
+}
+
+export function formatReasoningEffortLabel(val?: string | null): string {
+  if (val == null) return '模型默认 (不传)';
+  const norm = val.trim();
+  if (!norm) return '模型默认 (不传)';
+  switch (norm.toLowerCase()) {
+    case 'default':
+    case 'auto':
+    case 'model_default':
+      return '模型默认 (不传)';
+    case 'off':
+      return '关闭 (off)';
+    case 'none':
+      return '无思考 (none)';
+    case 'minimal':
+      return '极低 (minimal)';
+    case 'low':
+      return '低 (low)';
+    case 'medium':
+      return '中 (medium)';
+    case 'high':
+      return '高 (high)';
+    case 'xhigh':
+      return '极高 (xhigh)';
+    case 'max':
+      return '最大 (max)';
+    case 'fallback_default':
+      return '已降级为模型默认';
+    default:
+      return `自定义 (${norm})`;
+  }
+}
 
 function isValidProvider(v: unknown): v is LlmProvider {
   return v === 'gemini' || v === 'deepseek' || v === 'openai_compatible';
-}
-
-function isValidEffort(v: unknown): v is ReasoningEffort {
-  return v === 'off' || v === 'low' || v === 'medium' || v === 'high';
 }
 
 export function createDefaultProfile(provider: LlmProvider): ProviderProfile {
@@ -184,20 +389,23 @@ function sanitizeProfile(provider: LlmProvider, raw: Partial<ProviderProfile> | 
   if (!raw || typeof raw !== 'object') {
     return createDefaultProfile(provider);
   }
+  const model = typeof raw.model === 'string' ? raw.model : preset.defaultModel;
+  const visionCap = inferModelSupportsVision(provider, model);
+  const rawVision =
+    typeof raw.useVision === 'boolean'
+      ? raw.useVision
+      : visionCap !== null
+        ? visionCap
+        : preset.defaultUseVision;
   return {
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     baseUrl:
       typeof raw.baseUrl === 'string' && raw.baseUrl.trim()
         ? raw.baseUrl
         : preset.defaultBaseUrl,
-    model: typeof raw.model === 'string' ? raw.model : preset.defaultModel,
-    useVision:
-      provider === 'deepseek'
-        ? false
-        : typeof raw.useVision === 'boolean'
-          ? raw.useVision
-          : preset.defaultUseVision,
-    reasoningEffort: isValidEffort(raw.reasoningEffort) ? raw.reasoningEffort : 'medium',
+    model,
+    useVision: provider === 'deepseek' && visionCap === false ? false : rawVision,
+    reasoningEffort: normalizeReasoningEffort(raw.reasoningEffort),
   };
 }
 
@@ -529,8 +737,12 @@ export function profileToLlmSettings(
     apiKey: profile.apiKey,
     baseUrl: profile.baseUrl,
     model: profile.model,
-    useVision: provider === 'deepseek' ? false : profile.useVision,
-    reasoningEffort: profile.reasoningEffort || 'medium',
+    useVision: isEffectiveVisionEnabled({
+      provider,
+      model: profile.model,
+      useVision: profile.useVision,
+    }),
+    reasoningEffort: normalizeReasoningEffort(profile.reasoningEffort),
   };
 }
 
@@ -594,14 +806,18 @@ export function saveDefaultDomainPreset(preset: DomainPreset): void {
 }
 
 export function buildLlmHeaders(settings: LlmSettings): Record<string, string> {
-  return {
+  const effort = normalizeReasoningEffort(settings.reasoningEffort);
+  const headers: Record<string, string> = {
     'X-LLM-Provider': settings.provider,
     'X-LLM-Api-Key': settings.apiKey.trim(),
     'X-LLM-Base-Url': settings.baseUrl.trim(),
     'X-LLM-Model': settings.model.trim(),
-    'X-LLM-Use-Vision': settings.useVision ? 'true' : 'false',
-    'X-LLM-Reasoning-Effort': settings.reasoningEffort || 'medium',
+    'X-LLM-Use-Vision': isEffectiveVisionEnabled(settings) ? 'true' : 'false',
   };
+  if (effort && effort !== ('default' as ReasoningEffort)) {
+    headers['X-LLM-Reasoning-Effort'] = effort;
+  }
+  return headers;
 }
 
 /**

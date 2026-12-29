@@ -67,12 +67,22 @@
 /* PDF.js v4 TextLayer selectable overlay */
 .pdf-text-layer {
   position: absolute;
+  text-align: initial;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
+  opacity: 1;
   line-height: 1;
+  -webkit-text-size-adjust: none;
   text-size-adjust: none;
   forced-color-adjust: none;
   transform-origin: 0 0;
+  caret-color: CanvasText;
+  /* Match canvas.measureText metrics so DOM glyphs stay aligned with PDF canvas */
+  text-rendering: auto;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  letter-spacing: normal;
+  word-spacing: normal;
   z-index: 5;
   user-select: text;
   -webkit-user-select: text;
@@ -86,14 +96,47 @@
   transform-origin: 0% 0%;
 }
 
+.pdf-text-layer > :not(.markedContent),
+.pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+}
+
+.pdf-text-layer span.markedContent {
+  top: 0;
+  height: 0;
+}
+
 .pdf-text-layer span::selection,
 .pdf-text-layer ::selection {
   background: rgba(79, 70, 229, 0.25);
   color: transparent;
 }
 
+.pdf-text-layer br::selection {
+  background: transparent;
+}
+
 .pdf-text-layer .markedContent {
   display: contents;
+}
+
+.hiddenCanvasElement {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* Saved PDF annotation highlight blending */
+.pdf-annotation-rect {
+  mix-blend-mode: multiply;
+}
+
+html.dark .pdf-annotation-rect,
+html[data-theme='dark'] .pdf-annotation-rect {
+  mix-blend-mode: multiply;
 }
 
 /* Subtle archival scrollbars (light & high-visibility dark) */
@@ -203,4 +246,26 @@ html.dark .react-flow__minimap,
 html[data-theme='dark'] .react-flow__minimap {
   border-color: #334155 !important;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* React Flow GPU compositing & zero-jank pan/zoom hints */
+.react-flow__viewport {
+  will-change: transform;
+}
+
+.react-flow__node {
+  contain: layout style;
+}
+
+.rf-interacting .react-flow__edge-path {
+  animation-play-state: paused !important;
+}
+
+.rf-interacting .rf-edge-label {
+  pointer-events: none !important;
+  transition: none !important;
+}
+
+.rf-interacting .react-flow__node > div {
+  transition: none !important;
 }

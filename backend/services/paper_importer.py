@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import ipaddress
 import re
@@ -186,7 +187,7 @@ async def _safe_download_pdf(
     max_bytes: int = MAX_PDF_BYTES,
 ) -> tuple[bytes, str]:
     """Download PDF bytes from a validated public URL with manual SSRF-checked redirects and size/magic caps."""
-    current_url = validate_public_http_url(url)
+    current_url = await asyncio.to_thread(validate_public_http_url, url)
     headers = {
         "User-Agent": _USER_AGENT,
         "Accept": "application/pdf,application/octet-stream;q=0.9,*/*;q=0.8",
@@ -197,7 +198,7 @@ async def _safe_download_pdf(
             if await _is_cancelled(cancel_check):
                 raise ImportCancelledError("已取消在线论文导入。")
 
-            validate_public_http_url(current_url)
+            await asyncio.to_thread(validate_public_http_url, current_url)
             async with client.stream("GET", current_url, headers=headers) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
                     location = resp.headers.get("location")
@@ -251,7 +252,7 @@ async def _query_openalex_work(
 
     encoded = quote(work_identifier, safe=":/")
     api_url = f"https://api.openalex.org/works/{encoded}"
-    validate_public_http_url(api_url)
+    await asyncio.to_thread(validate_public_http_url, api_url)
 
     async with httpx.AsyncClient(follow_redirects=True, timeout=25.0) as client:
         resp = await client.get(
@@ -578,7 +579,7 @@ async def _import_from_direct_pdf_url(
     *,
     cancel_check: Callable[[], Awaitable[bool] | bool] | None = None,
 ) -> ImportedPaper:
-    validated_url = validate_public_http_url(url)
+    validated_url = await asyncio.to_thread(validate_public_http_url, url)
     try:
         pdf_bytes, final_url = await _safe_download_pdf(
             validated_url,

@@ -54,6 +54,16 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str | bool]] = {
     },
 }
 
+REASONING_EFFORT_PRESETS: tuple[str, ...] = (
+    "default",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+
 
 def get_env_api_key(provider: str) -> str:
     p = (provider or "").strip().lower()
@@ -76,6 +86,7 @@ __all__ = [
     "BACKEND_DIR",
     "PROJECT_ROOT",
     "PROVIDER_DEFAULTS",
+    "REASONING_EFFORT_PRESETS",
     "ensure_data_dirs",
     "get_assets_dir",
     "get_data_dir",

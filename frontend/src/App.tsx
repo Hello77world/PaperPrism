@@ -10,9 +10,12 @@ import {
   LayoutPanelTop,
   Loader2,
   MessageSquareText,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   RefreshCw,
   ScanEye,
+  StickyNote,
   X,
 } from 'lucide-react';
 import type {
@@ -36,8 +39,13 @@ import type {
   InteractionUsageStats,
   LlmSettings,
   PaperAnalysisResult,
+  PaperAnalysisTaskState,
+  PaperAnnotation,
+  PaperAnnotationCreateRequest,
+  PaperAnnotationUpdateRequest,
   PaperDetailResponse,
   PaperListItem,
+  PaperUploadResponse,
   PartialPaperAnalysis,
   RevisePaperRequest,
   RevisePaperResponse,
@@ -46,13 +54,18 @@ import type {
 } from './types';
 import {
   analyzePaperStream,
+  cancelPaperAnalysis,
+  createPaperAnnotation,
   deletePaper,
+  deletePaperAnnotation,
   estimatePaperCost,
   fetchAccountBalance,
   getHealth,
+  getPaperAnnotations,
   getPaperDetail,
   getPaperPdfUrl,
   importPaperByUrl,
+  listActiveAnalysisTasks,
   listDemoPapers,
   listPapers,
   normalizeErrorDiagnostic,
@@ -60,12 +73,15 @@ import {
   revisePaper,
   setPaperSurveyMode,
   undoPaperRevision,
+  updatePaperAnnotation,
   updatePaperMeta,
   uploadPaper,
 } from './lib/api';
 import {
   formatProviderModelLabel,
+  formatReasoningEffortLabel,
   hydrateSettingsFromSecureStorage,
+  isEffectiveVisionEnabled,
   loadDefaultDomainPreset,
   loadGraphSettings,
   loadLlmSettings,
@@ -105,6 +121,9 @@ const TermDrawer = lazy(() =>
 );
 const PaperChatPanel = lazy(() =>
   import('./components/PaperChatPanel').then((m) => ({ default: m.PaperChatPanel }))
+);
+const AnnotationPanel = lazy(() =>
+  import('./components/AnnotationPanel').then((m) => ({ default: m.AnnotationPanel }))
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -152,6 +171,9 @@ const INITIAL_STAGE: AnalysisStageState = {
   stoppedManually: false,
 };
 
+const EMPTY_PARTIAL: PartialPaperAnalysis = {};
+const AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperlens_auto_analyze_multi_v1';
+
 const LAYOUT_STORAGE_KEY = 'paperlens_pane_layout_v1';
 const DEFAULT_PDF_WIDTH_PCT = 43;
 const DEFAULT_DRAWER_WIDTH_PX = 310;
@@ -197,7 +219,14 @@ export default function App() {
   );
   const [domainPreset, setDomainPreset] = useState<DomainPreset>(() => loadDefaultDomainPreset());
   const [importSurveyMode, setImportSurveyMode] = useState(false);
-  const [activeAnalyzeSurveyMode, setActiveAnalyzeSurveyMode] = useState(false);
+  const [autoAnalyzeMulti, setAutoAnalyzeMulti] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem(AUTO_ANALYZE_MULTI_STORAGE_KEY);
+      return raw === null ? true : raw === '1';
+    } catch {
+      return true;
+    }
+  });
   const [togglingSurveyMode, setTogglingSurveyMode] = useState(false);
   const [reanalyzeSurveyMode, setReanalyzeSurveyMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -221,9 +250,14 @@ export default function App() {
   const [batchProgress, setBatchProgress] = useState<BatchUploadProgress | null>(null);
 
   const [activePaperDetail, setActivePaperDetail] = useState<PaperDetailResponse | null>(null);
-  const [partialAnalysis, setPartialAnalysis] = useState<PartialPaperAnalysis>({});
-  const [stageState, setStageState] = useState<AnalysisStageState>(INITIAL_STAGE);
-  const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat'>('reading');
+  const [analysisTasksByPaperId, setAnalysisTasksByPaperId] = useState<
+    Record<string, PaperAnalysisTaskState>
+  >({});
+  const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat' | 'annotations'>('reading');
+  const [pdfCollapsed, setPdfCollapsed] = useState(false);
+  const [annotations, setAnnotations] = useState<PaperAnnotation[]>([]);
+  const [loadingAnnotations, setLoadingAnnotations] = useState(false);
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
 
   const [externalPdfExplainRequest, setExternalPdfExplainRequest] =
     useState<ExternalPdfExplainRequest | null>(null);
@@ -251,7 +285,7 @@ export default function App() {
   const initialLayout = useMemo(() => loadLayoutPrefs(), []);
   const [pdfWidthPct, setPdfWidthPct] = useState<number>(initialLayout.pdfWidthPct);
   const [termDrawerWidth, setTermDrawerWidth] = useState<number>(initialLayout.drawerWidth);
-  const [activeSplitter, setActiveSplitter] = useState<'pdf' | 'drawer' | null>(null);
+  const [activeSplitter, setActiveSplitter] = useState<'pdf' | 'drawer' | 'graph' | null>(null);
 
   const [activeHighlight, setActiveHighlight] = useState<ActiveHighlight | null>(null);
   const [highlightedNodeIds, setHighlightedNodeIds] = useState<string[]>([]);
@@ -275,11 +309,29 @@ export default function App() {
   }>({ open: false, target: 'flow_graph' });
   const [undoingRevision, setUndoingRevision] = useState(false);
 
-  const streamAbortRef = useRef<AbortController | null>(null);
+  const streamAbortsRef = useRef<Record<string, AbortController>>({});
+  const stopRefreshTimersRef = useRef<Record<string, number>>({});
+  const analysisTasksRef = useRef<Record<string, PaperAnalysisTaskState>>({});
+  analysisTasksRef.current = analysisTasksByPaperId;
+  const activePaperIdRef = useRef<string | null>(null);
+  activePaperIdRef.current = activePaperDetail?.paper.id ?? null;
+  const papersRef = useRef<PaperListItem[]>([]);
+  papersRef.current = papers;
+  const pdfWidthPctRef = useRef(pdfWidthPct);
+  pdfWidthPctRef.current = pdfWidthPct;
+  const pdfCollapsedRef = useRef(pdfCollapsed);
+  pdfCollapsedRef.current = pdfCollapsed;
+  const activeHighlightRef = useRef<ActiveHighlight | null>(null);
+  activeHighlightRef.current = activeHighlight;
+  const activeAnnotationIdRef = useRef<string | null>(null);
+  activeAnnotationIdRef.current = activeAnnotationId;
+  const jumpExpandRafRef = useRef<number | null>(null);
+  const termDrawerWidthRef = useRef(termDrawerWidth);
+  termDrawerWidthRef.current = termDrawerWidth;
+  const openRequestSeqRef = useRef(0);
   const importAbortRef = useRef<AbortController | null>(null);
   const quickTermAbortRef = useRef<AbortController | null>(null);
   const batchCancelRef = useRef(false);
-  const stopRefreshTimerRef = useRef<number | null>(null);
   const workbenchToastTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
   const mainColumnsRef = useRef<HTMLDivElement | null>(null);
@@ -287,9 +339,46 @@ export default function App() {
   const triggerCounterRef = useRef(0);
   const explainTriggerCounterRef = useRef(0);
 
+  const activePaperId = activePaperDetail?.paper.id ?? null;
+  const activeTask = activePaperId ? analysisTasksByPaperId[activePaperId] : undefined;
+  const stageState: AnalysisStageState = activeTask ?? INITIAL_STAGE;
+  const activeAnalyzeSurveyMode = Boolean(activeTask?.running && activeTask.surveyMode);
+  const partialAnalysis: PartialPaperAnalysis =
+    activeTask?.partialAnalysis ?? activePaperDetail?.partial_analysis ?? EMPTY_PARTIAL;
+
+  const runningTaskIds = useMemo(
+    () =>
+      Object.values(analysisTasksByPaperId)
+        .filter((t) => t.running)
+        .map((t) => t.paperId),
+    [analysisTasksByPaperId]
+  );
+  const runningTasksCount = runningTaskIds.length;
+  const backgroundRunningCount = useMemo(
+    () =>
+      activePaperId
+        ? runningTaskIds.filter((id) => id !== activePaperId).length
+        : runningTasksCount,
+    [activePaperId, runningTaskIds, runningTasksCount]
+  );
+
+  const hasEffectiveKey =
+    Boolean(settings.apiKey.trim()) ||
+    (settings.provider === 'gemini' && Boolean(health?.has_env_gemini)) ||
+    (settings.provider === 'deepseek' && Boolean(health?.has_env_deepseek));
+
   const handleChangeDomainPreset = useCallback((next: DomainPreset) => {
     setDomainPreset(next);
     saveDefaultDomainPreset(next);
+  }, []);
+
+  const handleChangeAutoAnalyzeMulti = useCallback((next: boolean) => {
+    setAutoAnalyzeMulti(next);
+    try {
+      window.localStorage.setItem(AUTO_ANALYZE_MULTI_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
   }, []);
 
   const showWorkbenchToast = useCallback(
@@ -318,10 +407,6 @@ export default function App() {
     []
   );
 
-  useEffect(() => {
-    saveLayoutPrefs(pdfWidthPct, termDrawerWidth);
-  }, [pdfWidthPct, termDrawerWidth]);
-
   const refreshPapers = useCallback(async () => {
     try {
       const list = await listPapers();
@@ -347,6 +432,35 @@ export default function App() {
         // Fallback demo options inside HomePage remain active
       });
     refreshPapers();
+    // Hydrate any already-running backend tasks (e.g. after browser refresh)
+    listActiveAnalysisTasks()
+      .then((tasks) => {
+        if (!Array.isArray(tasks) || tasks.length === 0) return;
+        setAnalysisTasksByPaperId((prev) => {
+          const next = { ...prev };
+          for (const item of tasks) {
+            if (next[item.paper_id]?.running) continue;
+            const startedMs = Date.parse(item.started_at);
+            const startedAt = Number.isFinite(startedMs) ? startedMs : Date.now();
+            next[item.paper_id] = {
+              paperId: item.paper_id,
+              paperTitle: item.title || item.paper_id,
+              running: true,
+              stage: item.stage || 'running',
+              message: item.message || '正在后台解析...',
+              progress: typeof item.progress === 'number' ? item.progress : undefined,
+              startedAt,
+              elapsedSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+              stoppedManually: false,
+              error: null,
+            };
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // Non-blocking
+      });
   }, [refreshPapers]);
 
   // Hydrate desktop DPAPI encrypted API keys at startup (and when pywebviewready fires)
@@ -371,6 +485,69 @@ export default function App() {
     };
   }, []);
 
+  // Poll backend active tasks only for orphaned tasks (e.g. running after page refresh with no local SSE stream)
+  const hasOrphanedRemoteTask = useMemo(
+    () =>
+      Object.values(analysisTasksByPaperId).some(
+        (t) => t.running && !streamAbortsRef.current[t.paperId]
+      ),
+    [analysisTasksByPaperId]
+  );
+
+  useEffect(() => {
+    if (!hasOrphanedRemoteTask) return;
+    const id = window.setInterval(() => {
+      listActiveAnalysisTasks()
+        .then((remoteTasks) => {
+          const remoteMap = new Map(remoteTasks.map((t) => [t.paper_id, t]));
+          const finishedOrphanIds: string[] = [];
+          setAnalysisTasksByPaperId((prev) => {
+            let changed = false;
+            const next: Record<string, PaperAnalysisTaskState> = { ...prev };
+            for (const [pid, task] of Object.entries(prev)) {
+              if (!task.running || streamAbortsRef.current[pid]) continue;
+              const remote = remoteMap.get(pid);
+              if (remote) {
+                if (
+                  remote.stage !== task.stage ||
+                  remote.message !== task.message ||
+                  remote.progress !== task.progress
+                ) {
+                  next[pid] = {
+                    ...task,
+                    stage: remote.stage || task.stage,
+                    message: remote.message || task.message,
+                    progress: typeof remote.progress === 'number' ? remote.progress : task.progress,
+                  };
+                  changed = true;
+                }
+              } else {
+                delete next[pid];
+                finishedOrphanIds.push(pid);
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+          if (finishedOrphanIds.length > 0) {
+            void refreshPapers();
+            const curActiveId = activePaperIdRef.current;
+            if (curActiveId && finishedOrphanIds.includes(curActiveId)) {
+              getPaperDetail(curActiveId)
+                .then((detail) => {
+                  if (activePaperIdRef.current === curActiveId) {
+                    setActivePaperDetail(detail);
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [hasOrphanedRemoteTask, refreshPapers]);
+
   // Fetch cost/token estimate whenever Re-analyze modal opens
   useEffect(() => {
     if (!reanalyzeConfirmOpen || !activePaperDetail) {
@@ -385,7 +562,7 @@ export default function App() {
       {
         provider: settings.provider,
         model: settings.model,
-        use_vision: settings.provider === 'deepseek' ? false : settings.useVision,
+        use_vision: isEffectiveVisionEnabled(settings),
       },
       controller.signal
     )
@@ -405,35 +582,83 @@ export default function App() {
         }
       });
     return () => controller.abort();
-  }, [reanalyzeConfirmOpen, activePaperDetail, settings.provider, settings.model, settings.useVision]);
+  }, [reanalyzeConfirmOpen, activePaperDetail, settings]);
 
   useEffect(() => {
     return () => {
-      streamAbortRef.current?.abort();
+      for (const ctrl of Object.values(streamAbortsRef.current)) {
+        ctrl.abort();
+      }
+      streamAbortsRef.current = {};
       importAbortRef.current?.abort();
       quickTermAbortRef.current?.abort();
-      if (stopRefreshTimerRef.current) {
-        window.clearTimeout(stopRefreshTimerRef.current);
+      for (const timer of Object.values(stopRefreshTimersRef.current)) {
+        window.clearTimeout(timer);
       }
+      stopRefreshTimersRef.current = {};
       if (workbenchToastTimerRef.current) {
         window.clearTimeout(workbenchToastTimerRef.current);
+      }
+      if (jumpExpandRafRef.current !== null) {
+        window.cancelAnimationFrame(jumpExpandRafRef.current);
+        jumpExpandRafRef.current = null;
       }
     };
   }, []);
 
-  // 1s live elapsed timer while streaming analysis is active
+  // Load persisted annotations whenever active paper changes
   useEffect(() => {
-    if (!stageState.running || !stageState.startedAt) return;
-    const started = stageState.startedAt;
+    if (!activePaperId) {
+      setAnnotations([]);
+      setActiveAnnotationId(null);
+      setLoadingAnnotations(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingAnnotations(true);
+    setActiveAnnotationId(null);
+    getPaperAnnotations(activePaperId)
+      .then((list) => {
+        if (!cancelled) {
+          setAnnotations(Array.isArray(list) ? list : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAnnotations([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingAnnotations(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePaperId]);
+
+  // 1s live elapsed timer for all concurrently running analyses (preserves non-running refs for perf)
+  useEffect(() => {
+    if (runningTasksCount === 0) return;
     const id = window.setInterval(() => {
-      setStageState((prev) => {
-        if (!prev.running) return prev;
-        const elapsedSec = Math.max(0, Math.floor((Date.now() - started) / 1000));
-        return { ...prev, elapsedSec };
+      const now = Date.now();
+      setAnalysisTasksByPaperId((prev) => {
+        let changed = false;
+        const next: Record<string, PaperAnalysisTaskState> = { ...prev };
+        for (const [pid, task] of Object.entries(prev)) {
+          if (!task.running || !task.startedAt) continue;
+          const elapsedSec = Math.max(0, Math.floor((now - task.startedAt) / 1000));
+          if (elapsedSec !== task.elapsedSec) {
+            next[pid] = { ...task, elapsedSec };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [stageState.running, stageState.startedAt]);
+  }, [runningTasksCount]);
 
   // Close confirmation dialogs on Esc
   useEffect(() => {
@@ -451,19 +676,30 @@ export default function App() {
 
   const toggleHighlight = useCallback(
     (highlightKey: string, anchorIds: string[], quote?: string | null, label?: string) => {
-      setActiveHighlight((prev) => {
-        if (prev && prev.highlightKey === highlightKey) {
-          return null;
+      if (activeHighlightRef.current?.highlightKey === highlightKey) {
+        setActiveHighlight(null);
+        return;
+      }
+      triggerCounterRef.current += 1;
+      const nextHighlight: ActiveHighlight = {
+        highlightKey,
+        anchorIds: anchorIds.filter(Boolean),
+        quote: quote ?? undefined,
+        label,
+        triggerId: triggerCounterRef.current,
+      };
+      if (pdfCollapsedRef.current) {
+        setPdfCollapsed(false);
+        if (jumpExpandRafRef.current !== null) {
+          window.cancelAnimationFrame(jumpExpandRafRef.current);
         }
-        triggerCounterRef.current += 1;
-        return {
-          highlightKey,
-          anchorIds: anchorIds.filter(Boolean),
-          quote: quote ?? undefined,
-          label,
-          triggerId: triggerCounterRef.current,
-        };
-      });
+        jumpExpandRafRef.current = window.requestAnimationFrame(() => {
+          jumpExpandRafRef.current = null;
+          setActiveHighlight(nextHighlight);
+        });
+      } else {
+        setActiveHighlight(nextHighlight);
+      }
     },
     []
   );
@@ -535,18 +771,35 @@ export default function App() {
       currentSettings: LlmSettings,
       resume = true,
       presetOverride?: DomainPreset,
-      surveyMode = false
+      surveyMode = false,
+      paperTitleOverride?: string
     ) => {
       const effectivePreset = presetOverride ?? domainPreset;
-      if (stopRefreshTimerRef.current) {
-        window.clearTimeout(stopRefreshTimerRef.current);
-        stopRefreshTimerRef.current = null;
+      const existingStopTimer = stopRefreshTimersRef.current[paperId];
+      if (existingStopTimer) {
+        window.clearTimeout(existingStopTimer);
+        delete stopRefreshTimersRef.current[paperId];
       }
-      streamAbortRef.current?.abort();
-      const controller = new AbortController();
-      streamAbortRef.current = controller;
 
-      setIncompletePromptOpen(false);
+      const prevController = streamAbortsRef.current[paperId];
+      if (prevController) {
+        prevController.abort();
+      }
+      const controller = new AbortController();
+      streamAbortsRef.current[paperId] = controller;
+
+      const resolvedTitle =
+        paperTitleOverride ||
+        papersRef.current.find((p) => p.id === paperId)?.title ||
+        papersRef.current.find((p) => p.id === paperId)?.filename ||
+        (activePaperIdRef.current === paperId
+          ? activePaperDetail?.paper.title || activePaperDetail?.paper.filename
+          : undefined) ||
+        paperId;
+
+      if (activePaperIdRef.current === paperId) {
+        setIncompletePromptOpen(false);
+      }
       setActualSpent((prev) => (prev?.paperId === paperId ? null : prev));
 
       const preBalancePromise: Promise<AccountBalanceResponse | null> = supportsBalanceQuery(
@@ -560,7 +813,6 @@ export default function App() {
         : Promise.resolve(null);
 
       if (force) {
-        setPartialAnalysis({});
         setActivePaperDetail((prev) =>
           prev && prev.paper.id === paperId
             ? {
@@ -576,19 +828,26 @@ export default function App() {
       }
 
       const startedAt = Date.now();
-      setActiveAnalyzeSurveyMode(Boolean(surveyMode));
+      setAnalysisTasksByPaperId((prev) => ({
+        ...prev,
+        [paperId]: {
+          paperId,
+          paperTitle: resolvedTitle,
+          running: true,
+          stage: 'preparing',
+          message:
+            resume && !force ? '正在检查断点并连接 AI 解析管线...' : '正在连接 AI 解析管线...',
+          progress: 8,
+          startedAt,
+          elapsedSec: 0,
+          error: null,
+          stoppedManually: false,
+          surveyMode: Boolean(surveyMode),
+          partialAnalysis: force ? {} : prev[paperId]?.partialAnalysis,
+        },
+      }));
 
-      setStageState({
-        running: true,
-        stage: 'preparing',
-        message: resume && !force ? '正在检查断点并连接 AI 解析管线...' : '正在连接 AI 解析管线...',
-        progress: 8,
-        startedAt,
-        elapsedSec: 0,
-        error: null,
-        stoppedManually: false,
-      });
-
+      let completedNormally = false;
       try {
         await analyzePaperStream(
           paperId,
@@ -603,38 +862,76 @@ export default function App() {
           },
           {
             onStage: (payload) => {
-              setStageState((prev) => {
-                const elapsed = prev.startedAt
-                  ? Math.max(0, Math.floor((Date.now() - prev.startedAt) / 1000))
-                  : prev.elapsedSec ?? 0;
+              if (streamAbortsRef.current[paperId] !== controller) return;
+              setAnalysisTasksByPaperId((prev) => {
+                const cur = prev[paperId];
+                const started = cur?.startedAt ?? startedAt;
+                const elapsed = Math.max(0, Math.floor((Date.now() - started) / 1000));
                 return {
                   ...prev,
-                  running: true,
-                  stage: payload.stage,
-                  message: payload.message,
-                  progress: payload.progress ?? prev.progress,
-                  elapsedSec: elapsed,
-                  stoppedManually: false,
+                  [paperId]: {
+                    ...(cur ?? {
+                      paperId,
+                      paperTitle: resolvedTitle,
+                      surveyMode: Boolean(surveyMode),
+                    }),
+                    running: true,
+                    stage: payload.stage,
+                    message: payload.message,
+                    progress: payload.progress ?? cur?.progress,
+                    startedAt: started,
+                    elapsedSec: elapsed,
+                    error: null,
+                    stoppedManually: false,
+                  },
                 };
               });
             },
             onPartial: (partial) => {
-              setPartialAnalysis((prev) => ({
-                paper_meta: partial.paper_meta ?? prev.paper_meta,
-                architecture_graph: partial.architecture_graph ?? prev.architecture_graph,
-                innovations: partial.innovations ?? prev.innovations,
-                glossary_and_symbols: partial.glossary_and_symbols ?? prev.glossary_and_symbols,
-                survey_overview: partial.survey_overview ?? prev.survey_overview,
-              }));
+              if (streamAbortsRef.current[paperId] !== controller) return;
+              setAnalysisTasksByPaperId((prev) => {
+                const cur = prev[paperId];
+                const prevPartial = cur?.partialAnalysis ?? {};
+                return {
+                  ...prev,
+                  [paperId]: {
+                    ...(cur ?? {
+                      paperId,
+                      paperTitle: resolvedTitle,
+                      running: true,
+                      stage: 'running',
+                      message: '正在流式解析...',
+                      startedAt,
+                      elapsedSec: 0,
+                      surveyMode: Boolean(surveyMode),
+                    }),
+                    paperTitle: partial.paper_meta?.title || cur?.paperTitle || resolvedTitle,
+                    partialAnalysis: {
+                      paper_meta: partial.paper_meta ?? prevPartial.paper_meta,
+                      architecture_graph:
+                        partial.architecture_graph ?? prevPartial.architecture_graph,
+                      innovations: partial.innovations ?? prevPartial.innovations,
+                      glossary_and_symbols:
+                        partial.glossary_and_symbols ?? prevPartial.glossary_and_symbols,
+                      survey_overview: partial.survey_overview ?? prevPartial.survey_overview,
+                      suggested_questions:
+                        partial.suggested_questions ?? prevPartial.suggested_questions,
+                    },
+                  },
+                };
+              });
             },
             onDone: (analysis: PaperAnalysisResult, meta) => {
+              if (streamAbortsRef.current[paperId] !== controller) return;
+              completedNormally = true;
+              const finishedTitle = analysis.paper_meta.title || resolvedTitle;
               setActivePaperDetail((prev) =>
                 prev && prev.paper.id === paperId
                   ? {
                       ...prev,
                       paper: {
                         ...prev.paper,
-                        title: analysis.paper_meta.title || prev.paper.title,
+                        title: finishedTitle || prev.paper.title,
                         domain: analysis.paper_meta.domain || prev.paper.domain,
                         domain_preset: analysis.paper_meta.domain_preset || effectivePreset,
                         paper_type: analysis.paper_meta.paper_type || prev.paper.paper_type,
@@ -642,6 +939,9 @@ export default function App() {
                         has_partial: false,
                         last_provider: currentSettings.provider,
                         last_model: currentSettings.model,
+                        active_stage: null,
+                        active_progress: null,
+                        active_message: null,
                       },
                       analysis,
                       partial_analysis: null,
@@ -651,94 +951,185 @@ export default function App() {
                     }
                   : prev
               );
-              setPartialAnalysis({});
-              setActiveAnalyzeSurveyMode(false);
-              setStageState(INITIAL_STAGE);
-              refreshPapers();
+              setAnalysisTasksByPaperId((prev) => {
+                if (!(paperId in prev)) return prev;
+                const next = { ...prev };
+                delete next[paperId];
+                return next;
+              });
+              void refreshPapers();
+              if (activePaperIdRef.current && activePaperIdRef.current !== paperId) {
+                showWorkbenchToast('ok', `后台论文解析完成：「${finishedTitle.slice(0, 36)}」`, {
+                  label: '立即查看',
+                  onClick: () => {
+                    void openPaperByIdRef.current(paperId, 'prompt');
+                  },
+                });
+              }
               if (!meta?.cached) {
-                silentlyRefreshBalanceIfSupported(currentSettings, preBalancePromise, paperId);
+                void silentlyRefreshBalanceIfSupported(currentSettings, preBalancePromise, paperId);
               }
             },
             onError: (diagnostic) => {
-              setActiveAnalyzeSurveyMode(false);
-              setStageState({
-                running: false,
-                stage: 'error',
-                message: '',
-                error: diagnostic,
-                stoppedManually: false,
-              });
+              if (streamAbortsRef.current[paperId] !== controller) return;
+              completedNormally = true;
+              setAnalysisTasksByPaperId((prev) => ({
+                ...prev,
+                [paperId]: {
+                  ...(prev[paperId] ?? {
+                    paperId,
+                    paperTitle: resolvedTitle,
+                  }),
+                  running: false,
+                  stage: 'error',
+                  message: '',
+                  error: diagnostic,
+                  stoppedManually: false,
+                },
+              }));
+              void refreshPapers();
             },
           }
         );
 
-        setActiveAnalyzeSurveyMode(false);
-        setStageState((prev) => (prev.running ? { ...prev, running: false } : prev));
+        if (streamAbortsRef.current[paperId] === controller && !completedNormally) {
+          setAnalysisTasksByPaperId((prev) => {
+            const cur = prev[paperId];
+            if (!cur?.running) return prev;
+            return {
+              ...prev,
+              [paperId]: { ...cur, running: false },
+            };
+          });
+        }
       } catch (err) {
         if (controller.signal.aborted) return;
+        if (streamAbortsRef.current[paperId] !== controller) return;
         const diagnostic = normalizeErrorDiagnostic(err, { defaultTitle: 'AI 论文解析失败' });
-        setActiveAnalyzeSurveyMode(false);
-        setStageState({
-          running: false,
-          stage: 'error',
-          message: '',
-          error: diagnostic,
-          stoppedManually: false,
-        });
+        setAnalysisTasksByPaperId((prev) => ({
+          ...prev,
+          [paperId]: {
+            ...(prev[paperId] ?? {
+              paperId,
+              paperTitle: resolvedTitle,
+            }),
+            running: false,
+            stage: 'error',
+            message: '',
+            error: diagnostic,
+            stoppedManually: false,
+          },
+        }));
+        void refreshPapers();
+      } finally {
+        if (streamAbortsRef.current[paperId] === controller) {
+          delete streamAbortsRef.current[paperId];
+        }
       }
     },
-    [domainPreset, refreshPapers, silentlyRefreshBalanceIfSupported, supportsBalanceQuery]
+    [
+      domainPreset,
+      activePaperDetail?.paper.title,
+      activePaperDetail?.paper.filename,
+      refreshPapers,
+      silentlyRefreshBalanceIfSupported,
+      supportsBalanceQuery,
+      showWorkbenchToast,
+    ]
   );
 
-  const handleStopAnalysis = useCallback(() => {
-    streamAbortRef.current?.abort();
-    streamAbortRef.current = null;
-    setActiveAnalyzeSurveyMode(false);
-    setStageState((prev) => ({
-      ...INITIAL_STAGE,
-      running: false,
-      elapsedSec: prev.elapsedSec ?? 0,
-      stoppedManually: true,
-    }));
-    const currentId = activePaperDetail?.paper.id;
-    if (stopRefreshTimerRef.current) {
-      window.clearTimeout(stopRefreshTimerRef.current);
-    }
-    // Wait ~350ms so backend DB checkpoint write completes cleanly before refreshing
-    stopRefreshTimerRef.current = window.setTimeout(() => {
-      stopRefreshTimerRef.current = null;
-      if (currentId) {
-        getPaperDetail(currentId)
+  const handleStopPaperAnalysis = useCallback(
+    (targetPaperId?: string) => {
+      const pid = targetPaperId || activePaperIdRef.current;
+      if (!pid) return;
+
+      const controller = streamAbortsRef.current[pid];
+      if (controller) {
+        controller.abort();
+        delete streamAbortsRef.current[pid];
+      }
+      // Also notify backend cancellation registry so server-side work stops immediately for this paper only
+      void cancelPaperAnalysis(pid).catch(() => {});
+
+      setAnalysisTasksByPaperId((prev) => {
+        const cur = prev[pid];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [pid]: {
+            ...cur,
+            running: false,
+            stage: '',
+            message: '',
+            progress: undefined,
+            startedAt: null,
+            error: null,
+            stoppedManually: true,
+          },
+        };
+      });
+
+      const prevTimer = stopRefreshTimersRef.current[pid];
+      if (prevTimer) {
+        window.clearTimeout(prevTimer);
+      }
+      // Wait ~350ms so backend DB checkpoint write completes cleanly before refreshing
+      stopRefreshTimersRef.current[pid] = window.setTimeout(() => {
+        delete stopRefreshTimersRef.current[pid];
+        getPaperDetail(pid)
           .then((detail) => {
-            setActivePaperDetail((prev) =>
-              prev && prev.paper.id === currentId
-                ? {
-                    ...prev,
-                    paper: detail.paper,
-                    partial_analysis: detail.partial_analysis ?? prev.partial_analysis,
-                  }
-                : prev
-            );
+            if (activePaperIdRef.current === pid) {
+              setActivePaperDetail((prev) =>
+                prev && prev.paper.id === pid
+                  ? {
+                      ...prev,
+                      paper: detail.paper,
+                      partial_analysis: detail.partial_analysis ?? prev.partial_analysis,
+                    }
+                  : prev
+              );
+            }
             if (detail.partial_analysis) {
-              setPartialAnalysis((prev) => ({
-                paper_meta: detail.partial_analysis?.paper_meta ?? prev.paper_meta,
-                architecture_graph:
-                  detail.partial_analysis?.architecture_graph ?? prev.architecture_graph,
-                innovations: detail.partial_analysis?.innovations ?? prev.innovations,
-                glossary_and_symbols:
-                  detail.partial_analysis?.glossary_and_symbols ?? prev.glossary_and_symbols,
-                survey_overview:
-                  detail.partial_analysis?.survey_overview ?? prev.survey_overview,
-              }));
+              setAnalysisTasksByPaperId((prev) => {
+                const cur = prev[pid];
+                if (!cur) return prev;
+                const prevPartial = cur.partialAnalysis ?? {};
+                return {
+                  ...prev,
+                  [pid]: {
+                    ...cur,
+                    partialAnalysis: {
+                      paper_meta: detail.partial_analysis?.paper_meta ?? prevPartial.paper_meta,
+                      architecture_graph:
+                        detail.partial_analysis?.architecture_graph ??
+                        prevPartial.architecture_graph,
+                      innovations: detail.partial_analysis?.innovations ?? prevPartial.innovations,
+                      glossary_and_symbols:
+                        detail.partial_analysis?.glossary_and_symbols ??
+                        prevPartial.glossary_and_symbols,
+                      survey_overview:
+                        detail.partial_analysis?.survey_overview ?? prevPartial.survey_overview,
+                      suggested_questions:
+                        detail.partial_analysis?.suggested_questions ??
+                        prevPartial.suggested_questions,
+                    },
+                  },
+                };
+              });
             }
           })
           .catch(() => {
             // Ignore silent refresh error after manual stop
           });
-      }
-      refreshPapers();
-    }, 350);
-  }, [activePaperDetail?.paper.id, refreshPapers]);
+        void refreshPapers();
+      }, 350);
+    },
+    [refreshPapers]
+  );
+
+  const handleStopActiveAnalysis = useCallback(() => {
+    handleStopPaperAnalysis(activePaperIdRef.current ?? undefined);
+  }, [handleStopPaperAnalysis]);
 
   const requestAnalysisWithEstimateCheck = useCallback(
     async (
@@ -748,28 +1139,31 @@ export default function App() {
       currentSettings: LlmSettings,
       resume = true,
       presetOverride?: DomainPreset,
-      surveyMode = false
+      surveyMode = false,
+      skipLongPaperModal = false
     ) => {
-      try {
-        const est = await estimatePaperCost(paperId, {
-          provider: currentSettings.provider,
-          model: currentSettings.model,
-          use_vision: currentSettings.provider === 'deepseek' ? false : currentSettings.useVision,
-        });
-        if (est.warn_long_paper) {
-          setLongPaperEstimateModal({
-            paperId,
-            paperTitle,
-            force,
-            resume,
-            presetOverride,
-            surveyMode,
-            estimate: est,
+      if (!skipLongPaperModal) {
+        try {
+          const est = await estimatePaperCost(paperId, {
+            provider: currentSettings.provider,
+            model: currentSettings.model,
+            use_vision: isEffectiveVisionEnabled(currentSettings),
           });
-          return;
+          if (est.warn_long_paper) {
+            setLongPaperEstimateModal({
+              paperId,
+              paperTitle,
+              force,
+              resume,
+              presetOverride,
+              surveyMode,
+              estimate: est,
+            });
+            return;
+          }
+        } catch {
+          // Non-blocking: if estimate fails, proceed directly with analysis
         }
-      } catch {
-        // Non-blocking: if estimate fails, proceed directly with analysis
       }
       void startStreamingAnalysis(
         paperId,
@@ -777,11 +1171,63 @@ export default function App() {
         currentSettings,
         resume,
         presetOverride,
-        surveyMode
+        surveyMode,
+        paperTitle
       );
     },
     [startStreamingAnalysis]
   );
+
+  const handleStartBackgroundPaperAnalysis = useCallback(
+    (paperId: string) => {
+      if (analysisTasksRef.current[paperId]?.running) return;
+      const item = papersRef.current.find((p) => p.id === paperId);
+      const title = item?.title || item?.filename || paperId;
+      const surveyFlag = item ? isSurveyPaperType(item.paper_type) : importSurveyMode;
+      void requestAnalysisWithEstimateCheck(
+        paperId,
+        title,
+        false,
+        settings,
+        true,
+        domainPreset,
+        surveyFlag,
+        false
+      );
+    },
+    [domainPreset, importSurveyMode, requestAnalysisWithEstimateCheck, settings]
+  );
+
+  const handleStartBatchAnalysis = useCallback(
+    (paperIds: string[]) => {
+      const targets = paperIds.filter((id) => !analysisTasksRef.current[id]?.running);
+      if (targets.length === 0) return;
+      for (const pid of targets) {
+        const item = papersRef.current.find((p) => p.id === pid);
+        const title = item?.title || item?.filename || pid;
+        const surveyFlag = item ? isSurveyPaperType(item.paper_type) : importSurveyMode;
+        void startStreamingAnalysis(
+          pid,
+          false,
+          settings,
+          true,
+          domainPreset,
+          surveyFlag,
+          title
+        );
+      }
+      setHomeNotice(`已同时启动 ${targets.length} 篇论文并发解析，点击任意卡片可查看实时进度。`);
+    },
+    [domainPreset, importSurveyMode, settings, startStreamingAnalysis]
+  );
+
+  const openPaperByIdRef = useRef<
+    (
+      paperId: string,
+      incompleteMode?: 'auto' | 'prompt',
+      surveyModeOverride?: boolean
+    ) => Promise<void>
+  >(async () => {});
 
   const openPaperById = useCallback(
     async (
@@ -789,9 +1235,9 @@ export default function App() {
       incompleteMode: 'auto' | 'prompt' = 'auto',
       surveyModeOverride?: boolean
     ) => {
-      streamAbortRef.current?.abort();
+      // IMPORTANT (#9): Do NOT abort other papers' active analysis streams when switching papers!
+      const reqSeq = ++openRequestSeqRef.current;
       quickTermAbortRef.current?.abort();
-      setActiveAnalyzeSurveyMode(false);
       setRevisionModalState({ open: false, target: 'flow_graph' });
       setHomeDiagnostic(null);
       setActiveHighlight(null);
@@ -799,8 +1245,6 @@ export default function App() {
       setHighlightedNodeGroupKey(null);
       setSelectedNodeId(null);
       setSelectedInnovationId(null);
-      setPartialAnalysis({});
-      setStageState(INITIAL_STAGE);
       setScannedNoticeDismissed(false);
       setIncompletePromptOpen(false);
       setLongPaperEstimateModal(null);
@@ -808,8 +1252,34 @@ export default function App() {
 
       try {
         const detail = await getPaperDetail(paperId);
+        if (openRequestSeqRef.current !== reqSeq) return;
         setActivePaperDetail(detail);
-        refreshPapers();
+        void refreshPapers();
+
+        const alreadyRunning = Boolean(
+          analysisTasksRef.current[paperId]?.running || detail.paper.active_stage
+        );
+        if (alreadyRunning && !analysisTasksRef.current[paperId]?.running && detail.paper.active_stage) {
+          setAnalysisTasksByPaperId((prev) => ({
+            ...prev,
+            [paperId]: {
+              paperId,
+              paperTitle: detail.paper.title || detail.paper.filename,
+              running: true,
+              stage: detail.paper.active_stage || 'running',
+              message: detail.paper.active_message || '正在后台解析...',
+              progress:
+                typeof detail.paper.active_progress === 'number'
+                  ? detail.paper.active_progress
+                  : undefined,
+              startedAt: Date.now(),
+              elapsedSec: 0,
+              stoppedManually: false,
+              error: null,
+              partialAnalysis: detail.partial_analysis ?? undefined,
+            },
+          }));
+        }
 
         const effectiveSurveyFlag =
           surveyModeOverride !== undefined
@@ -817,23 +1287,23 @@ export default function App() {
             : isSurveyPaperType(detail.paper.paper_type);
 
         if (!detail.analysis) {
-          if (detail.partial_analysis) {
-            setPartialAnalysis(detail.partial_analysis);
-          }
-          if (incompleteMode === 'auto') {
-            void requestAnalysisWithEstimateCheck(
-              paperId,
-              detail.paper.title || detail.paper.filename,
-              false,
-              settings,
-              true,
-              undefined,
-              effectiveSurveyFlag
-            );
-          } else {
-            setIncompletePromptOpen(true);
+          if (!alreadyRunning) {
+            if (incompleteMode === 'auto') {
+              void requestAnalysisWithEstimateCheck(
+                paperId,
+                detail.paper.title || detail.paper.filename,
+                false,
+                settings,
+                true,
+                undefined,
+                effectiveSurveyFlag
+              );
+            } else {
+              setIncompletePromptOpen(true);
+            }
           }
         } else if (
+          !alreadyRunning &&
           surveyModeOverride === true &&
           !isSurveyPaperType(detail.analysis.paper_meta.paper_type)
         ) {
@@ -848,6 +1318,7 @@ export default function App() {
           );
         }
       } catch (err) {
+        if (openRequestSeqRef.current !== reqSeq) return;
         const diag = normalizeErrorDiagnostic(err, { defaultTitle: '加载论文详情失败' });
         setHomeDiagnostic(diag);
         lastHomeRetryRef.current = () =>
@@ -856,6 +1327,7 @@ export default function App() {
     },
     [refreshPapers, settings, requestAnalysisWithEstimateCheck]
   );
+  openPaperByIdRef.current = openPaperById;
 
   const handleCancelImport = useCallback(() => {
     const currentBusy = busyAction;
@@ -928,7 +1400,7 @@ export default function App() {
         return;
       }
 
-      // Multi-file sequential batch upload queue
+      // Multi-file batch upload + optional immediate concurrent multi-paper analysis (#9)
       importAbortRef.current?.abort();
       batchCancelRef.current = false;
       setBusyAction('batch');
@@ -937,7 +1409,9 @@ export default function App() {
 
       let succeeded = 0;
       let failed = 0;
+      let autoStartedCount = 0;
       const failedNames: string[] = [];
+      const uploadedItems: PaperUploadResponse[] = [];
 
       for (let i = 0; i < targets.length; i += 1) {
         if (batchCancelRef.current) break;
@@ -961,6 +1435,24 @@ export default function App() {
             });
           }
           succeeded += 1;
+          uploadedItems.push(uploaded);
+          // Immediately kick off concurrent analysis as each PDF finishes uploading
+          if (
+            autoAnalyzeMulti &&
+            hasEffectiveKey &&
+            (!uploaded.cached_analysis || importSurveyMode)
+          ) {
+            autoStartedCount += 1;
+            void startStreamingAnalysis(
+              uploaded.id,
+              false,
+              settings,
+              true,
+              domainPreset,
+              importSurveyMode,
+              uploaded.title || uploaded.filename
+            );
+          }
         } catch (err) {
           if (
             batchCancelRef.current ||
@@ -984,21 +1476,51 @@ export default function App() {
       setBusyAction(null);
       await refreshPapers();
 
+      const autoSuffix =
+        autoStartedCount > 0
+          ? `，并已同步启动 ${autoStartedCount} 篇并发解析`
+          : '';
       if (wasCancelled) {
-        setHomeNotice(
-          `已取消剩余导入队列：已成功入库 ${succeeded} 篇${failed > 0 ? `，失败 ${failed} 篇` : ''}。`
-        );
+        const msg = `已取消剩余导入队列：已成功入库 ${succeeded} 篇${
+          failed > 0 ? `，失败 ${failed} 篇` : ''
+        }${autoSuffix}。`;
+        if (activePaperIdRef.current) showWorkbenchToast('ok', msg);
+        else setHomeNotice(msg);
       } else if (failed > 0) {
-        setHomeNotice(
-          `批量导入完成：成功 ${succeeded} 篇，失败 ${failed} 篇（${failedNames
-            .slice(0, 2)
-            .join('、')}${failedNames.length > 2 ? ' 等' : ''}）。`
-        );
+        const msg = `批量导入完成：成功 ${succeeded} 篇，失败 ${failed} 篇（${failedNames
+          .slice(0, 2)
+          .join('、')}${failedNames.length > 2 ? ' 等' : ''}）${autoSuffix}。`;
+        if (activePaperIdRef.current) showWorkbenchToast('ok', msg);
+        else setHomeNotice(msg);
       } else {
-        setHomeNotice(`批量导入完成：已成功入库 ${succeeded} 篇 PDF 论文，点击任意卡片即可开始精读。`);
+        const msg =
+          autoStartedCount > 0
+            ? `批量导入完成：已成功入库 ${succeeded} 篇 PDF，并正在后台并发解析 ${autoStartedCount} 篇（点击任意论文随时切换查看）。`
+            : `批量导入完成：已成功入库 ${succeeded} 篇 PDF 论文，点击任意卡片即可开始精读。`;
+        if (activePaperIdRef.current) {
+          showWorkbenchToast('ok', msg, uploadedItems[0]
+            ? {
+                label: '打开首篇',
+                onClick: () => void openPaperById(uploadedItems[0].id, 'prompt'),
+              }
+            : undefined);
+        } else {
+          setHomeNotice(msg);
+        }
       }
     },
-    [handleUploadFile, refreshPapers, importSurveyMode]
+    [
+      handleUploadFile,
+      refreshPapers,
+      importSurveyMode,
+      autoAnalyzeMulti,
+      hasEffectiveKey,
+      startStreamingAnalysis,
+      settings,
+      domainPreset,
+      showWorkbenchToast,
+      openPaperById,
+    ]
   );
 
   const handleImportUrl = useCallback(
@@ -1178,13 +1700,113 @@ export default function App() {
 
   const handleLocateChatAnchor = useCallback((anchor: ChatAnchor) => {
     triggerCounterRef.current += 1;
-    setActiveHighlight({
+    const nextHighlight: ActiveHighlight = {
       highlightKey: `chat:${anchor.block_id}:${triggerCounterRef.current}`,
       anchorIds: anchor.block_id ? [anchor.block_id] : [],
       quote: anchor.quote ?? undefined,
+      page: anchor.page,
       label: `追问引用 · P.${anchor.page}`,
       triggerId: triggerCounterRef.current,
-    });
+    };
+    if (pdfCollapsedRef.current) {
+      setPdfCollapsed(false);
+      if (jumpExpandRafRef.current !== null) {
+        window.cancelAnimationFrame(jumpExpandRafRef.current);
+      }
+      jumpExpandRafRef.current = window.requestAnimationFrame(() => {
+        jumpExpandRafRef.current = null;
+        setActiveHighlight(nextHighlight);
+      });
+    } else {
+      setActiveHighlight(nextHighlight);
+    }
+  }, []);
+
+  const handleCreateAnnotation = useCallback(
+    async (payload: PaperAnnotationCreateRequest) => {
+      const paperId = activePaperIdRef.current;
+      if (!paperId) return;
+      try {
+        const created = await createPaperAnnotation(paperId, payload);
+        setAnnotations((prev) =>
+          [...prev, created].sort((a, b) =>
+            a.page !== b.page ? a.page - b.page : a.created_at.localeCompare(b.created_at)
+          )
+        );
+        setActiveAnnotationId(created.id);
+        showWorkbenchToast(
+          'ok',
+          created.note ? `已保存第 ${created.page} 页笔记` : `已保存第 ${created.page} 页高亮`
+        );
+      } catch (err) {
+        const diag = normalizeErrorDiagnostic(err, { defaultTitle: '保存论文批注失败' });
+        showWorkbenchToast('err', diag.message || diag.title);
+        throw err;
+      }
+    },
+    [showWorkbenchToast]
+  );
+
+  const handleUpdateAnnotation = useCallback(
+    async (annotationId: string, payload: PaperAnnotationUpdateRequest) => {
+      const paperId = activePaperIdRef.current;
+      if (!paperId) return;
+      try {
+        const updated = await updatePaperAnnotation(paperId, annotationId, payload);
+        setAnnotations((prev) =>
+          prev.map((item) => (item.id === annotationId ? updated : item))
+        );
+        showWorkbenchToast('ok', '已更新批注笔记');
+      } catch (err) {
+        const diag = normalizeErrorDiagnostic(err, { defaultTitle: '更新论文批注失败' });
+        showWorkbenchToast('err', diag.message || diag.title);
+        throw err;
+      }
+    },
+    [showWorkbenchToast]
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    async (annotationId: string) => {
+      const paperId = activePaperIdRef.current;
+      if (!paperId) return;
+      try {
+        await deletePaperAnnotation(paperId, annotationId);
+        setAnnotations((prev) => prev.filter((item) => item.id !== annotationId));
+        setActiveAnnotationId((cur) => (cur === annotationId ? null : cur));
+        showWorkbenchToast('ok', '已删除该条批注');
+      } catch (err) {
+        const diag = normalizeErrorDiagnostic(err, { defaultTitle: '删除论文批注失败' });
+        showWorkbenchToast('err', diag.message || diag.title);
+        throw err;
+      }
+    },
+    [showWorkbenchToast]
+  );
+
+  const handleSelectAnnotationFromPanel = useCallback((annotation: PaperAnnotation) => {
+    const wasCollapsed = pdfCollapsedRef.current;
+    if (wasCollapsed) {
+      setPdfCollapsed(false);
+    }
+    if (jumpExpandRafRef.current !== null) {
+      window.cancelAnimationFrame(jumpExpandRafRef.current);
+      jumpExpandRafRef.current = null;
+    }
+    if (wasCollapsed || activeAnnotationIdRef.current === annotation.id) {
+      setActiveAnnotationId(null);
+      jumpExpandRafRef.current = window.requestAnimationFrame(() => {
+        jumpExpandRafRef.current = null;
+        setActiveAnnotationId(annotation.id);
+      });
+    } else {
+      setActiveAnnotationId(annotation.id);
+    }
+  }, []);
+
+  const handleSelectAnnotationFromPdf = useCallback((annotation: PaperAnnotation) => {
+    setActiveAnnotationId(annotation.id);
+    setRightPaneTab('annotations');
   }, []);
 
   const handleContextExplainPdf = useCallback(
@@ -1218,17 +1840,25 @@ export default function App() {
     setDeletingPaper(true);
     setDeleteError(null);
     try {
+      // Stop only this paper's running task if active before deleting
+      if (streamAbortsRef.current[target.id]) {
+        streamAbortsRef.current[target.id].abort();
+        delete streamAbortsRef.current[target.id];
+      }
+      void cancelPaperAnalysis(target.id).catch(() => {});
       await deletePaper(target.id);
       setPapers((prev) => prev.filter((p) => p.id !== target.id));
+      setAnalysisTasksByPaperId((prev) => {
+        if (!(target.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
       const wasActive = activePaperDetail?.paper.id === target.id;
       if (wasActive) {
-        streamAbortRef.current?.abort();
         quickTermAbortRef.current?.abort();
-        setActiveAnalyzeSurveyMode(false);
         setRevisionModalState({ open: false, target: 'flow_graph' });
         setActivePaperDetail(null);
-        setPartialAnalysis({});
-        setStageState(INITIAL_STAGE);
         setActiveHighlight(null);
         setHighlightedNodeIds([]);
         setHighlightedNodeGroupKey(null);
@@ -1251,14 +1881,11 @@ export default function App() {
     }
   }, [deleteTargetPaper, deletingPaper, activePaperDetail, showWorkbenchToast]);
 
-  const handleGoHome = () => {
-    streamAbortRef.current?.abort();
+  const handleGoHome = useCallback(() => {
+    // IMPORTANT (#9): Returning to Home does NOT cancel running background analyses!
     quickTermAbortRef.current?.abort();
-    setActiveAnalyzeSurveyMode(false);
     setRevisionModalState({ open: false, target: 'flow_graph' });
     setActivePaperDetail(null);
-    setPartialAnalysis({});
-    setStageState(INITIAL_STAGE);
     setActiveHighlight(null);
     setHighlightedNodeIds([]);
     setHighlightedNodeGroupKey(null);
@@ -1266,8 +1893,8 @@ export default function App() {
     setSelectedInnovationId(null);
     setHomeDiagnostic(null);
     setIncompletePromptOpen(false);
-    refreshPapers();
-  };
+    void refreshPapers();
+  }, [refreshPapers]);
 
   const handleSaveSettings = (next: LlmSettings) => {
     setSettings(next);
@@ -1279,14 +1906,16 @@ export default function App() {
     saveGraphSettings(next);
   }, []);
 
-  const handlePdfSplitterMouseDown = (e: React.MouseEvent) => {
+  const handlePdfSplitterMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     const container = mainColumnsRef.current;
     if (!container) return;
 
     const startX = e.clientX;
-    const startPct = pdfWidthPct;
+    const startPct = pdfWidthPctRef.current;
     const totalWidth = Math.max(container.getBoundingClientRect().width, 400);
+    let latestPct = startPct;
+    let rafId: number | null = null;
 
     setActiveSplitter('pdf');
     document.body.style.userSelect = 'none';
@@ -1294,11 +1923,22 @@ export default function App() {
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPct = ((moveEvent.clientX - startX) / totalWidth) * 100;
-      const next = Math.min(68, Math.max(22, startPct + deltaPct));
-      setPdfWidthPct(Number(next.toFixed(2)));
+      latestPct = Number(Math.min(68, Math.max(22, startPct + deltaPct)).toFixed(2));
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          setPdfWidthPct(latestPct);
+        });
+      }
     };
 
     const onMouseUp = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      setPdfWidthPct(latestPct);
+      saveLayoutPrefs(latestPct, termDrawerWidthRef.current);
       setActiveSplitter(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
@@ -1308,12 +1948,14 @@ export default function App() {
 
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
-  };
+  }, []);
 
-  const handleDrawerSplitterMouseDown = (e: React.MouseEvent) => {
+  const handleDrawerSplitterMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startWidth = termDrawerWidth;
+    const startWidth = termDrawerWidthRef.current;
+    let latestWidth = startWidth;
+    let rafId: number | null = null;
 
     setActiveSplitter('drawer');
     document.body.style.userSelect = 'none';
@@ -1321,11 +1963,22 @@ export default function App() {
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPx = startX - moveEvent.clientX;
-      const next = Math.min(520, Math.max(240, startWidth + deltaPx));
-      setTermDrawerWidth(Math.round(next));
+      latestWidth = Math.round(Math.min(520, Math.max(240, startWidth + deltaPx)));
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          setTermDrawerWidth(latestWidth);
+        });
+      }
     };
 
     const onMouseUp = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      setTermDrawerWidth(latestWidth);
+      saveLayoutPrefs(pdfWidthPctRef.current, latestWidth);
       setActiveSplitter(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
@@ -1335,37 +1988,54 @@ export default function App() {
 
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
-  };
+  }, []);
 
-  const handleResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const container = rightColRef.current;
-    if (!container) return;
+  const handleResizeMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      const container = rightColRef.current;
+      if (!container) return;
 
-    const startY = e.clientY;
-    const startRatio = graphRatio;
-    const rect = container.getBoundingClientRect();
-    const totalHeight = Math.max(rect.height, 300);
+      const startY = e.clientY;
+      const startRatio = graphRatio;
+      const rect = container.getBoundingClientRect();
+      const totalHeight = Math.max(rect.height, 300);
+      let latestRatio = startRatio;
+      let rafId: number | null = null;
 
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'row-resize';
+      setActiveSplitter('graph');
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'row-resize';
 
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const deltaPct = ((moveEvent.clientY - startY) / totalHeight) * 100;
-      const next = Math.min(82, Math.max(35, startRatio + deltaPct));
-      setGraphRatio(next);
-    };
+      const onMouseMove = (moveEvent: MouseEvent) => {
+        const deltaPct = ((moveEvent.clientY - startY) / totalHeight) * 100;
+        latestRatio = Math.min(82, Math.max(35, startRatio + deltaPct));
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = null;
+            setGraphRatio(latestRatio);
+          });
+        }
+      };
 
-    const onMouseUp = () => {
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
+      const onMouseUp = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        setGraphRatio(latestRatio);
+        setActiveSplitter(null);
+        document.body.style.userSelect = '';
+        document.body.style.cursor = '';
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+      };
 
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  };
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    },
+    [graphRatio]
+  );
 
   const handleUsageUpdated = useCallback((usage: InteractionUsageStats) => {
     setActivePaperDetail((prev) =>
@@ -1595,17 +2265,23 @@ export default function App() {
             : prev.partial_analysis,
         };
       });
-      setPartialAnalysis((prev) =>
-        prev.paper_meta
-          ? {
-              ...prev,
+      setAnalysisTasksByPaperId((prev) => {
+        const cur = prev[paperId];
+        if (!cur?.partialAnalysis?.paper_meta) return prev;
+        return {
+          ...prev,
+          [paperId]: {
+            ...cur,
+            partialAnalysis: {
+              ...cur.partialAnalysis,
               paper_meta: {
-                ...prev.paper_meta,
+                ...cur.partialAnalysis.paper_meta,
                 paper_type: res.paper_type,
               },
-            }
-          : prev
-      );
+            },
+          },
+        };
+      });
       setPapers((prev) =>
         prev.map((p) => (p.id === paperId ? { ...p, paper_type: res.paper_type } : p))
       );
@@ -1661,14 +2337,62 @@ export default function App() {
     }
   }, []);
 
-  const handleLocateNode = (node: ArchNode) => {
-    toggleHighlight(
-      `node:${node.id}`,
-      node.anchor_ids,
-      node.quote,
-      `${effectiveDomainProfile.graph.nodeUnitLabel} · ${node.label}`
-    );
-  };
+  const handleLocateNode = useCallback(
+    (node: ArchNode) => {
+      toggleHighlight(
+        `node:${node.id}`,
+        node.anchor_ids,
+        node.quote,
+        `${effectiveDomainProfile.graph.nodeUnitLabel} · ${node.label}`
+      );
+    },
+    [toggleHighlight, effectiveDomainProfile.graph.nodeUnitLabel]
+  );
+
+  const handleSelectInnovationFromGraph = useCallback((innId: string) => {
+    setSelectedInnovationId(innId);
+    setInnovationCollapsed(false);
+  }, []);
+
+  const handleReviseGraph = useCallback(() => {
+    handleOpenRevision('flow_graph');
+  }, [handleOpenRevision]);
+
+  const handleResumeCurrentPaperAnalysis = useCallback(() => {
+    const pid = activePaperIdRef.current;
+    if (!pid) return;
+    void startStreamingAnalysis(pid, false, settings, true, undefined, effectiveIsSurveyMode);
+  }, [startStreamingAnalysis, settings, effectiveIsSurveyMode]);
+
+  const handleRestartCurrentPaperAnalysis = useCallback(() => {
+    const pid = activePaperIdRef.current;
+    if (!pid) return;
+    void startStreamingAnalysis(pid, true, settings, false, undefined, effectiveIsSurveyMode);
+  }, [startStreamingAnalysis, settings, effectiveIsSurveyMode]);
+
+  const handleSuggestedQuestionsUpdated = useCallback(
+    (paperId: string, questions: string[]) => {
+      setActivePaperDetail((prev) => {
+        if (!prev || prev.paper.id !== paperId || !prev.analysis) return prev;
+        return {
+          ...prev,
+          analysis: {
+            ...prev.analysis,
+            suggested_questions: questions,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const effectiveSuggestedQuestions = useMemo(
+    () =>
+      activePaperDetail?.analysis?.suggested_questions ??
+      partialAnalysis.suggested_questions ??
+      null,
+    [activePaperDetail?.analysis?.suggested_questions, partialAnalysis.suggested_questions]
+  );
 
   const handleLocateTerm = (term: GlossaryTerm) => {
     toggleHighlight(
@@ -1723,7 +2447,7 @@ export default function App() {
 
   const showScannedNotice =
     Boolean(activePaperDetail?.paper.is_scanned) &&
-    (!settings.useVision || settings.provider === 'deepseek') &&
+    !isEffectiveVisionEnabled(settings) &&
     !scannedNoticeDismissed;
 
   const hasStage1Checkpoint = Boolean(
@@ -1744,7 +2468,11 @@ export default function App() {
   const handleExportMarkdown = async () => {
     if (!activePaperDetail?.analysis) return;
     try {
-      const res = await downloadPaperMarkdown(activePaperDetail.analysis, activePaperDetail.paper);
+      const res = await downloadPaperMarkdown(
+        activePaperDetail.analysis,
+        activePaperDetail.paper,
+        annotations
+      );
       if (res.cancelled) return;
       if (res.saved) {
         showWorkbenchToast(
@@ -1795,7 +2523,8 @@ export default function App() {
               单篇将自动打开并按「
               {DOMAIN_PRESET_OPTIONS.find((d) => d.id === domainPreset)?.shortLabel || '自动识别'}
               {importSurveyMode ? ' · 综述模式' : ''}
-              」启动流式解析；多篇将自动顺序批量入库
+              」启动流式解析；多篇将自动批量入库
+              {autoAnalyzeMulti ? '并并发解析' : ''}
             </p>
           </div>
         </div>
@@ -1807,6 +2536,9 @@ export default function App() {
           loadingPapers={loadingPapers}
           busyAction={busyAction}
           batchProgress={batchProgress}
+          analysisTasksByPaperId={analysisTasksByPaperId}
+          autoAnalyzeMulti={autoAnalyzeMulti}
+          onChangeAutoAnalyzeMulti={handleChangeAutoAnalyzeMulti}
           demoOptions={demoOptions}
           settings={settings}
           health={health}
@@ -1825,10 +2557,13 @@ export default function App() {
           onImportUrl={handleImportUrl}
           onOpenDemo={handleOpenDemo}
           onSelectPaper={(id) => openPaperById(id, 'prompt')}
+          onStartAnalysis={handleStartBackgroundPaperAnalysis}
+          onStopAnalysis={handleStopPaperAnalysis}
+          onStartBatchAnalysis={handleStartBatchAnalysis}
           onDeletePaper={handleRequestDeletePaper}
           onToggleFavorite={handleToggleFavorite}
           onUpdatePaperTags={handleUpdatePaperTags}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={handleOpenSettings}
           themeMode={themeMode}
           onChangeTheme={setThemeMode}
         />
@@ -1845,6 +2580,8 @@ export default function App() {
             partialMetaTitle={effectiveMeta?.title}
             partialPaperType={effectiveMeta?.paper_type}
             stageState={stageState}
+            runningTasksCount={runningTasksCount}
+            backgroundRunningCount={backgroundRunningCount}
             termCount={effectiveGlossary.length}
             termDrawerOpen={termDrawerOpen}
             onToggleTermDrawer={() => setTermDrawerOpen((v) => !v)}
@@ -1870,7 +2607,7 @@ export default function App() {
                 // Toast already shown by handleUndoRevision
               });
             }}
-            onStopAnalysis={handleStopAnalysis}
+            onStopAnalysis={handleStopActiveAnalysis}
             onExportMarkdown={handleExportMarkdown}
             onCopyBibTeX={handleCopyBibTeX}
             onToggleFavorite={() =>
@@ -1879,7 +2616,7 @@ export default function App() {
                 !activePaperDetail.paper.is_favorite
               )
             }
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={handleOpenSettings}
             settings={settings}
             themeMode={themeMode}
             onChangeTheme={setThemeMode}
@@ -1932,13 +2669,13 @@ export default function App() {
               <div className="flex items-center gap-2 min-w-0">
                 <ScanEye className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span className="truncate">
-                  检测到该 PDF 可能是扫描版（提取文本极少），建议在模型设置中切换 Gemini 并开启「多模态视觉增强」后重新解析。
+                  检测到该 PDF 可能是扫描版（提取文本极少），建议在模型设置中启用支持视觉的模型（如 Gemini、DeepSeek V4.1 Flash 或自定义视觉模型）并开启「多模态视觉增强」后重新解析。
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={handleOpenSettings}
                   className="px-2.5 py-0.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium text-[11px]"
                 >
                   前往开启视觉模式
@@ -1961,8 +2698,15 @@ export default function App() {
               <ErrorDiagnosticBanner
                 compact
                 diagnostic={stageState.error}
-                onDismiss={() => setStageState((prev) => ({ ...prev, error: null }))}
-                onOpenSettings={() => setSettingsOpen(true)}
+                onDismiss={() => {
+                  const pid = activePaperDetail.paper.id;
+                  setAnalysisTasksByPaperId((prev) => {
+                    const cur = prev[pid];
+                    if (!cur) return prev;
+                    return { ...prev, [pid]: { ...cur, error: null } };
+                  });
+                }}
+                onOpenSettings={handleOpenSettings}
                 onRetry={() =>
                   startStreamingAnalysis(
                     activePaperDetail.paper.id,
@@ -1981,10 +2725,12 @@ export default function App() {
           {/* Core Resizable 3-Pane Workbench */}
           <div className="flex-1 flex min-h-0 overflow-hidden">
             <div ref={mainColumnsRef} className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
-              {/* Left Pane: PDF Viewer (Lazy Loaded) */}
+              {/* Left Pane: PDF Viewer (Lazy Loaded, Collapsible) */}
               <div
-                style={{ width: `${pdfWidthPct}%` }}
-                className="min-w-[240px] h-full shrink-0 overflow-hidden"
+                style={pdfCollapsed ? undefined : { width: `${pdfWidthPct}%` }}
+                className={
+                  pdfCollapsed ? 'hidden' : 'min-w-[240px] h-full shrink-0 overflow-hidden'
+                }
               >
                 <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载 PDF 原文阅读器..." />}>
                   <PdfViewer
@@ -1997,67 +2743,124 @@ export default function App() {
                     externalExplainRequest={externalPdfExplainRequest}
                     onOpenSettings={handleOpenSettings}
                     onUsageUpdated={handleUsageUpdated}
+                    annotations={annotations}
+                    activeAnnotationId={activeAnnotationId}
+                    onCreateAnnotation={handleCreateAnnotation}
+                    onSelectAnnotation={handleSelectAnnotationFromPdf}
                   />
                 </Suspense>
               </div>
 
               {/* Vertical Drag Splitter 1 */}
-              <div
-                onMouseDown={handlePdfSplitterMouseDown}
-                onDoubleClick={() => setPdfWidthPct(DEFAULT_PDF_WIDTH_PCT)}
-                title="左右拖动调节 PDF 宽度（双击恢复默认）"
-                className={`w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors ${
-                  activeSplitter === 'pdf'
-                    ? 'bg-indigo-200/80 dark:bg-indigo-500/40'
-                    : 'bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30'
-                }`}
-              >
+              {!pdfCollapsed && (
                 <div
-                  className={`w-[2px] h-full transition-colors ${
+                  onMouseDown={handlePdfSplitterMouseDown}
+                  onDoubleClick={() => {
+                    setPdfWidthPct(DEFAULT_PDF_WIDTH_PCT);
+                    saveLayoutPrefs(DEFAULT_PDF_WIDTH_PCT, termDrawerWidthRef.current);
+                  }}
+                  title="左右拖动调节 PDF 宽度（双击恢复默认）"
+                  className={`w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors ${
                     activeSplitter === 'pdf'
-                      ? 'bg-indigo-500 dark:bg-indigo-400'
-                      : 'bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400'
+                      ? 'bg-indigo-200/80 dark:bg-indigo-500/40'
+                      : 'bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30'
                   }`}
-                />
-                <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
-              </div>
+                >
+                  <div
+                    className={`w-[2px] h-full transition-colors ${
+                      activeSplitter === 'pdf'
+                        ? 'bg-indigo-500 dark:bg-indigo-400'
+                        : 'bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400'
+                    }`}
+                  />
+                  <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
+                </div>
+              )}
 
-              {/* Middle Pane: Compact Tab Switcher (结构化精读 | 论文追问) */}
+              {/* Middle Pane: Compact Tab Switcher (结构化精读 | 论文追问 | 批注笔记) */}
               <div className="flex-1 min-w-[280px] h-full flex flex-col overflow-hidden">
                 <div className="h-9 shrink-0 px-3 bg-white/95 dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2">
-                  <div
-                    role="tablist"
-                    aria-label="分析视图切换"
-                    className="inline-flex items-center rounded-lg bg-paper-100/90 dark:bg-slate-800/90 p-0.5 border border-paper-200/80 dark:border-slate-700"
-                  >
+                  <div className="flex items-center gap-2 min-w-0">
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={rightPaneTab === 'reading'}
-                      onClick={() => setRightPaneTab('reading')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
-                        rightPaneTab === 'reading'
-                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                          : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                      onClick={() => setPdfCollapsed((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11.5px] font-medium transition-colors shrink-0 ${
+                        pdfCollapsed
+                          ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/45 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 shadow-sm'
+                          : 'bg-white dark:bg-slate-800/80 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800'
                       }`}
+                      title={
+                        pdfCollapsed
+                          ? '展开左侧 PDF 原文窗口'
+                          : '隐藏左侧 PDF 原文窗口，全宽阅读分析与笔记'
+                      }
                     >
-                      <LayoutPanelTop className="w-3.5 h-3.5" />
-                      <span>结构化精读</span>
+                      {pdfCollapsed ? (
+                        <>
+                          <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span>展开 PDF</span>
+                        </>
+                      ) : (
+                        <>
+                          <PanelLeftClose className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">隐藏 PDF</span>
+                        </>
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={rightPaneTab === 'chat'}
-                      onClick={() => setRightPaneTab('chat')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
-                        rightPaneTab === 'chat'
-                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                          : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
-                      }`}
+
+                    <div
+                      role="tablist"
+                      aria-label="分析视图切换"
+                      className="inline-flex items-center rounded-lg bg-paper-100/90 dark:bg-slate-800/90 p-0.5 border border-paper-200/80 dark:border-slate-700"
                     >
-                      <MessageSquareText className="w-3.5 h-3.5" />
-                      <span>论文追问</span>
-                    </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={rightPaneTab === 'reading'}
+                        onClick={() => setRightPaneTab('reading')}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                          rightPaneTab === 'reading'
+                            ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                            : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <LayoutPanelTop className="w-3.5 h-3.5" />
+                        <span>结构化精读</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={rightPaneTab === 'chat'}
+                        onClick={() => setRightPaneTab('chat')}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                          rightPaneTab === 'chat'
+                            ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                            : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <MessageSquareText className="w-3.5 h-3.5" />
+                        <span>论文追问</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={rightPaneTab === 'annotations'}
+                        onClick={() => setRightPaneTab('annotations')}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                          rightPaneTab === 'annotations'
+                            ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                            : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <StickyNote className="w-3.5 h-3.5" />
+                        <span>批注笔记</span>
+                        {annotations.length > 0 && (
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 leading-none rounded-full bg-indigo-100/90 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200">
+                            {annotations.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {activePaperDetail.paper.is_scanned && (
@@ -2123,13 +2926,10 @@ export default function App() {
                           activeHighlightKey={activeHighlight?.highlightKey ?? null}
                           onSelectNode={handleSelectNode}
                           onLocateNode={handleLocateNode}
-                          onSelectInnovation={(innId) => {
-                            setSelectedInnovationId(innId);
-                            setInnovationCollapsed(false);
-                          }}
+                          onSelectInnovation={handleSelectInnovationFromGraph}
                           onReviseGraph={
                             activePaperDetail.analysis && !stageState.running
-                              ? () => handleOpenRevision('flow_graph')
+                              ? handleReviseGraph
                               : undefined
                           }
                           isStreaming={stageState.running}
@@ -2141,27 +2941,9 @@ export default function App() {
                           stageMessage={stageState.message}
                           stoppedManually={Boolean(stageState.stoppedManually)}
                           canResumePartial={canResumeCurrentPaper}
-                          onResumeAnalysis={() =>
-                            startStreamingAnalysis(
-                              activePaperDetail.paper.id,
-                              false,
-                              settings,
-                              true,
-                              undefined,
-                              effectiveIsSurveyMode
-                            )
-                          }
-                          onRestartAnalysis={() =>
-                            startStreamingAnalysis(
-                              activePaperDetail.paper.id,
-                              true,
-                              settings,
-                              false,
-                              undefined,
-                              effectiveIsSurveyMode
-                            )
-                          }
-                          onOpenSettings={() => setSettingsOpen(true)}
+                          onResumeAnalysis={handleResumeCurrentPaperAnalysis}
+                          onRestartAnalysis={handleRestartCurrentPaperAnalysis}
+                          onOpenSettings={handleOpenSettings}
                           isDark={isDark}
                         />
                       </Suspense>
@@ -2236,11 +3018,35 @@ export default function App() {
                         activePaperDetail.paper.title ||
                         activePaperDetail.paper.filename
                       }
+                      pageCount={activePaperDetail.paper.page_count}
                       domain={effectiveDomain}
+                      suggestedQuestions={effectiveSuggestedQuestions}
+                      isAnalyzing={stageState.running}
+                      isActiveTab={rightPaneTab === 'chat'}
                       settings={settings}
                       onLocateAnchor={handleLocateChatAnchor}
-                      onOpenSettings={() => setSettingsOpen(true)}
+                      onOpenSettings={handleOpenSettings}
                       onUsageUpdated={handleUsageUpdated}
+                      onSuggestedQuestionsUpdated={handleSuggestedQuestionsUpdated}
+                    />
+                  </Suspense>
+                </div>
+
+                <div
+                  className={
+                    rightPaneTab === 'annotations' ? 'flex-1 min-h-0 overflow-hidden' : 'hidden'
+                  }
+                >
+                  <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载批注与笔记面板..." />}>
+                    <AnnotationPanel
+                      annotations={annotations}
+                      loading={loadingAnnotations}
+                      pageCount={activePaperDetail.paper.page_count}
+                      activeAnnotationId={activeAnnotationId}
+                      onSelectAnnotation={handleSelectAnnotationFromPanel}
+                      onCreateAnnotation={handleCreateAnnotation}
+                      onUpdateAnnotation={handleUpdateAnnotation}
+                      onDeleteAnnotation={handleDeleteAnnotation}
                     />
                   </Suspense>
                 </div>
@@ -2250,7 +3056,10 @@ export default function App() {
             {termDrawerOpen && (
               <div
                 onMouseDown={handleDrawerSplitterMouseDown}
-                onDoubleClick={() => setTermDrawerWidth(DEFAULT_DRAWER_WIDTH_PX)}
+                onDoubleClick={() => {
+                  setTermDrawerWidth(DEFAULT_DRAWER_WIDTH_PX);
+                  saveLayoutPrefs(pdfWidthPctRef.current, DEFAULT_DRAWER_WIDTH_PX);
+                }}
                 title="左右拖动调节术语抽屉宽度（双击恢复默认）"
                 className={`w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors ${
                   activeSplitter === 'drawer'
@@ -2310,8 +3119,12 @@ export default function App() {
         onClose={() => setHistoryOpen(false)}
         papers={papers}
         activePaperId={activePaperDetail?.paper.id ?? null}
+        analysisTasksByPaperId={analysisTasksByPaperId}
         onSelectPaper={(id) => openPaperById(id, 'prompt')}
         onDeletePaper={handleRequestDeletePaper}
+        onStartAnalysis={handleStartBackgroundPaperAnalysis}
+        onStopAnalysis={handleStopPaperAnalysis}
+        onUploadFiles={handleUploadFiles}
       />
 
       <DeletePaperModal
@@ -2714,8 +3527,8 @@ export default function App() {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-ink-500 dark:text-slate-400">思考强度 / 视觉模式</span>
                 <span className="font-mono text-ink-800 dark:text-slate-200">
-                  {settings.reasoningEffort} /{' '}
-                  {settings.provider !== 'deepseek' && settings.useVision ? '视觉开启' : '纯文本'}
+                  {formatReasoningEffortLabel(settings.reasoningEffort)} /{' '}
+                  {isEffectiveVisionEnabled(settings) ? '视觉开启' : '纯文本'}
                 </span>
               </div>
               {activePaperDetail.analysis?.usage_stats && (

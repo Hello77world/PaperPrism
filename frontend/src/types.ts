@@ -109,6 +109,9 @@ export interface PaperListItem {
   has_partial?: boolean;
   last_provider?: string | null;
   last_model?: string | null;
+  active_stage?: string | null;
+  active_progress?: number | null;
+  active_message?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -181,12 +184,22 @@ export interface ChatAnchor {
   quote?: string | null;
 }
 
+export interface ChatContextCoverage {
+  mode: 'full' | 'full_no_refs' | 'stratified_full_pages' | 'vision_pages' | string;
+  covered_pages: number;
+  total_pages: number;
+  covered_blocks: number;
+  total_blocks: number;
+  total_chars: number;
+}
+
 export interface ChatSessionMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   anchors?: ChatAnchor[];
   suggested_followups?: string[];
+  context_coverage?: ChatContextCoverage | null;
   usage?: UsageStats | null;
   created_at?: string;
 }
@@ -208,6 +221,7 @@ export interface PaperChatRequest {
   question: string;
   history: ChatHistoryItem[];
   session_id?: string | null;
+  use_vision?: boolean | null;
 }
 
 export interface PaperChatResponse {
@@ -216,8 +230,43 @@ export interface PaperChatResponse {
   answer: string;
   anchors: ChatAnchor[];
   suggested_followups: string[];
+  context_coverage?: ChatContextCoverage | null;
   usage?: UsageStats | null;
   interaction_usage?: InteractionUsageStats | null;
+}
+
+export interface SuggestedQuestionsResponse {
+  paper_id: string;
+  suggested_questions: string[];
+  cached: boolean;
+  usage?: UsageStats | null;
+  interaction_usage?: InteractionUsageStats | null;
+}
+
+export interface ActiveAnalysisTaskItem {
+  paper_id: string;
+  title: string;
+  stage: string;
+  message: string;
+  progress: number;
+  provider: string;
+  model: string;
+  started_at: string;
+}
+
+export interface CancelAnalysisResponse {
+  paper_id: string;
+  cancelled: boolean;
+}
+
+export interface BatchUploadErrorItem {
+  filename: string;
+  detail: string;
+}
+
+export interface BatchUploadResponse {
+  papers: PaperUploadResponse[];
+  errors: BatchUploadErrorItem[];
 }
 
 export interface EstimateRequest {
@@ -253,6 +302,7 @@ export interface PdfBlock {
   block_id: string;
   page: number; // 1-indexed
   bbox: [number, number, number, number]; // normalized [x0, y0, x1, y1] in [0, 1]
+  line_bboxes?: [number, number, number, number][];
   text: string;
   type: 'text' | 'heading' | 'equation' | 'caption' | 'table' | string;
 }
@@ -422,6 +472,7 @@ export interface PaperAnalysisResult {
   innovations: InnovationItem[];
   glossary_and_symbols: GlossaryTerm[];
   survey_overview?: SurveyOverview | null;
+  suggested_questions?: string[];
   usage_stats?: UsageStats | null;
 }
 
@@ -431,6 +482,7 @@ export interface PartialPaperAnalysis {
   innovations?: InnovationItem[];
   glossary_and_symbols?: GlossaryTerm[];
   survey_overview?: SurveyOverview | null;
+  suggested_questions?: string[];
   usage_stats?: UsageStats | null;
 }
 
@@ -464,12 +516,21 @@ export interface ActiveHighlight {
   highlightKey: string;
   anchorIds: string[];
   quote?: string;
+  page?: number;
   label?: string;
   triggerId: number;
 }
 
 export type LlmProvider = 'gemini' | 'deepseek' | 'openai_compatible';
-export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high';
+export type ReasoningEffortPreset =
+  | 'default'
+  | 'off'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh';
+export type ReasoningEffort = ReasoningEffortPreset | (string & {});
 
 export interface LlmSettings {
   provider: LlmProvider;
@@ -595,4 +656,51 @@ export interface AnalysisStageState {
   elapsedSec?: number;
   stoppedManually?: boolean;
   error?: ErrorDiagnostic | null;
+}
+
+export interface PaperAnalysisTaskState extends AnalysisStageState {
+  paperId: string;
+  paperTitle: string;
+  surveyMode?: boolean;
+  partialAnalysis?: PartialPaperAnalysis;
+}
+
+export type AnnotationColor = 'yellow' | 'green' | 'blue' | 'pink';
+export type AnnotationKind = 'highlight' | 'note' | 'bookmark';
+
+export interface AnnotationRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PaperAnnotation {
+  id: string;
+  paper_id: string;
+  page: number;
+  quote: string;
+  note: string;
+  color: AnnotationColor;
+  kind: AnnotationKind;
+  rects: AnnotationRect[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaperAnnotationCreateRequest {
+  page: number;
+  quote?: string;
+  note?: string;
+  color?: AnnotationColor;
+  kind?: AnnotationKind;
+  rects?: AnnotationRect[];
+}
+
+export interface PaperAnnotationUpdateRequest {
+  quote?: string;
+  note?: string;
+  color?: AnnotationColor;
+  kind?: AnnotationKind;
+  rects?: AnnotationRect[];
 }

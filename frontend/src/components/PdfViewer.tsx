@@ -3,6 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   AlertCircle,
+  Bookmark,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -11,6 +12,7 @@ import {
   Copy,
   Crosshair,
   Hand,
+  Highlighter,
   KeyRound,
   Languages,
   Loader2,
@@ -19,6 +21,7 @@ import {
   Search,
   Sparkles,
   Square,
+  StickyNote,
   TextCursorInput,
   X,
   ZoomIn,
@@ -26,14 +29,20 @@ import {
 } from 'lucide-react';
 import type {
   ActiveHighlight,
+  AnnotationColor,
+  AnnotationKind,
+  AnnotationRect,
   ErrorDiagnostic,
   ExplainSelectionMode,
   InteractionUsageStats,
   LlmSettings,
+  PaperAnnotation,
   PdfBlock,
 } from '../types';
 import { explainPaperSelection, normalizeErrorDiagnostic } from '../lib/api';
 import {
+  deoverlapVerticalLineRects,
+  extractPdfSelection,
   findAllSearchMatchesInTextLayer,
   findQuoteRectsInTextLayer,
   normalizeSearchText,
@@ -51,6 +60,15 @@ export interface ExternalPdfExplainRequest {
   triggerId: number;
 }
 
+export interface CreatePdfAnnotationPayload {
+  page: number;
+  quote: string;
+  note: string;
+  color: AnnotationColor;
+  kind: AnnotationKind;
+  rects: AnnotationRect[];
+}
+
 interface PdfViewerProps {
   paperId?: string;
   pdfUrl: string;
@@ -61,6 +79,10 @@ interface PdfViewerProps {
   externalExplainRequest?: ExternalPdfExplainRequest | null;
   onOpenSettings?: () => void;
   onUsageUpdated?: (usage: InteractionUsageStats) => void;
+  annotations?: PaperAnnotation[];
+  activeAnnotationId?: string | null;
+  onCreateAnnotation?: (payload: CreatePdfAnnotationPayload) => Promise<void> | void;
+  onSelectAnnotation?: (annotation: PaperAnnotation) => void;
 }
 
 interface SearchHit {
@@ -230,46 +252,157 @@ const TONE_STYLES: Record<
     blockFocused: string;
     blockFocusedSubtle: string;
     blockSecondary: string;
-    accentBar: string;
-    phraseFill: string;
+    underlineFocused: string;
+    underlineSecondary: string;
+    lineTintFocused: string;
+    lineTintSecondary: string;
   }
 > = {
   indigo: {
-    stripBg: 'bg-indigo-50/90 dark:bg-indigo-950/60',
-    stripBorder: 'border-indigo-200/80 dark:border-indigo-500/35',
-    stripText: 'text-indigo-950 dark:text-indigo-200',
-    stripIcon: 'text-indigo-600 dark:text-indigo-400',
-    blockFocused: 'bg-indigo-500/[0.09] border border-indigo-400/45',
-    blockFocusedSubtle: 'bg-indigo-500/[0.045] border border-indigo-300/35',
-    blockSecondary: 'bg-indigo-400/[0.06] border border-indigo-300/35',
-    accentBar: 'bg-indigo-500',
-    phraseFill: 'bg-indigo-400/25 ring-1 ring-indigo-500/35',
+    stripBg: 'bg-amber-50/90 dark:bg-amber-950/50',
+    stripBorder: 'border-amber-200/85 dark:border-amber-500/35',
+    stripText: 'text-amber-950 dark:text-amber-200',
+    stripIcon: 'text-amber-600 dark:text-amber-400',
+    blockFocused: 'bg-amber-300/[0.06] border-b-[2.5px] border-b-amber-400/95',
+    blockFocusedSubtle: 'bg-amber-300/[0.05] border border-amber-300/35',
+    blockSecondary: 'bg-amber-300/[0.04] border-b-2 border-b-amber-300/75',
+    underlineFocused: 'bg-amber-400/95 shadow-[0_1px_2px_rgba(245,158,11,0.35)]',
+    underlineSecondary: 'bg-amber-300/70',
+    lineTintFocused: 'bg-transparent',
+    lineTintSecondary: 'bg-transparent',
   },
   mint: {
     stripBg: 'bg-emerald-50/90 dark:bg-emerald-950/60',
     stripBorder: 'border-emerald-200/80 dark:border-emerald-500/35',
     stripText: 'text-emerald-950 dark:text-emerald-200',
     stripIcon: 'text-emerald-600 dark:text-emerald-400',
-    blockFocused: 'bg-emerald-500/[0.09] border border-emerald-400/45',
-    blockFocusedSubtle: 'bg-emerald-500/[0.045] border border-emerald-300/35',
-    blockSecondary: 'bg-emerald-400/[0.06] border border-emerald-300/35',
-    accentBar: 'bg-emerald-500',
-    phraseFill: 'bg-emerald-400/28 ring-1 ring-emerald-500/35',
+    blockFocused: 'bg-amber-300/[0.06] border-b-[2.5px] border-b-amber-400/95',
+    blockFocusedSubtle: 'bg-emerald-400/[0.04] border border-emerald-300/35',
+    blockSecondary: 'bg-amber-300/[0.04] border-b-2 border-b-amber-300/70',
+    underlineFocused: 'bg-amber-400/95 shadow-[0_1px_2px_rgba(245,158,11,0.35)]',
+    underlineSecondary: 'bg-amber-300/70',
+    lineTintFocused: 'bg-transparent',
+    lineTintSecondary: 'bg-transparent',
   },
   sky: {
     stripBg: 'bg-sky-50/90 dark:bg-sky-950/60',
     stripBorder: 'border-sky-200/80 dark:border-sky-500/35',
     stripText: 'text-sky-950 dark:text-sky-200',
     stripIcon: 'text-sky-600 dark:text-sky-400',
-    blockFocused: 'bg-sky-500/[0.09] border border-sky-400/45',
-    blockFocusedSubtle: 'bg-sky-500/[0.045] border border-sky-300/35',
-    blockSecondary: 'bg-sky-400/[0.06] border border-sky-300/35',
-    accentBar: 'bg-sky-500',
-    phraseFill: 'bg-sky-400/26 ring-1 ring-sky-500/35',
+    blockFocused: 'bg-amber-300/[0.06] border-b-[2.5px] border-b-amber-400/95',
+    blockFocusedSubtle: 'bg-sky-400/[0.04] border border-sky-300/35',
+    blockSecondary: 'bg-amber-300/[0.04] border-b-2 border-b-amber-300/70',
+    underlineFocused: 'bg-amber-400/95 shadow-[0_1px_2px_rgba(245,158,11,0.35)]',
+    underlineSecondary: 'bg-amber-300/70',
+    lineTintFocused: 'bg-transparent',
+    lineTintSecondary: 'bg-transparent',
   },
 };
 
+const ANNOTATION_COLORS: Array<{
+  id: AnnotationColor;
+  label: string;
+  swatch: string;
+  rectIdle: string;
+  rectActive: string;
+  badge: string;
+  badgeActive: string;
+}> = [
+  {
+    id: 'yellow',
+    label: '黄色',
+    swatch: 'bg-amber-300 border-amber-500',
+    rectIdle: 'bg-amber-300/40 border-b border-amber-400/70',
+    rectActive: 'bg-amber-300/60 ring-2 ring-amber-500/85 border-b border-amber-500',
+    badge: 'bg-amber-400/95 text-amber-950 border-amber-500/80 hover:bg-amber-400',
+    badgeActive: 'bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300',
+  },
+  {
+    id: 'green',
+    label: '绿色',
+    swatch: 'bg-emerald-300 border-emerald-500',
+    rectIdle: 'bg-emerald-300/35 border-b border-emerald-500/65',
+    rectActive: 'bg-emerald-300/55 ring-2 ring-emerald-500/85 border-b border-emerald-600',
+    badge: 'bg-emerald-400/95 text-emerald-950 border-emerald-500/80 hover:bg-emerald-400',
+    badgeActive: 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-emerald-300',
+  },
+  {
+    id: 'blue',
+    label: '蓝色',
+    swatch: 'bg-sky-300 border-sky-500',
+    rectIdle: 'bg-sky-300/35 border-b border-sky-500/65',
+    rectActive: 'bg-sky-300/55 ring-2 ring-sky-500/85 border-b border-sky-600',
+    badge: 'bg-sky-400/95 text-sky-950 border-sky-500/80 hover:bg-sky-400',
+    badgeActive: 'bg-sky-600 text-white border-sky-700 ring-2 ring-sky-300',
+  },
+  {
+    id: 'pink',
+    label: '粉色',
+    swatch: 'bg-rose-300 border-rose-500',
+    rectIdle: 'bg-rose-300/35 border-b border-rose-400/70',
+    rectActive: 'bg-rose-300/55 ring-2 ring-rose-500/85 border-b border-rose-500',
+    badge: 'bg-rose-400/95 text-rose-950 border-rose-500/80 hover:bg-rose-400',
+    badgeActive: 'bg-rose-600 text-white border-rose-700 ring-2 ring-rose-300',
+  },
+];
+
+const ANNOTATION_STYLE_MAP: Record<AnnotationColor, (typeof ANNOTATION_COLORS)[number]> = {
+  yellow: ANNOTATION_COLORS[0],
+  green: ANNOTATION_COLORS[1],
+  blue: ANNOTATION_COLORS[2],
+  pink: ANNOTATION_COLORS[3],
+};
+
 const EMPTY_HIGHLIGHTS: PdfBlock[] = [];
+const EMPTY_ANNOTATIONS: PaperAnnotation[] = [];
+const COMPLETE_SENTENCE_END_RE = /[。！？.!?…][”’"'）)\]】》」』]*$/;
+
+function isLegacySingleLineFragment(block: PdfBlock): boolean {
+  if (block.type !== 'text') return false;
+  if (block.line_bboxes && block.line_bboxes.length > 1) return false;
+  const h = block.bbox[3] - block.bbox[1];
+  return h > 0 && h < 0.036 && block.text.trim().length >= 8;
+}
+
+function shouldExpandLegacyQuote(
+  block: PdfBlock | null,
+  quote: string,
+  highlightTone: HighlightTone
+): boolean {
+  // Never expand single glossary terms/symbols (sky tone)
+  if (highlightTone === 'sky') return false;
+  const trimmed = quote.trim();
+  if (trimmed.length < 10) return false;
+  if (block && isLegacySingleLineFragment(block)) {
+    const blockCompact = normalizeSearchText(block.text).replace(/\s+/g, '');
+    const quoteCompact = normalizeSearchText(trimmed).replace(/\s+/g, '');
+    // Legacy block whose text was cut mid-sentence, or quote copied directly from a 1-line legacy block
+    const blockIncomplete = !COMPLETE_SENTENCE_END_RE.test(block.text.trim());
+    const quoteMatchesBlock =
+      quoteCompact.length >= 8 &&
+      (blockCompact.startsWith(quoteCompact.slice(0, 14)) || quoteCompact.startsWith(blockCompact.slice(0, 14)));
+    if (blockIncomplete || quoteMatchesBlock) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getBlockLineRects(block: PdfBlock): NormalizedRect[] {
+  if (!block.line_bboxes || block.line_bboxes.length === 0) return [];
+  const out: NormalizedRect[] = [];
+  for (const lb of block.line_bboxes) {
+    if (!Array.isArray(lb) || lb.length !== 4) continue;
+    const x0 = Math.max(0, Math.min(1, Number(lb[0])));
+    const y0 = Math.max(0, Math.min(1, Number(lb[1])));
+    const x1 = Math.max(0, Math.min(1, Number(lb[2])));
+    const y1 = Math.max(0, Math.min(1, Number(lb[3])));
+    const width = Math.max(x1 - x0, 0.01);
+    const height = Math.max(y1 - y0, 0.006);
+    out.push({ left: x0, top: y0, width, height });
+  }
+  return deoverlapVerticalLineRects(out);
+}
 
 interface PdfPageCanvasProps {
   pdfDoc: pdfjsLib.PDFDocumentProxy;
@@ -283,13 +416,18 @@ interface PdfPageCanvasProps {
   renderQueue: PdfRenderQueue;
   pageHighlights: PdfBlock[];
   focusedBlockId: string | null;
+  highlightTargetPage: number | null;
   highlightTone: HighlightTone;
   highlightLabel?: string;
   highlightQuote?: string;
+  pageAnnotations: PaperAnnotation[];
+  activeAnnotationId: string | null;
+  onSelectAnnotation?: (annotation: PaperAnnotation) => void;
   searchQuery: string;
   activeSearchHitIndexInPage: number | null;
   onClearHighlight: () => void;
   registerHighlightEl: (blockId: string, el: HTMLDivElement | null) => void;
+  registerAnnotationEl: (annotationId: string, el: HTMLDivElement | null) => void;
   registerPageEl: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
 
@@ -305,13 +443,18 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   renderQueue,
   pageHighlights,
   focusedBlockId,
+  highlightTargetPage,
   highlightTone,
   highlightLabel,
   highlightQuote,
+  pageAnnotations,
+  activeAnnotationId,
+  onSelectAnnotation,
   searchQuery,
   activeSearchHitIndexInPage,
   onClearHighlight,
   registerHighlightEl,
+  registerAnnotationEl,
   registerPageEl,
 }: PdfPageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -501,20 +644,58 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     };
   }, [pdfDoc, pageNumber, shouldRender, containerWidth, zoom, fitWidth, renderQueue, retryNonce]);
 
+  const focusedBlockOnPage = useMemo(
+    () => (focusedBlockId ? pageHighlights.find((b) => b.block_id === focusedBlockId) ?? null : null),
+    [pageHighlights, focusedBlockId]
+  );
+
   useEffect(() => {
     const el = textLayerRef.current;
-    if (!shouldRender || !el || !highlightQuote || !focusedBlockId) {
+    if (!shouldRender || !el) {
       setPhraseRects([]);
       return;
     }
-    const hasFocusedOnThisPage = pageHighlights.some((b) => b.block_id === focusedBlockId);
-    if (!hasFocusedOnThisPage) {
+
+    const isPageOnlyQuoteTarget =
+      !focusedBlockOnPage &&
+      !focusedBlockId &&
+      highlightTargetPage === pageNumber &&
+      Boolean(highlightQuote?.trim());
+
+    if (!focusedBlockOnPage && !isPageOnlyQuoteTarget) {
       setPhraseRects([]);
       return;
     }
-    const rects = findQuoteRectsInTextLayer(el, highlightQuote);
+
+    const explicitQuote = highlightQuote?.trim() ?? '';
+    const isLegacyFrag = focusedBlockOnPage ? isLegacySingleLineFragment(focusedBlockOnPage) : false;
+    const effectiveQuote = explicitQuote || (isLegacyFrag ? focusedBlockOnPage?.text.trim() ?? '' : '');
+    if (!effectiveQuote) {
+      setPhraseRects([]);
+      return;
+    }
+
+    const expandIncomplete = shouldExpandLegacyQuote(
+      focusedBlockOnPage,
+      effectiveQuote,
+      highlightTone
+    );
+
+    const rects = findQuoteRectsInTextLayer(el, effectiveQuote, {
+      preferredBbox: focusedBlockOnPage?.bbox,
+      expandIncompleteSentence: expandIncomplete,
+    });
     setPhraseRects(rects);
-  }, [shouldRender, highlightQuote, focusedBlockId, pageHighlights, textLayerVersion]);
+  }, [
+    shouldRender,
+    highlightQuote,
+    focusedBlockId,
+    focusedBlockOnPage,
+    highlightTargetPage,
+    pageNumber,
+    highlightTone,
+    textLayerVersion,
+  ]);
 
   useEffect(() => {
     const el = textLayerRef.current;
@@ -524,6 +705,58 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     }
     setSearchMatchRects(findAllSearchMatchesInTextLayer(el, searchQuery));
   }, [shouldRender, searchQuery, textLayerVersion]);
+
+  const focusedBadgeAnchor = useMemo(() => {
+    let rects: NormalizedRect[] = [];
+    if (phraseRects.length > 0) {
+      rects = phraseRects;
+    } else if (focusedBlockOnPage) {
+      const lineRects = getBlockLineRects(focusedBlockOnPage);
+      if (lineRects.length > 0) {
+        rects = lineRects;
+      } else {
+        const [x0, y0, x1, y1] = focusedBlockOnPage.bbox;
+        rects = [
+          {
+            left: Math.max(0, Math.min(1, x0)),
+            top: Math.max(0, Math.min(1, y0)),
+            width: Math.max(Math.min(1, x1) - Math.max(0, x0), 0.02),
+            height: Math.max(Math.min(1, y1) - Math.max(0, y0), 0.015),
+          },
+        ];
+      }
+    }
+    if (rects.length === 0) return null;
+
+    let minTop = 1;
+    let minLeft = 1;
+    let maxRight = 0;
+    for (const r of rects) {
+      if (r.top < minTop) minTop = r.top;
+      if (r.left < minLeft) minLeft = r.left;
+      const rr = r.left + r.width;
+      if (rr > maxRight) maxRight = rr;
+    }
+
+    const centerX = 0.5 * (minLeft + maxRight);
+    const side: 'left' | 'right' = maxRight <= 0.54 && centerX < 0.48 ? 'left' : 'right';
+    const fullText = focusedBlockOnPage
+      ? `${highlightLabel ? `${highlightLabel} · ` : ''}${focusedBlockOnPage.block_id}`
+      : highlightLabel || `P.${pageNumber}`;
+    const shortText = focusedBlockOnPage
+      ? `P.${pageNumber} · ${focusedBlockOnPage.block_id}`
+      : `P.${pageNumber}`;
+
+    return {
+      topPct: Math.max(1, Math.min(82, minTop * 100)),
+      side,
+      fullText,
+      shortText,
+    };
+  }, [phraseRects, focusedBlockOnPage, highlightLabel, pageNumber]);
+
+  const outerGutterPx = Math.max(0, (containerWidth - displaySize.width) / 2);
+  const useOuterGutterPill = outerGutterPx >= 152;
 
   const textLayerScaleRatio = renderedZoom > 0 ? zoom / renderedZoom : 1;
 
@@ -579,6 +812,128 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         P.{pageNumber}
       </div>
 
+      {/* Saved User Annotations Highlight Layer (sits above canvas & below TextLayer so text stays selectable) */}
+      {pageAnnotations.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 z-[4]">
+          {pageAnnotations.map((ann) => {
+            if (!ann.rects || ann.rects.length === 0) return null;
+            const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
+            const isActive = ann.id === activeAnnotationId;
+            return ann.rects.map((r, rIdx) => (
+              <div
+                key={`ann-${ann.id}-${rIdx}`}
+                ref={
+                  rIdx === 0
+                    ? (el) => registerAnnotationEl(ann.id, el)
+                    : undefined
+                }
+                onClick={
+                  panMode && onSelectAnnotation
+                    ? (e) => {
+                        e.stopPropagation();
+                        onSelectAnnotation(ann);
+                      }
+                    : undefined
+                }
+                style={{
+                  left: `${Math.max(0, Math.min(1, r.x)) * 100}%`,
+                  top: `${Math.max(0, Math.min(1, r.y)) * 100}%`,
+                  width: `${Math.max(0.005, Math.min(1, r.width)) * 100}%`,
+                  height: `${Math.max(0.006, Math.min(1, r.height)) * 100}%`,
+                }}
+                title={ann.note.trim() ? `${ann.note.trim()}` : ann.quote || '已保存高亮'}
+                className={`pdf-annotation-rect absolute rounded-[2px] transition-all ${
+                  isActive ? style.rectActive : style.rectIdle
+                } ${panMode && onSelectAnnotation ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}`}
+              />
+            ));
+          })}
+        </div>
+      )}
+
+      {/* Saved User Annotations Interactive Note & Page-Note Badges */}
+      {pageAnnotations.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 z-[17]">
+          {/* Inline note badges anchored to highlighted rects */}
+          {pageAnnotations.map((ann) => {
+            if (!ann.rects || ann.rects.length === 0) return null;
+            const hasNote = ann.note.trim().length > 0;
+            const isActive = ann.id === activeAnnotationId;
+            if (!hasNote && !isActive) return null;
+            const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
+            const firstRect = ann.rects[0];
+            const rightPct = Math.min(97, (firstRect.x + firstRect.width) * 100);
+            const topPct = Math.max(0.5, firstRect.y * 100 - 0.6);
+            return (
+              <button
+                key={`ann-badge-${ann.id}`}
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectAnnotation?.(ann);
+                }}
+                style={{
+                  left: `calc(${rightPct}% + 2px)`,
+                  top: `${topPct}%`,
+                }}
+                title={hasNote ? `笔记：${ann.note.trim()}` : ann.quote || '查看标注'}
+                aria-label={hasNote ? `查看笔记：${ann.note.trim()}` : '查看高亮标注'}
+                className={`pointer-events-auto absolute -translate-y-1/4 inline-flex items-center justify-center w-4 h-4 rounded-full border shadow-sm transition-transform hover:scale-110 ${
+                  isActive ? style.badgeActive : style.badge
+                }`}
+              >
+                {hasNote ? (
+                  <StickyNote className="w-2.5 h-2.5" />
+                ) : (
+                  <Highlighter className="w-2.5 h-2.5" />
+                )}
+              </button>
+            );
+          })}
+
+          {/* Standalone page-level notes / bookmarks (annotations without rects) */}
+          {pageAnnotations.some((ann) => !ann.rects || ann.rects.length === 0) && (
+            <div className="pointer-events-auto absolute top-2 left-2 flex flex-wrap items-center gap-1 max-w-[75%]">
+              {pageAnnotations
+                .filter((ann) => !ann.rects || ann.rects.length === 0)
+                .map((ann) => {
+                  const style = ANNOTATION_STYLE_MAP[ann.color] ?? ANNOTATION_STYLE_MAP.yellow;
+                  const isActive = ann.id === activeAnnotationId;
+                  const label =
+                    ann.note.trim() || ann.quote.trim() || (ann.kind === 'bookmark' ? '页签' : '页级笔记');
+                  return (
+                    <div
+                      key={`ann-page-${ann.id}`}
+                      ref={(el) => registerAnnotationEl(ann.id, el)}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectAnnotation?.(ann);
+                        }}
+                        title={label}
+                        className={`inline-flex items-center gap-1 max-w-[180px] px-1.5 py-0.5 rounded-full border text-[10px] font-medium shadow-sm transition-all ${
+                          isActive ? style.badgeActive : style.badge
+                        }`}
+                      >
+                        {ann.kind === 'bookmark' ? (
+                          <Bookmark className="w-2.5 h-2.5 shrink-0" />
+                        ) : (
+                          <StickyNote className="w-2.5 h-2.5 shrink-0" />
+                        )}
+                        <span className="truncate">{label}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Search Matches Overlay */}
       {searchMatchRects.length > 0 && (
         <div className="pointer-events-none absolute inset-0 z-[12]">
@@ -604,114 +959,225 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         </div>
       )}
 
-      {/* Phrase-level Precise Quote Highlight Overlay */}
+      {/* Phrase-level Precise Multi-Line Quote Underline Overlay (clean yellow underline only) */}
       {phraseRects.length > 0 && (
-        <div className="pointer-events-none absolute inset-0 z-[15]">
-          {phraseRects.map((r, idx) => (
-            <div
-              key={`q-${idx}`}
-              style={{
-                left: `${r.left * 100}%`,
-                top: `${r.top * 100}%`,
-                width: `${r.width * 100}%`,
-                height: `${r.height * 100}%`,
-              }}
-              className={`absolute rounded-[3px] transition-opacity ${toneStyle.phraseFill}`}
-            />
-          ))}
+        <div className="pointer-events-none absolute inset-0 z-[19]">
+          {phraseRects.map((r, idx) => {
+            const isFirst = idx === 0;
+            return (
+              <div
+                key={`q-${idx}`}
+                ref={
+                  isFirst
+                    ? (el) => registerHighlightEl(focusedBlockOnPage?.block_id ?? '__quote__', el)
+                    : undefined
+                }
+                style={{
+                  left: `${r.left * 100}%`,
+                  top: `${r.top * 100}%`,
+                  width: `${r.width * 100}%`,
+                  height: `${r.height * 100}%`,
+                }}
+                className={`absolute transition-opacity ${toneStyle.lineTintFocused}`}
+              >
+                <div
+                  className={`absolute left-0 right-0 bottom-0 h-[2.5px] rounded-full ${toneStyle.underlineFocused}`}
+                />
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Normalized Block BBox Highlight Overlay Layer */}
+      {/* Normalized Block / Per-Line BBox Underline Overlay Layer (clean yellow underline only) */}
       <div className="pointer-events-none absolute inset-0 z-[18]">
         {pageHighlights.map((block) => {
+          const isFocused = block.block_id === focusedBlockId;
+          // When precise multi-line phraseRects are active for the focused block,
+          // let phraseRects serve as the crisp underline without a mismatched outer box
+          if (isFocused && phraseRects.length > 0) {
+            return null;
+          }
+
+          const lineRects = getBlockLineRects(block);
+          if (lineRects.length > 0) {
+            return (
+              <div key={block.block_id} className="contents">
+                {lineRects.map((lr, lIdx) => {
+                  const isFirst = lIdx === 0;
+                  return (
+                    <div
+                      key={`${block.block_id}-l${lIdx}`}
+                      ref={isFirst ? (el) => registerHighlightEl(block.block_id, el) : undefined}
+                      style={{
+                        left: `${lr.left * 100}%`,
+                        top: `${lr.top * 100}%`,
+                        width: `${lr.width * 100}%`,
+                        height: `${lr.height * 100}%`,
+                      }}
+                      className={`absolute transition-all ${
+                        isFocused
+                          ? `${toneStyle.lineTintFocused} z-20`
+                          : `${toneStyle.lineTintSecondary} z-10`
+                      }`}
+                    >
+                      <div
+                        className={`absolute left-0 right-0 bottom-0 rounded-full ${
+                          isFocused
+                            ? `h-[2.5px] ${toneStyle.underlineFocused}`
+                            : `h-[2px] ${toneStyle.underlineSecondary}`
+                        }`}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          }
+
           const [x0, y0, x1, y1] = block.bbox;
           const left = Math.max(0, Math.min(1, x0)) * 100;
           const top = Math.max(0, Math.min(1, y0)) * 100;
           const width = Math.max(Math.min(1, x1) - Math.max(0, x0), 0.02) * 100;
           const height = Math.max(Math.min(1, y1) - Math.max(0, y0), 0.015) * 100;
-          const isFocused = block.block_id === focusedBlockId;
-          const nearTopEdge = top < 5;
 
           return (
             <div
               key={block.block_id}
               ref={(el) => registerHighlightEl(block.block_id, el)}
               style={{
-                left: `calc(${left}% - 4px)`,
-                top: `calc(${top}% - 3px)`,
-                width: `calc(${width}% + 8px)`,
-                height: `calc(${height}% + 6px)`,
+                left: `calc(${left}% - 2px)`,
+                top: `calc(${top}% - 1px)`,
+                width: `calc(${width}% + 4px)`,
+                height: `calc(${height}% + 2px)`,
               }}
-              className={`absolute rounded-[5px] transition-all ${
-                isFocused
-                  ? phraseRects.length > 0
-                    ? `${toneStyle.blockFocusedSubtle} z-20`
-                    : `${toneStyle.blockFocused} z-20`
-                  : `${toneStyle.blockSecondary} z-10`
+              className={`absolute rounded-[3px] transition-all ${
+                isFocused ? `${toneStyle.blockFocused} z-20` : `${toneStyle.blockSecondary} z-10`
               }`}
-            >
-              {isFocused && (
-                <div
-                  className={`absolute left-0 top-0.5 bottom-0.5 w-[3px] rounded-full ${toneStyle.accentBar}`}
-                />
-              )}
-
-              {isFocused && (
-                <div
-                  className={`pointer-events-auto absolute right-0 inline-flex items-center gap-1 max-w-[220px] pl-2 pr-1 py-0.5 rounded-full bg-slate-800/85 backdrop-blur-sm text-white text-[10px] font-medium shadow-md whitespace-nowrap ${
-                    nearTopEdge ? 'top-1 right-1' : '-top-6 right-0'
-                  }`}
-                >
-                  <span className="truncate">
-                    {highlightLabel ? `${highlightLabel} · ` : ''}
-                    {block.block_id}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onClearHighlight();
-                    }}
-                    className="p-0.5 rounded-full hover:bg-white/20 transition-colors shrink-0"
-                    title="取消原文高亮"
-                    aria-label="取消原文高亮"
-                  >
-                    <X className="w-2.5 h-2.5" />
-                  </button>
-                </div>
-              )}
-            </div>
+            />
           );
         })}
       </div>
+
+      {/* Side-Margin Citation Badge (never occludes PDF body text) */}
+      {focusedBadgeAnchor && (
+        <div
+          style={
+            useOuterGutterPill
+              ? {
+                  top: `${focusedBadgeAnchor.topPct}%`,
+                  ...(focusedBadgeAnchor.side === 'right'
+                    ? { left: 'calc(100% + 8px)' }
+                    : { right: 'calc(100% + 8px)' }),
+                }
+              : {
+                  top: `${focusedBadgeAnchor.topPct}%`,
+                  ...(focusedBadgeAnchor.side === 'right'
+                    ? { right: '3px' }
+                    : { left: '3px' }),
+                }
+          }
+          title={focusedBadgeAnchor.fullText}
+          className="pointer-events-auto absolute z-[21]"
+        >
+          {useOuterGutterPill ? (
+            <div className="inline-flex items-center gap-1 max-w-[144px] pl-2 pr-1 py-0.5 rounded-full bg-slate-800/90 text-white text-[10px] font-medium shadow-md whitespace-nowrap">
+              <span className="truncate">{focusedBadgeAnchor.fullText}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClearHighlight();
+                }}
+                className="p-0.5 rounded-full hover:bg-white/20 transition-colors shrink-0"
+                title="取消原文高亮"
+                aria-label="取消原文高亮"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-1 w-[22px] py-1.5 px-0.5 rounded-md bg-slate-800/88 text-white shadow-md select-none">
+              <span
+                style={{ writingMode: 'vertical-rl' }}
+                className="text-[9.5px] leading-none font-medium tracking-wide max-h-[112px] overflow-hidden text-ellipsis whitespace-nowrap"
+              >
+                {focusedBadgeAnchor.shortText}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClearHighlight();
+                }}
+                className="p-0.5 rounded-full hover:bg-white/20 transition-colors shrink-0"
+                title="取消原文高亮"
+                aria-label="取消原文高亮"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 });
 
 function findFallbackBlocksByQuote(
   quote: string | undefined,
-  blocks: Record<string, PdfBlock>
+  blocks: Record<string, PdfBlock>,
+  preferredPage?: number
 ): PdfBlock[] {
   if (!quote || quote.trim().length < 6) return [];
   const normalizedQuote = normalizeSearchText(quote);
-  const snippet = normalizedQuote.slice(0, 48);
-  const allBlocks = Object.values(blocks);
+  const compactQuote = normalizedQuote.replace(/\s+/g, '');
+  if (compactQuote.length < 4) return [];
 
-  const exact = allBlocks.filter((b) =>
-    normalizeSearchText(b.text).includes(snippet)
+  const allBlocks = Object.values(blocks);
+  const orderedBlocks = preferredPage
+    ? [
+        ...allBlocks.filter((b) => b.page === preferredPage),
+        ...allBlocks.filter((b) => b.page !== preferredPage),
+      ]
+    : allBlocks;
+
+  const snippet = compactQuote.slice(0, 36);
+  const exact = orderedBlocks.filter((b) =>
+    normalizeSearchText(b.text).replace(/\s+/g, '').includes(snippet)
   );
   if (exact.length > 0) return exact.slice(0, 2);
 
+  // Legacy multi-line quote spanning consecutive single-line blocks on the same page
+  const byPage = new Map<number, PdfBlock[]>();
+  for (const b of orderedBlocks) {
+    const arr = byPage.get(b.page) ?? [];
+    arr.push(b);
+    byPage.set(b.page, arr);
+  }
+  for (const pageBlks of byPage.values()) {
+    for (let i = 0; i < pageBlks.length; i += 1) {
+      let combined = normalizeSearchText(pageBlks[i].text).replace(/\s+/g, '');
+      const span: PdfBlock[] = [pageBlks[i]];
+      for (let j = i + 1; j < Math.min(pageBlks.length, i + 5); j += 1) {
+        combined += normalizeSearchText(pageBlks[j].text).replace(/\s+/g, '');
+        span.push(pageBlks[j]);
+        if (combined.includes(snippet)) {
+          return span;
+        }
+      }
+    }
+  }
+
   const tokens = normalizedQuote
     .split(/[^a-z0-9\u4e00-\u9fa5]+/i)
-    .filter((t) => t.length >= 4)
+    .filter((t) => t.length >= 2)
     .slice(0, 8);
   if (tokens.length === 0) return [];
 
   let best: PdfBlock | null = null;
   let bestScore = 0;
-  for (const b of allBlocks) {
+  for (const b of orderedBlocks) {
     const lower = normalizeSearchText(b.text);
     let score = 0;
     for (const tok of tokens) {
@@ -735,25 +1201,40 @@ export function PdfViewer({
   externalExplainRequest,
   onOpenSettings,
   onUsageUpdated,
+  annotations = EMPTY_ANNOTATIONS,
+  activeAnnotationId = null,
+  onCreateAnnotation,
+  onSelectAnnotation,
 }: PdfViewerProps) {
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pagesContentRef = useRef<HTMLDivElement | null>(null);
   const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const pageInputRef = useRef<HTMLInputElement | null>(null);
   const highlightElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const annotationElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const pageElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
   const explainAbortRef = useRef<AbortController | null>(null);
   const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
+  const isSelectingInPdfRef = useRef(false);
 
   const [selectionMenu, setSelectionMenu] = useState<{
     text: string;
     page: number | null;
+    rects: AnnotationRect[];
     left: number;
     top: number;
     copied: boolean;
+    annotating: boolean;
+    noteDraft: string;
+    saving: boolean;
+    saveError: string | null;
   } | null>(null);
+  const [annotationColor, setAnnotationColor] = useState<AnnotationColor>('yellow');
+  const [pageInputValue, setPageInputValue] = useState('1');
+  const [pageInputFocused, setPageInputFocused] = useState(false);
 
   const [explainCard, setExplainCard] = useState<{
     open: boolean;
@@ -1081,63 +1562,186 @@ export function PdfViewer({
     );
   }, []);
 
-  const handleViewportMouseUp = useCallback(() => {
-    if (interactionMode !== 'select') {
-      setSelectionMenu(null);
-      return;
+  // Sync editable page jump input with currentPage when user is not actively typing
+  useEffect(() => {
+    if (!pageInputFocused) {
+      setPageInputValue(String(currentPage));
     }
-    window.setTimeout(() => {
+  }, [currentPage, pageInputFocused]);
+
+  const annotationsRef = useRef(annotations);
+  annotationsRef.current = annotations;
+  const onSelectAnnotationRef = useRef(onSelectAnnotation);
+  onSelectAnnotationRef.current = onSelectAnnotation;
+
+  const capturePdfSelection = useCallback(
+    (clickPoint?: { clientX: number; clientY: number }) => {
+      if (interactionMode !== 'select') {
+        setSelectionMenu(null);
+        return;
+      }
+
+      window.setTimeout(() => {
+        const container = scrollContainerRef.current;
+        const root = viewerRootRef.current;
+        if (!container || !root) return;
+
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          setSelectionMenu(null);
+          // In select mode, a plain click inside a saved annotation rect still selects that annotation
+          if (clickPoint && onSelectAnnotationRef.current && annotationsRef.current.length > 0) {
+            const hitEl = document.elementFromPoint(clickPoint.clientX, clickPoint.clientY);
+            const hitPageEl =
+              hitEl instanceof HTMLElement
+                ? (hitEl.closest('[data-page-number]') as HTMLElement | null)
+                : null;
+            const hitPageNum = hitPageEl?.dataset.pageNumber
+              ? Number.parseInt(hitPageEl.dataset.pageNumber, 10)
+              : NaN;
+            if (hitPageEl && Number.isFinite(hitPageNum)) {
+              const pRect = hitPageEl.getBoundingClientRect();
+              if (pRect.width > 0 && pRect.height > 0) {
+                const rx = (clickPoint.clientX - pRect.left) / pRect.width;
+                const ry = (clickPoint.clientY - pRect.top) / pRect.height;
+                const matched = annotationsRef.current.find(
+                  (ann) =>
+                    ann.page === hitPageNum &&
+                    ann.rects.some(
+                      (r) =>
+                        rx >= r.x - 0.004 &&
+                        rx <= r.x + r.width + 0.004 &&
+                        ry >= r.y - 0.004 &&
+                        ry <= r.y + r.height + 0.004
+                    )
+                );
+                if (matched) {
+                  onSelectAnnotationRef.current(matched);
+                }
+              }
+            }
+          }
+          return;
+        }
+
+        const range = sel.getRangeAt(0);
+        const startNode = range.startContainer;
+        const startEl =
+          startNode instanceof HTMLElement ? startNode : startNode.parentElement;
+        if (!startEl || !container.contains(startEl)) {
+          setSelectionMenu(null);
+          return;
+        }
+
+        const pageEl = startEl.closest('[data-page-number]') as HTMLElement | null;
+        const pageNum = pageEl?.dataset.pageNumber
+          ? Number.parseInt(pageEl.dataset.pageNumber, 10)
+          : currentPageRef.current;
+        const textLayerEl = pageEl?.querySelector('.pdf-text-layer') as HTMLElement | null;
+
+        let text = '';
+        let rects: AnnotationRect[] = [];
+        let anchorRect: DOMRect | null = null;
+
+        if (pageEl && textLayerEl) {
+          const extracted = extractPdfSelection(sel, pageEl, textLayerEl, {
+            syncLiveSelection: true,
+          });
+          if (extracted) {
+            text = extracted.text;
+            rects = extracted.rects;
+            anchorRect = extracted.boundingRect;
+          }
+        }
+
+        if (!text) {
+          text = sel.toString().replace(/\s+/g, ' ').trim();
+          anchorRect = range.getBoundingClientRect();
+        }
+
+        if (text.length < 2) {
+          setSelectionMenu(null);
+          return;
+        }
+
+        const rootRect = root.getBoundingClientRect();
+        if (!anchorRect || (anchorRect.width === 0 && anchorRect.height === 0)) {
+          setSelectionMenu(null);
+          return;
+        }
+
+        const rawLeft = anchorRect.left - rootRect.left + anchorRect.width / 2;
+        const clampedLeft = Math.min(Math.max(rawLeft, 148), Math.max(148, rootRect.width - 148));
+        const preferTop = anchorRect.top - rootRect.top - 44;
+        const top = preferTop >= 48 ? preferTop : anchorRect.bottom - rootRect.top + 8;
+
+        setSelectionMenu({
+          text,
+          page: Number.isFinite(pageNum) ? pageNum : null,
+          rects,
+          left: clampedLeft,
+          top: Math.min(Math.max(top, 46), Math.max(46, rootRect.height - 56)),
+          copied: false,
+          annotating: false,
+          noteDraft: '',
+          saving: false,
+          saveError: null,
+        });
+      }, 20);
+    },
+    [interactionMode]
+  );
+
+  const handleViewportMouseUp = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      isSelectingInPdfRef.current = false;
+      capturePdfSelection({ clientX: e.clientX, clientY: e.clientY });
+    },
+    [capturePdfSelection]
+  );
+
+  // Also handle drags that start inside the PDF pane and release outside the scroll container
+  useEffect(() => {
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (!isSelectingInPdfRef.current) return;
+      isSelectingInPdfRef.current = false;
       const container = scrollContainerRef.current;
-      const root = viewerRootRef.current;
-      if (!container || !root) return;
+      if (container && container.contains(e.target as Node)) return;
+      capturePdfSelection({ clientX: e.clientX, clientY: e.clientY });
+    };
+    window.addEventListener('mouseup', onWindowMouseUp);
+    return () => window.removeEventListener('mouseup', onWindowMouseUp);
+  }, [capturePdfSelection]);
 
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+  const handleSaveSelectionAnnotation = useCallback(
+    async (kind: AnnotationKind, noteText: string) => {
+      if (!selectionMenu || !onCreateAnnotation) return;
+      const targetPage = selectionMenu.page ?? currentPageRef.current;
+      if (!targetPage || targetPage < 1) return;
+
+      setSelectionMenu((prev) => (prev ? { ...prev, saving: true, saveError: null } : null));
+      try {
+        await onCreateAnnotation({
+          page: targetPage,
+          quote: selectionMenu.text,
+          note: noteText.trim(),
+          color: annotationColor,
+          kind,
+          rects: selectionMenu.rects,
+        });
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {
+          // Ignore selection clear errors
+        }
         setSelectionMenu(null);
-        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '保存标注失败，请重试';
+        setSelectionMenu((prev) => (prev ? { ...prev, saving: false, saveError: msg } : null));
       }
-
-      const text = sel.toString().trim();
-      if (text.length < 2) {
-        setSelectionMenu(null);
-        return;
-      }
-
-      const range = sel.getRangeAt(0);
-      const startNode = range.startContainer;
-      const startEl =
-        startNode instanceof HTMLElement ? startNode : startNode.parentElement;
-      if (!startEl || !container.contains(startEl)) {
-        setSelectionMenu(null);
-        return;
-      }
-
-      const pageEl = startEl.closest('[data-page-number]') as HTMLElement | null;
-      const pageNum = pageEl?.dataset.pageNumber
-        ? Number.parseInt(pageEl.dataset.pageNumber, 10)
-        : currentPageRef.current;
-
-      const rangeRect = range.getBoundingClientRect();
-      const rootRect = root.getBoundingClientRect();
-      if (rangeRect.width === 0 && rangeRect.height === 0) {
-        setSelectionMenu(null);
-        return;
-      }
-
-      const rawLeft = rangeRect.left - rootRect.left + rangeRect.width / 2;
-      const clampedLeft = Math.min(Math.max(rawLeft, 128), Math.max(128, rootRect.width - 128));
-      const preferTop = rangeRect.top - rootRect.top - 42;
-      const top = preferTop >= 48 ? preferTop : rangeRect.bottom - rootRect.top + 8;
-
-      setSelectionMenu({
-        text,
-        page: Number.isFinite(pageNum) ? pageNum : null,
-        left: clampedLeft,
-        top: Math.min(Math.max(top, 46), Math.max(46, rootRect.height - 48)),
-        copied: false,
-      });
-    }, 15);
-  }, [interactionMode]);
+    },
+    [selectionMenu, onCreateAnnotation, annotationColor]
+  );
 
   useEffect(() => {
     if (!selectionMenu) return;
@@ -1260,6 +1864,9 @@ export function PdfViewer({
   }, [interactionMode, capturePageAnchorAt, commitGpuZoom, renderQueue]);
 
   const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (interactionMode === 'select' && e.button === 0) {
+      isSelectingInPdfRef.current = true;
+    }
     const allowPan =
       (interactionMode === 'pan' && e.button === 0) ||
       (interactionMode === 'select' && e.button === 1);
@@ -1512,7 +2119,7 @@ export function PdfViewer({
       }
     }
     if (matched.length > 0) return matched;
-    return findFallbackBlocksByQuote(activeHighlight.quote, blocks);
+    return findFallbackBlocksByQuote(activeHighlight.quote, blocks, activeHighlight.page);
   }, [activeHighlight, blocks]);
 
   useEffect(() => {
@@ -1524,31 +2131,42 @@ export function PdfViewer({
       ? resolvedHighlights[Math.min(focusedAnchorIdx, resolvedHighlights.length - 1)]
       : null;
 
+  const targetHighlightPage = focusedBlock?.page ?? activeHighlight?.page ?? null;
+
   useEffect(() => {
-    if (!focusedBlock || !pdfDoc) return;
-    setCurrentPage(focusedBlock.page);
+    if (!targetHighlightPage || !pdfDoc) return;
+    setCurrentPage(targetHighlightPage);
 
     const scrollNow = () => {
-      const el = highlightElsRef.current.get(focusedBlock.block_id);
+      const targetKey = focusedBlock?.block_id ?? '__quote__';
+      const el = highlightElsRef.current.get(targetKey);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
         return;
       }
-      const pageEl = pageElsRef.current.get(focusedBlock.page);
+      const pageEl = pageElsRef.current.get(targetHighlightPage);
       if (pageEl) {
         pageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     };
 
-    const timer = window.setTimeout(scrollNow, 100);
+    const timer = window.setTimeout(scrollNow, 110);
     return () => window.clearTimeout(timer);
-  }, [focusedBlock, activeHighlight?.triggerId, pdfDoc]);
+  }, [focusedBlock, targetHighlightPage, activeHighlight?.triggerId, pdfDoc]);
 
   const registerHighlightEl = useCallback((blockId: string, el: HTMLDivElement | null) => {
     if (el) {
       highlightElsRef.current.set(blockId, el);
     } else {
       highlightElsRef.current.delete(blockId);
+    }
+  }, []);
+
+  const registerAnnotationEl = useCallback((annotationId: string, el: HTMLDivElement | null) => {
+    if (el) {
+      annotationElsRef.current.set(annotationId, el);
+    } else {
+      annotationElsRef.current.delete(annotationId);
     }
   }, []);
 
@@ -1560,15 +2178,69 @@ export function PdfViewer({
     }
   }, []);
 
-  const jumpToPage = (pageNum: number) => {
-    const clamped = Math.max(1, Math.min(numPages || 1, pageNum));
-    setCurrentPage(clamped);
-    const pageEl = pageElsRef.current.get(clamped);
-    pageEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
+  const activeAnnotation = useMemo(
+    () =>
+      activeAnnotationId
+        ? annotations.find((ann) => ann.id === activeAnnotationId) ?? null
+        : null,
+    [annotations, activeAnnotationId]
+  );
+
+  // Smoothly scroll to the active saved annotation whenever activeAnnotationId changes
+  useEffect(() => {
+    if (!activeAnnotation || !pdfDoc) return;
+    setCurrentPage(activeAnnotation.page);
+
+    const scrollNow = () => {
+      const annEl = annotationElsRef.current.get(activeAnnotation.id);
+      if (annEl) {
+        annEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        return;
+      }
+      const pageEl = pageElsRef.current.get(activeAnnotation.page);
+      if (pageEl) {
+        pageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+
+    const timer = window.setTimeout(scrollNow, 90);
+    return () => window.clearTimeout(timer);
+  }, [activeAnnotation, pdfDoc]);
+
+  const jumpToPage = useCallback(
+    (pageNum: number) => {
+      const clamped = Math.max(1, Math.min(numPages || 1, pageNum));
+      setCurrentPage(clamped);
+      setPageInputValue(String(clamped));
+      const pageEl = pageElsRef.current.get(clamped);
+      pageEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+    [numPages]
+  );
+
+  const commitPageInput = useCallback(() => {
+    setPageInputFocused(false);
+    if (numPages <= 0) {
+      setPageInputValue('1');
+      return;
+    }
+    const parsed = Number.parseInt(pageInputValue.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setPageInputValue(String(currentPageRef.current));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(numPages, parsed));
+    setPageInputValue(String(clamped));
+    if (clamped !== currentPageRef.current) {
+      jumpToPage(clamped);
+    } else {
+      const pageEl = pageElsRef.current.get(clamped);
+      pageEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [numPages, pageInputValue, jumpToPage]);
 
   const handleScroll = () => {
-    if (selectionMenu) {
+    if (selectionMenu && !selectionMenu.annotating) {
       setSelectionMenu(null);
     }
     if (isGpuZoomingRef.current) return;
@@ -1579,7 +2251,12 @@ export function PdfViewer({
     let bestDist = Infinity;
     pageElsRef.current.forEach((el, pNum) => {
       const rect = el.getBoundingClientRect();
-      const dist = Math.abs(rect.top - midY);
+      if (rect.top <= midY && rect.bottom >= midY) {
+        closestPage = pNum;
+        bestDist = 0;
+        return;
+      }
+      const dist = Math.min(Math.abs(rect.top - midY), Math.abs(rect.bottom - midY));
       if (dist < bestDist) {
         bestDist = dist;
         closestPage = pNum;
@@ -1600,10 +2277,11 @@ export function PdfViewer({
     };
     visiblePages.forEach(addWindow);
     addWindow(currentPage);
-    if (focusedBlock) addWindow(focusedBlock.page);
+    if (targetHighlightPage) addWindow(targetHighlightPage);
+    if (activeAnnotation) addWindow(activeAnnotation.page);
     if (activeSearchHit) addWindow(activeSearchHit.page);
     return set;
-  }, [visiblePages, currentPage, focusedBlock, activeSearchHit, numPages]);
+  }, [visiblePages, currentPage, targetHighlightPage, activeAnnotation, activeSearchHit, numPages]);
 
   const highlightsByPage = useMemo(() => {
     const map = new Map<number, PdfBlock[]>();
@@ -1614,6 +2292,16 @@ export function PdfViewer({
     }
     return map;
   }, [resolvedHighlights]);
+
+  const annotationsByPage = useMemo(() => {
+    const map = new Map<number, PaperAnnotation[]>();
+    for (const ann of annotations) {
+      const arr = map.get(ann.page) ?? [];
+      arr.push(ann);
+      map.set(ann.page, arr);
+    }
+    return map;
+  }, [annotations]);
 
   return (
     <div
@@ -1626,21 +2314,60 @@ export function PdfViewer({
           <button
             type="button"
             onClick={() => jumpToPage(currentPage - 1)}
-            disabled={currentPage <= 1}
+            disabled={currentPage <= 1 || numPages <= 0}
             className="p-1 rounded hover:bg-paper-100 dark:hover:bg-slate-800 disabled:opacity-35 text-ink-700 dark:text-slate-300"
             title="上一页"
+            aria-label="上一页"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
           </button>
-          <span className="font-mono text-[11px] text-ink-700 dark:text-slate-300 px-1.5">
-            {numPages > 0 ? `${currentPage} / ${numPages}` : '—'}
-          </span>
+          {numPages > 0 ? (
+            <div className="inline-flex items-center gap-1 px-0.5 font-mono text-[11px] text-ink-700 dark:text-slate-300">
+              <input
+                ref={pageInputRef}
+                type="text"
+                inputMode="numeric"
+                aria-label="当前页码（输入页码回车跳转）"
+                title="输入页码后按回车或点击空白处跳转"
+                value={pageInputValue}
+                onFocus={(e) => {
+                  setPageInputFocused(true);
+                  e.currentTarget.select();
+                }}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/[^\d]/g, '');
+                  setPageInputValue(digitsOnly);
+                }}
+                onBlur={commitPageInput}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitPageInput();
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setPageInputValue(String(currentPage));
+                    setPageInputFocused(false);
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-9 h-6 px-1 text-center font-mono text-[11px] rounded border border-paper-200 dark:border-slate-700 bg-paper-50/70 dark:bg-slate-800/80 text-ink-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40 transition-colors"
+              />
+              <span className="text-ink-400 dark:text-slate-500 select-none">/</span>
+              <span className="select-none">{numPages}</span>
+            </div>
+          ) : (
+            <span className="font-mono text-[11px] text-ink-700 dark:text-slate-300 px-1.5">
+              —
+            </span>
+          )}
           <button
             type="button"
             onClick={() => jumpToPage(currentPage + 1)}
-            disabled={currentPage >= numPages}
+            disabled={currentPage >= numPages || numPages <= 0}
             className="p-1 rounded hover:bg-paper-100 dark:hover:bg-slate-800 disabled:opacity-35 text-ink-700 dark:text-slate-300"
             title="下一页"
+            aria-label="下一页"
           >
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
@@ -1833,6 +2560,11 @@ export function PdfViewer({
                 <span className="ml-1.5 font-mono text-[11px] opacity-75">
                   P.{focusedBlock.page} · {focusedBlock.block_id}
                 </span>
+              ) : targetHighlightPage ? (
+                <span className="ml-1.5 font-mono text-[11px] opacity-75">
+                  P.{targetHighlightPage}
+                  {activeHighlight.quote ? ` · “${activeHighlight.quote.slice(0, 32)}...”` : ''}
+                </span>
               ) : (
                 <span className="ml-1.5 text-[11px] opacity-75">
                   （未命中坐标块{activeHighlight.quote ? `：“${activeHighlight.quote.slice(0, 36)}...”` : ''}）
@@ -1935,9 +2667,13 @@ export function PdfViewer({
                 renderQueue={renderQueue}
                 pageHighlights={highlightsByPage.get(pageNum) ?? EMPTY_HIGHLIGHTS}
                 focusedBlockId={focusedBlock?.block_id ?? null}
+                highlightTargetPage={targetHighlightPage}
                 highlightTone={highlightTone}
                 highlightLabel={activeHighlight?.label}
                 highlightQuote={activeHighlight?.quote}
+                pageAnnotations={annotationsByPage.get(pageNum) ?? EMPTY_ANNOTATIONS}
+                activeAnnotationId={activeAnnotationId}
+                onSelectAnnotation={onSelectAnnotation}
                 searchQuery={searchOpen ? searchQuery : ''}
                 activeSearchHitIndexInPage={
                   activeSearchHit && activeSearchHit.page === pageNum
@@ -1946,6 +2682,7 @@ export function PdfViewer({
                 }
                 onClearHighlight={onClearHighlight}
                 registerHighlightEl={registerHighlightEl}
+                registerAnnotationEl={registerAnnotationEl}
                 registerPageEl={registerPageEl}
               />
             ))}
@@ -1953,7 +2690,7 @@ export function PdfViewer({
         )}
       </div>
 
-      {/* Floating Selection Mini-Toolbar */}
+      {/* Floating Selection Mini-Toolbar & Inline Highlight/Note Composer */}
       {selectionMenu && (
         <div
           ref={selectionToolbarRef}
@@ -1962,59 +2699,199 @@ export function PdfViewer({
             top: `${selectionMenu.top}px`,
             transform: 'translateX(-50%)',
           }}
-          className="absolute z-40 inline-flex items-center gap-0.5 rounded-xl border border-paper-300/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl shadow-ink-900/15 dark:shadow-black/50 p-1 text-[11.5px] select-none"
+          className="absolute z-40 rounded-xl border border-paper-300/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl shadow-ink-900/15 dark:shadow-black/50 p-1 text-[11.5px]"
         >
-          {paperId && llmSettings && (
-            <>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() =>
-                  void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'explain')
-                }
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>结合本文解释</span>
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() =>
-                  void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'translate')
-                }
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition-colors whitespace-nowrap"
-              >
-                <Languages className="w-3.5 h-3.5 shrink-0" />
-                <span>精准翻译</span>
-              </button>
-              <div className="w-px h-4 bg-paper-200 dark:bg-slate-700 mx-0.5" />
-            </>
-          )}
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={async () => {
-              const ok = await copyTextReliable(selectionMenu.text);
-              if (ok) {
-                setSelectionMenu((prev) => (prev ? { ...prev, copied: true } : null));
-                window.setTimeout(() => setSelectionMenu(null), 700);
-              }
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-          >
-            {selectionMenu.copied ? (
+          <div className="inline-flex items-center gap-0.5 select-none">
+            {paperId && llmSettings && (
               <>
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>复制</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() =>
+                    void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'explain')
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>结合本文解释</span>
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() =>
+                    void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'translate')
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition-colors whitespace-nowrap"
+                >
+                  <Languages className="w-3.5 h-3.5 shrink-0" />
+                  <span>精准翻译</span>
+                </button>
+                <div className="w-px h-4 bg-paper-200 dark:bg-slate-700 mx-0.5" />
               </>
             )}
-          </button>
+
+            {onCreateAnnotation && (
+              <>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() =>
+                    setSelectionMenu((prev) => {
+                      if (!prev) return null;
+                      const nextOpen = !prev.annotating;
+                      const rootH = viewerRootRef.current?.clientHeight ?? 600;
+                      const rootW = viewerRootRef.current?.clientWidth ?? 520;
+                      return {
+                        ...prev,
+                        annotating: nextOpen,
+                        saveError: null,
+                        left: nextOpen
+                          ? Math.min(Math.max(prev.left, 162), Math.max(162, rootW - 162))
+                          : prev.left,
+                        top: nextOpen
+                          ? Math.min(prev.top, Math.max(46, rootH - 210))
+                          : prev.top,
+                      };
+                    })
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                    selectionMenu.annotating
+                      ? 'bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200'
+                      : 'text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15'
+                  }`}
+                  title="高亮选中片段或记录批注笔记"
+                >
+                  <Highlighter className="w-3.5 h-3.5 shrink-0" />
+                  <span>高亮 / 笔记</span>
+                </button>
+                <div className="w-px h-4 bg-paper-200 dark:bg-slate-700 mx-0.5" />
+              </>
+            )}
+
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={async () => {
+                const ok = await copyTextReliable(selectionMenu.text);
+                if (ok) {
+                  setSelectionMenu((prev) => (prev ? { ...prev, copied: true } : null));
+                  window.setTimeout(() => setSelectionMenu(null), 700);
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              {selectionMenu.copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>复制</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {selectionMenu.annotating && onCreateAnnotation && (
+            <div className="mt-1.5 pt-2 px-1.5 pb-1 border-t border-paper-200 dark:border-slate-700/80 w-[300px] max-w-[calc(100vw-32px)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10.5px] text-ink-500 dark:text-slate-400">颜色</span>
+                  {ANNOTATION_COLORS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      disabled={selectionMenu.saving}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setAnnotationColor(c.id)}
+                      title={c.label}
+                      aria-label={`选择${c.label}高亮`}
+                      className={`w-4 h-4 rounded-full border transition-transform ${c.swatch} ${
+                        annotationColor === c.id
+                          ? 'ring-2 ring-offset-1 ring-ink-700 dark:ring-slate-200 dark:ring-offset-slate-900 scale-110'
+                          : 'opacity-75 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={selectionMenu.saving}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void handleSaveSelectionAnnotation('highlight', '')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-300/80 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-[10.5px] font-medium text-amber-800 dark:text-amber-200 disabled:opacity-50 transition-colors"
+                >
+                  <Highlighter className="w-3 h-3" />
+                  <span>仅高亮</span>
+                </button>
+              </div>
+
+              <textarea
+                rows={2}
+                value={selectionMenu.noteDraft}
+                disabled={selectionMenu.saving}
+                autoFocus
+                onChange={(e) =>
+                  setSelectionMenu((prev) =>
+                    prev ? { ...prev, noteDraft: e.target.value, saveError: null } : null
+                  )
+                }
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    const note = selectionMenu.noteDraft.trim();
+                    void handleSaveSelectionAnnotation(note ? 'note' : 'highlight', note);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSelectionMenu(null);
+                  }
+                }}
+                placeholder="写下你的理解或批注（可选，Ctrl+Enter 保存）..."
+                className="w-full rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50/70 dark:bg-slate-800/80 px-2 py-1.5 text-[11px] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/35 resize-none"
+              />
+
+              {selectionMenu.saveError && (
+                <p className="text-[10.5px] text-rose-600 dark:text-rose-400">
+                  {selectionMenu.saveError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-ink-400 dark:text-slate-500 truncate">
+                  {selectionMenu.page ? `P.${selectionMenu.page}` : ''} · “{selectionMenu.text.slice(0, 22)}
+                  {selectionMenu.text.length > 22 ? '…' : ''}”
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={selectionMenu.saving}
+                    onClick={() => setSelectionMenu(null)}
+                    className="px-2 py-0.5 rounded-md text-[10.5px] text-ink-500 dark:text-slate-400 hover:bg-paper-100 dark:hover:bg-slate-800"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectionMenu.saving}
+                    onClick={() => {
+                      const note = selectionMenu.noteDraft.trim();
+                      void handleSaveSelectionAnnotation(note ? 'note' : 'highlight', note);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[10.5px] font-medium disabled:opacity-50 transition-colors"
+                  >
+                    {selectionMenu.saving ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <StickyNote className="w-3 h-3" />
+                    )}
+                    <span>{selectionMenu.noteDraft.trim() ? '保存笔记' : '保存高亮'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

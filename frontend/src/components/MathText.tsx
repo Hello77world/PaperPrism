@@ -206,7 +206,7 @@ export function MathFormula({ expr, displayMode = false, className = '' }: MathF
   }
 
   return (
-    <span className={`inline-flex items-baseline flex-wrap gap-1.5 ${className}`}>
+    <span className={`inline-flex items-baseline flex-wrap gap-1.5 max-w-full min-w-0 ${className}`}>
       {rendered.prefix && (
         <span className="font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-1.5 py-0.5 rounded shrink-0">
           {rendered.prefix}
@@ -214,11 +214,15 @@ export function MathFormula({ expr, displayMode = false, className = '' }: MathF
       )}
       {rendered.html ? (
         <span
-          className="inline-block max-w-full overflow-x-auto align-middle"
+          className={
+            displayMode
+              ? 'block w-full max-w-full overflow-x-auto overflow-y-hidden py-1'
+              : 'inline-block max-w-full overflow-x-auto overflow-y-hidden align-middle'
+          }
           dangerouslySetInnerHTML={{ __html: rendered.html }}
         />
       ) : (
-        <span className="math-fallback">{rendered.fallback}</span>
+        <span className="math-fallback break-words">{rendered.fallback}</span>
       )}
       {rendered.suffix && (
         <span className="text-[11px] font-normal text-ink-400 font-sans">
@@ -329,15 +333,24 @@ export function MathText({ text, className = '' }: MathTextProps) {
         const html = renderKatexHtml(plainMathToLatex(seg.content), Boolean(seg.displayMode));
         if (!html) {
           return (
-            <span key={idx} className="math-fallback">
+            <span key={idx} className="math-fallback break-words">
               {seg.content}
             </span>
+          );
+        }
+        if (seg.displayMode) {
+          return (
+            <span
+              key={idx}
+              className="block w-full max-w-full overflow-x-auto overflow-y-hidden py-1.5 my-1"
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
           );
         }
         return (
           <span
             key={idx}
-            className="inline-block align-baseline mx-[1px]"
+            className="inline-block max-w-full overflow-x-auto overflow-y-hidden align-bottom mx-[1px]"
             dangerouslySetInnerHTML={{ __html: html }}
           />
         );

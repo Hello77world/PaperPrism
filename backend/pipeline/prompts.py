@@ -165,6 +165,7 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
 1. `architecture_graph`：适合横向展开展示的**研究全景与方法分类图谱**（`diagram_mode = "survey_taxonomy"`）。
 2. `innovations`：**综述核心洞察、流派对比、基准全景与开放挑战列表**（4–6 条，带 `category` 分类标签）。
 3. `survey_overview`：**主流方法族横向对比矩阵与未解挑战清单**（可直接渲染为综述对比表）。
+4. `suggested_questions`：**紧扣本篇综述具体内容的 3–4 条深度追问示例**（供用户在 AI 追问面板一键提问）。
 
 【严格规则】
 1. 必须仅输出合法的 JSON 对象，不要包含任何额外的解释文本，并严格保持 JSON 键名不变。
@@ -172,14 +173,14 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
    - `diagram_mode` **必须**填写 `"survey_taxonomy"`。
    - **不要生搬硬套“输入 → 模块A → 模块B → 输出”的单模型流水线**！请构建**「研究问题/背景 → 核心分类维度/方法流派 → 代表路线/评测基准/开放挑战」**的层次化分类或技术演进图谱。
    - **节点数量控制在 8 到 14 个宏观节点之间**，覆盖综述的主要章节与平行方法分支，严禁留下孤立无连边的节点。
-   - 每个节点必须标注 `group`（全图控制在 **3–5 个清晰宏观分组**，例如：`问题域与背景 / 主流方法分类体系 / 改进与混合分支 / 评测基准与开放挑战`）。
+   - 每个节点必须标注 `group`（全图控制在 **3–5 个清晰宏观分组**，例如：`问题域与背景 / 主流方法分类体系 / 演进与拓展分支 / 评测基准与开放挑战`）。
    - `param_state` 统一填 `"none"`；`in_shape` / `out_shape` 若无明确规模统计统一填 `"N/A"`。
    - 每个节点的 `label` 极其简洁（**≤ 10 个中文字**或简短专业名称）；`formula_ref` 仅填短编号（如 `"Sec. 3"`、`"Table 2"`、`"Fig. 1"` 或 `null`）；详细归纳、代表文献与对比要点写入 `details`。
    - `diff_tag` 综述语义映射（枚举值保持不变）：
      * `"io"`: 综述研究范围、核心问题定义或最终应用场景
      * `"backbone"`: 经典/奠基范式或早期基础路线
      * `"proposed"`: 主流/前沿核心方法流派或重点新范式
-     * `"modified"`: 改进型、混合型或面向特定约束的衍生分支
+     * `"modified"`: 在既有范式上衍生拓展、演进改进或面向特定议题的细分分支
      * `"loss"`: 核心评测基准、评估维度或关键瓶颈/开放挑战
    - `edges.kind` 综述语义映射：`"flow"`=分类包含/技术演进主线；`"skip"`=跨代借鉴/直接迁移；`"cross"`=范式融合/横向对比关联；`"loss"`=评测约束/现存瓶颈指向；边 `label` ≤ 8 字。
    - 每个节点提供 1–3 个原文真实 `[pX_bY]` `anchor_ids`。
@@ -212,6 +213,9 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
      * `best_for`: 最适用的场景或任务条件
      * `evidence_anchor`: 原文中介绍或对比该流派的真实 `[pX_bY]` 区块 ID 字符串（无可用文本区块时填 `null`）
    - `open_challenges`: **3–6 条**具体、可落地的核心开放挑战与未来研究方向。
+5. `suggested_questions` 约束（**必填，不可留空或省略**，严格输出 **3–4 条**）：
+   - 必须**紧密结合本篇综述的具体方法流派名、代表性工作、对比基准/表格或核心挑战**量身定制（每条 18–55 个中文字，可直接点击发问）。
+   - **严禁输出放之四海而皆准的泛泛套话**（如“这篇综述分了哪些流派？”“本文有什么局限？”而未提及文中实际流派/基准/概念名称）。
 """
 
     return f"""{profile.diagram_expert_role_zh}
@@ -219,6 +223,7 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
 你的任务是基于带区块编号（[pX_bY]）的论文原文（以及可选的关键图页视觉图像），构建：
 1. `architecture_graph`：适合横向分阶段（LR）展示的核心宏观逻辑/架构/实验流程图。
 2. `innovations`：审稿级别的核心创新点与实证证据核验列表。
+3. `suggested_questions`：紧扣本篇论文具体内容的 **3–4 条**深度追问示例（供用户在 AI 追问面板一键提问）。
 
 【严格规则】
 1. 必须仅输出合法的 JSON 对象，不要包含任何额外的解释文本，并严格保持 JSON 键名不变。
@@ -231,7 +236,7 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
    - `formula_ref` **只允许填写极短编号**（例如 `"Eq. (1)"`、`"Fig. 2"`、`"Sec. 2.2"` 或 `null`），**严禁把整条长公式塞进 `formula_ref`**！完整公式/详细机制请写入 `details` 字段。
    - 每个节点的 `diff_tag` 只能是 `"backbone" | "proposed" | "modified" | "loss" | "io"` 之一。
    - {profile.stage2_shape_guidance}
-   - 每个节点必须提供 `anchor_ids`（1–3 个原文真实 `[pX_bY]` 区块 ID）以及可选的 `quote`（原文关键短句）。
+   - 每个节点必须提供 `anchor_ids`（1–3 个原文真实 `[pX_bY]` 区块 ID）以及可选的 `quote`（摘录原文中完整的一两句关键原话，可跨多行，避免只截断半行片段）。
    - `edges` 的 `source` 和 `target` 必须对应 `nodes` 中的 `id`，保持主流程从左到右清晰无多余交叉，`kind` 只能是 `"flow" | "skip" | "cross" | "loss"`，边 `label` 简短精炼（≤ 8 字）。
 3. `innovations` 约束（2–6 条）：
    - 必须将作者声称（`claim`）、与现有基线/对照的实质差异（`diff_from_baseline`）、实证/对照/消融证据（`ablation_evidence`）、局限或代价（`limitations_or_cost`）清晰分离。
@@ -239,6 +244,9 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
    - **必须填写 `verification_reason`（1–2 句简明中文）**：明确交代为什么判定为 `verified` 或 `unverified`；尤其是 `unverified` 时，必须具体说明原文缺失了哪类对照/检验/验证实验。
    - `related_node_ids` 必须引用 `architecture_graph.nodes` 中真实存在的节点 `id`。
    - `claim_anchors` 与 `ablation_anchors` 必须全部为原文真实存在的 `[pX_bY]` 区块 ID；若无实证证据，`ablation_anchors` 为空数组 `[]`。
+4. `suggested_questions` 约束（**必填，不可留空或省略**，严格输出 **3–4 条**）：
+   - 必须**紧密结合本篇论文独有的具体方法/模块名、数据集/样本、核心公式/变量、识别策略、实验表格或未验证假设**量身生成（每条 18–55 个中文字，问句形式，有精读洞察力）。
+   - **严禁输出可套用于任何论文的泛化模板问句**（例如泛泛问“本文的核心创新点是什么？”“本文的因果识别策略是什么？”却不点名本文实际的方法/变量/实验名称）。
 """
 
 
@@ -289,7 +297,7 @@ def build_stage2_user_prompt(
         "id": "n_scope",
         "label": "简短节点名（<=10中文字）",
         "diff_tag": "io | backbone | proposed | modified | loss",
-        "group": "所属宏观分类组（全图3-5组，如 问题域与背景 / 核心方法流派 / 混合改进分支 / 基准与挑战）",
+        "group": "所属宏观分类组（全图3-5组，如 问题域与背景 / 核心方法流派 / 演进与拓展分支 / 基准与挑战）",
         "param_state": "none",
         "in_shape": "N/A",
         "out_shape": "N/A",
@@ -346,7 +354,12 @@ def build_stage2_user_prompt(
       "具体开放挑战或未来研究方向 2",
       "具体开放挑战或未来研究方向 3"
     ]
-  }}
+  }},
+  "suggested_questions": [
+    "结合本综述实际流派名/代表工作/基准的深度问题 1？",
+    "结合本综述具体对比表/权衡规律的深度问题 2？",
+    "结合本综述具体开放挑战/应用场景的深度问题 3？"
+  ]
 }}
 
 以下是带区块编号的综述论文文本（顶部附完整章节大纲）：
@@ -414,6 +427,11 @@ def build_stage2_user_prompt(
       "ablation_anchors": ["p2_b7"],
       "quote": "支撑该主张或实证证据的原文关键句"
     }}
+  ],
+  "suggested_questions": [
+    "结合本文具体方法名/模块/公式细节的深度追问 1？",
+    "结合本文具体数据集/对照或消融表格结果的深度追问 2？",
+    "结合本文具体局限性/适用边界/核心假设的深度追问 3？"
   ]
 }}
 
@@ -567,8 +585,30 @@ def build_explain_selection_user_prompt(
 """
 
 
-def build_paper_chat_system_prompt(domain: str = "general") -> str:
+def build_paper_chat_system_prompt(
+    domain: str = "general",
+    *,
+    has_vision_images: bool = False,
+    coverage_mode: str = "full",
+) -> str:
     profile = get_domain_profile(domain, fallback="general")
+    if coverage_mode == "vision_pages" or has_vision_images:
+        coverage_rule = (
+            "你已收到本篇论文的结构化概览与随附的论文页面视觉图像（及可用文本区块）。"
+            "请结合全部随附页面图像与文本回答问题，切勿漏读后半部分页面或图表。"
+        )
+    elif coverage_mode == "stratified_full_pages":
+        coverage_rule = (
+            "你已收到本篇超长文档的完整章节大纲、与当前问题最相关的完整原文段落，以及覆盖第 1 页至末页的全页均衡正文。"
+            "请通览全文结构与各页证据作答；若某细节属于折叠段落而未完整展开，请如实说明。"
+        )
+    else:
+        coverage_rule = (
+            "你已收到本篇论文的**完整全文**（按页码顺序排列的全部 `[BLOCK_ID|p.页码]` 区块，涵盖摘要、引言、方法、公式、实验、表格、图注、讨论、结论与附录）"
+            "以及结构化架构/流程图、创新点核验与术语表。"
+            "回答前请通览全篇各页（特别是靠后页面的实验、表格、讨论与附录），切勿只看开头就妄下断言；"
+            "仅当整篇文章确实未提及某项数据或实验时，才如实指出「原文未给出相关说明」，严禁编造数值或结论。"
+        )
     return f"""{profile.reviewer_role_zh}
 你正在「论文追问（Chat with Paper）」模式下回答用户关于本篇论文的深度提问。
 
@@ -576,41 +616,105 @@ def build_paper_chat_system_prompt(domain: str = "general") -> str:
 1. 必须仅输出合法 JSON 对象，格式严格如下：
 {{
   "answer": "严谨、清晰的中文回答（支持 Markdown 与标准 $...$ LaTeX 公式）",
-  "cited_block_ids": ["p1_b2", "p2_b5"],
-  "suggested_followups": ["紧扣本文的推荐后续追问1？", "紧扣本文的推荐后续追问2？", "紧扣本文的推荐后续追问3？"]
+  "cited_block_ids": ["p1_b2", "p5_b8"],
+  "citations": [
+    {{"block_id": "p1_b2", "quote": "逐字摘录原文完整句子（可跨多行，便于 PDF 精确高亮定位）"}}
+  ],
+  "suggested_followups": ["紧扣本文具体内容的推荐后续追问1？", "紧扣本文具体内容的推荐后续追问2？", "紧扣本文具体内容的推荐后续追问3？"]
 }}
-2. **证据忠实性**：回答必须严格基于下方提供的论文摘要、创新点与带 `[BLOCK_ID|p.X]` 编号的原文高相关片段。若原文未提及某项数据或实验，请如实指出「原文未给出相关说明」，严禁编造数值或结论。
-3. **真实原文锚点**：`cited_block_ids` 必须只填写下方原文片段中真实出现过的 `BLOCK_ID`（例如 `"p2_b4"`、`"p2_t0"`，不要带 `|p.2` 后缀），选择 1–5 个最直接支撑你回答的区块；也可以在 `answer` 关键论据句末用 `[p2_b4]` 标注出处。
-4. **后续追问**：`suggested_followups` 必须提供 2–3 条有深度、可直接点击提问的中文后续问题（如消融细节、方法局限、公式推导、对照实验或适用边界）。
+2. **全文观察与证据忠实性**：{coverage_rule}
+3. **真实原文锚点与完整句摘录**：`cited_block_ids` 与 `citations[*].block_id` 必须只填写下方论文正文中真实出现过的 `BLOCK_ID`（例如 `"p2_b4"`、`"p6_t0"`，不要带 `|p.2` 后缀），选择 1–6 个最直接支撑你回答的区块；`citations[*].quote` 请尽量给出该区块中逐字完整的原文句子（可跨多行，切勿只截断单个半行碎片）；也可以在 `answer` 关键论据句末用 `[p6_t0]` 标注出处。
+4. **后续追问**：`suggested_followups` 必须提供 2–3 条紧扣本篇论文具体方法、实验表格、公式或局限性的深度中文后续问题（严禁泛泛套话）。
 """
 
 
 def build_paper_chat_user_prompt(
     *,
     question: str,
-    retrieved_context: str,
+    retrieved_context: str = "",
+    full_paper_context: str = "",
     paper_title: str,
     paper_summary: str,
     innovations_summary: str,
     history_lines: str,
+    graph_summary: str = "",
+    glossary_summary: str = "",
+    coverage_note: str = "",
 ) -> str:
+    body_text = full_paper_context or retrieved_context or "（暂无可提取文本区块）"
+    graph_block = f"\n【核心结构/流程图概览】\n{graph_summary}\n" if graph_summary.strip() else ""
+    glossary_block = f"\n【关键术语与符号表】\n{glossary_summary}\n" if glossary_summary.strip() else ""
+    cov_block = f"（{coverage_note}）" if coverage_note.strip() else ""
     return f"""【论文标题】{paper_title}
-【核心摘要】{paper_summary or '（尚未完成完整结构化解析，请直接依据下方原文片段回答）'}
+【核心摘要】{paper_summary or '（尚未完成完整结构化解析，请直接依据下方论文正文回答）'}
 【核心创新点与证据摘要】
-{innovations_summary or '无'}
-
+{innovations_summary or '无'}{graph_block}{glossary_block}
 【最近对话历史】
 {history_lines or '（首轮提问）'}
 
-【高相关原文片段（格式为 [BLOCK_ID|p.页码]）】
+【论文完整正文（按页码顺序排列，格式为 [BLOCK_ID|p.页码]）{cov_block}】
 ---
-{retrieved_context or '（暂无可提取文本区块）'}
+{body_text}
 ---
 
 【用户当前提问】
 {question}
 
 请严格按 JSON 格式返回 `answer`、`cited_block_ids` 与 `suggested_followups`。
+"""
+
+
+def build_suggested_questions_system_prompt(domain: str = "general", paper_type: str | None = None) -> str:
+    profile = get_domain_profile(domain, fallback="general")
+    survey_note = (
+        "当前论文是一篇系统性综述（review_survey），请围绕该综述实际讨论的具体方法流派、代表工作、汇总对比表格与开放挑战设计问题。"
+        if is_survey_paper_type(paper_type)
+        else "请围绕本论文实际提出的核心方法/模块、具体数据集/样本/变量、关键实验表格或公式、以及现存局限/边界条件设计问题。"
+    )
+    return f"""{profile.reviewer_role_zh}
+你的任务是为当前这篇论文生成 **3–4 条高质量、紧扣本文具体内容的 AI 追问示例（Starter Questions）**，帮助读者一键发起有深度的论文追问。
+
+【严格规则】
+1. 必须仅输出合法 JSON 对象：`{{"suggested_questions": ["问题1？", "问题2？", "问题3？", "问题4？"]}}`，不要输出任何额外文字。
+2. **高度贴合本文内容**：{survey_note}
+   - 每条问题必须点出**本论文中真实出现的具体术语、方法名、模块名、变量/指标、数据集、政策/靶点/材料名称或具体实验结论**，让读者一眼看出这是专门为这篇文章定制的问题。
+   - **严禁输出可套用于任何论文的泛泛模板问题**（例如“本文的核心创新点是什么？”“本文的因果识别策略是什么？”“做了哪些稳健性检验？”却未结合本文具体研究对象与设计）。
+3. 角度互补：3–4 条问题应覆盖不同精读维度（如：核心机制/公式细节、实验/实证证据或消融对比、与基线差异或代价、适用边界/局限性或外推条件）。
+4. 语言简洁自然：使用中文，每条 18–55 个字，以问号结尾，不要加 `Q1:` 或序号前缀。
+"""
+
+
+def build_suggested_questions_user_prompt(
+    *,
+    paper_title: str,
+    paper_summary: str,
+    graph_summary: str,
+    innovations_summary: str,
+    glossary_summary: str,
+    paper_context: str,
+    existing_questions: list[str] | None = None,
+) -> str:
+    avoid_block = ""
+    if existing_questions:
+        avoid_lines = "\n".join(f"- {q}" for q in existing_questions if q.strip())
+        avoid_block = (
+            f"\n【请避开以下已有问题，换一批全新的精读切入角度（如实现细节、边界条件、具体图表/附录或反例局限）】\n"
+            f"{avoid_lines}\n"
+        )
+    return f"""【论文标题】{paper_title}
+【核心摘要】{paper_summary or '（请直接依据下方论文正文提炼）'}
+【核心结构/流程图概览】
+{graph_summary or '无'}
+【核心创新点与证据摘要】
+{innovations_summary or '无'}
+【关键术语与符号】
+{glossary_summary or '无'}{avoid_block}
+【论文正文参考】
+---
+{paper_context or '（暂无可提取文本区块）'}
+---
+
+请仅输出合法 JSON：`{{"suggested_questions": ["...", "...", "...", "..."]}}`。
 """
 
 
@@ -630,7 +734,7 @@ def build_revise_flow_graph_system_prompt(domain: str = "ai_cs", paper_type: str
   "architecture_graph": {{ ...修订后的完整 architecture_graph 对象... }}
 }}
 2. **局部精准修正**：只修改用户反馈涉及的分类分支、节点或关系；未提及的正确节点务必保留原有 `id`、`group`、`anchor_ids` 与语义，保持 `diagram_mode = "survey_taxonomy"` 与 `param_state = "none"`。
-3. 节点简洁清晰（`label` ≤ 10 中文字、3–5 个宏观 `group`、`diff_tag` 沿用综述语义：`io`=研究范围、`backbone`=经典范式、`proposed`=主流/前沿路线、`modified`=改进/混合分支、`loss`=基准/挑战）。
+3. 节点简洁清晰（`label` ≤ 10 中文字、3–5 个宏观 `group`、`diff_tag` 沿用综述语义：`io`=研究范围、`backbone`=经典范式、`proposed`=主流/前沿路线、`modified`=演进/拓展或细分分支、`loss`=基准/挑战）。
 4. 所有 `anchor_ids` 必须是原文真实 `[pX_bY]` 区块 ID（无文本区块时保留原有或留空），所有边的 `source`/`target` 指向存在的节点 `id`。
 """
     return f"""{profile.editor_role_zh}
@@ -1135,4 +1239,6 @@ __all__ = [
     "build_stage1_user_prompt",
     "build_stage2_system_prompt",
     "build_stage2_user_prompt",
+    "build_suggested_questions_system_prompt",
+    "build_suggested_questions_user_prompt",
 ]

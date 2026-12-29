@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import os
-import shutil
-import sqlite3
 import sys
 import threading
 from pathlib import Path
-
-from dotenv import load_dotenv
 
 APP_DIR_NAME = "PaperLens"
 PORTABLE_FLAG_NAME = "portable.flag"
@@ -135,6 +131,8 @@ def _rewrite_migrated_pdf_paths(db_file: Path, legacy_pdfs_dir: Path, new_pdfs_d
     if not db_file.is_file():
         return
     try:
+        import sqlite3
+
         legacy_resolved = legacy_pdfs_dir.resolve()
         new_resolved = new_pdfs_dir.resolve()
         conn = sqlite3.connect(str(db_file), timeout=10.0)
@@ -177,6 +175,8 @@ def migrate_legacy_dev_data_if_needed() -> bool:
         return False
     if _get_explicit_env_data_dir() is not None:
         return False
+    if _MIGRATION_CHECKED:
+        return False
     if is_portable_mode():
         return False
 
@@ -204,6 +204,8 @@ def migrate_legacy_dev_data_if_needed() -> bool:
             return False
 
         try:
+            import shutil
+
             target_dir.mkdir(parents=True, exist_ok=True)
             for db_sidecar in ("papers.db", "papers.db-wal", "papers.db-shm"):
                 src_file = legacy_dir / db_sidecar
@@ -257,6 +259,7 @@ def load_runtime_dotenv() -> list[Path]:
 
     loaded: list[Path] = []
     seen: set[Path] = set()
+    dotenv_loader = None
     for env_path in candidates:
         try:
             resolved = env_path.resolve()
@@ -266,6 +269,8 @@ def load_runtime_dotenv() -> list[Path]:
             continue
         seen.add(resolved)
         if resolved.is_file():
-            load_dotenv(resolved, override=False)
+            if dotenv_loader is None:
+                from dotenv import load_dotenv as dotenv_loader
+            dotenv_loader(resolved, override=False)
             loaded.append(resolved)
     return loaded

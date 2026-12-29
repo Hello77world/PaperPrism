@@ -15,10 +15,8 @@ import sys
 import threading
 import time
 import traceback
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 _INITIAL_APP_ROOT = (
@@ -370,24 +368,66 @@ def _is_webview2_runtime_installed() -> bool:
     return False
 
 
-_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def _is_paperlens_healthy(host: str, port: int, timeout: float = 1.0) -> bool:
-    url = f"http://{host}:{port}/api/health"
+def _is_windows_dark_mode() -> bool:
+    """Read Windows AppsUseLightTheme registry flag to match native window background without flash."""
+    if sys.platform != "win32":
+        return False
     try:
-        with _NO_PROXY_OPENER.open(url, timeout=timeout) as resp:
-            if resp.status == 200:
-                body = resp.read().decode("utf-8", errors="ignore")
-                return '"status":"ok"' in body.replace(" ", "")
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return int(val) == 0
+    except OSError:
+        return False
+
+
+def _is_paperlens_healthy(host: str, port: int, timeout: float = 0.6) -> bool:
+    """Fast raw-socket HTTP/1.1 health probe avoiding urllib/email/ssl imports and proxy overhead."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            req = (
+                f"GET /api/health HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii")
+            sock.sendall(req)
+            chunks: list[bytes] = []
+            received = 0
+            while received < 8192:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                received += len(data)
+                if b'"status"' in data and b'"ok"' in data:
+                    break
+            raw = b"".join(chunks).decode("utf-8", errors="ignore")
+            header_end = raw.find("\r\n\r\n")
+            if header_end == -1:
+                return False
+            status_line = raw.split("\r\n", 1)[0]
+            if " 200 " not in status_line:
+                return False
+            body = raw[header_end + 4 :]
+            return '"status":"ok"' in body.replace(" ", "")
+    except OSError:
+        return False
     except Exception:
         return False
-    return False
 
 
 def _is_port_free(host: str, port: int) -> bool:
+    """Accurately check whether a TCP port is unbound (handles Windows SO_REUSEADDR semantics)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        elif sys.platform != "win32":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((host, port))
             return True
@@ -403,7 +443,10 @@ def _pick_free_port(host: str) -> int:
 
 def _find_running_paperlens_port(host: str) -> int | None:
     for candidate in PORT_CANDIDATES:
-        if _is_paperlens_healthy(host, candidate, timeout=0.6):
+        # Fast-skip unbound ports (~0.1ms) to avoid Windows TCP loopback connect timeouts (~600ms each)
+        if _is_port_free(host, candidate):
+            continue
+        if _is_paperlens_healthy(host, candidate, timeout=0.5):
             return candidate
     return None
 
@@ -896,6 +939,99 @@ class DesktopJsApi:
         }
 
 
+_STARTUP_SPLASH_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PaperLens — 正在启动</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #faf9f5;
+    --card: #ffffff;
+    --border: rgba(15, 23, 42, 0.08);
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #4f46e5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #020617;
+      --card: #0f172a;
+      --border: rgba(148, 163, 184, 0.14);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #818cf8;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    width: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 28px 36px;
+    border-radius: 16px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  }
+  .logo {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #4f46e5, #6366f1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: 700;
+    font-size: 19px;
+    letter-spacing: -0.02em;
+  }
+  .title { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .spinner {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    border-top-color: var(--accent);
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="shell">
+    <div class="logo">PL</div>
+    <div class="title">PaperLens</div>
+    <div class="status"><span class="spinner"></span><span>正在启动本地精读工作台...</span></div>
+  </div>
+</body>
+</html>
+"""
+
+
 class EmbeddedBackendServer:
     """Runs FastAPI + Uvicorn inside a daemon thread without console stdout dependency."""
 
@@ -906,27 +1042,35 @@ class EmbeddedBackendServer:
         self._server: Any = None
         self._thread: threading.Thread | None = None
         self._startup_error: BaseException | None = None
+        self._started_ts: float = 0.0
 
-    def start(self, ready_timeout: float = 15.0) -> None:
-        import uvicorn
-        from backend.main import app
-
-        class _ThreadUvicornServer(uvicorn.Server):
-            def install_signal_handlers(self) -> None:
-                return None
-
-        config = uvicorn.Config(
-            app=app,
-            host=self.host,
-            port=self.port,
-            log_config=None,
-            access_log=False,
-        )
-        self._server = _ThreadUvicornServer(config)
+    def start_async(self) -> None:
+        """Spawn the embedded Uvicorn thread immediately so UI/WebView init runs in parallel."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._startup_error = None
+        self._started_ts = time.monotonic()
 
         def _run() -> None:
             try:
-                self._server.run()
+                import uvicorn
+                from backend.main import app
+
+                class _ThreadUvicornServer(uvicorn.Server):
+                    def install_signal_handlers(self) -> None:
+                        return None
+
+                config = uvicorn.Config(
+                    app=app,
+                    host=self.host,
+                    port=self.port,
+                    ws="none",
+                    log_config=None,
+                    access_log=False,
+                )
+                server = _ThreadUvicornServer(config)
+                self._server = server
+                server.run()
             except BaseException as exc:
                 self._startup_error = exc
                 self.logger.exception("Uvicorn backend thread terminated with error")
@@ -934,16 +1078,34 @@ class EmbeddedBackendServer:
         self._thread = threading.Thread(target=_run, name="paperlens-uvicorn", daemon=True)
         self._thread.start()
 
+    def wait_ready(self, ready_timeout: float = 20.0) -> None:
+        """Wait until Uvicorn binds and passes /api/health without wasted closed-port stalls."""
         deadline = time.monotonic() + ready_timeout
         while time.monotonic() < deadline:
             if self._startup_error is not None:
                 raise RuntimeError(f"内置后端服务启动异常：{self._startup_error}") from self._startup_error
-            if _is_paperlens_healthy(self.host, self.port, timeout=0.6):
-                self.logger.info("Embedded FastAPI server ready at http://%s:%d", self.host, self.port)
-                return
-            time.sleep(0.12)
+            server = self._server
+            if server is not None and getattr(server, "started", False):
+                if _is_paperlens_healthy(self.host, self.port, timeout=0.5):
+                    elapsed_ms = (time.monotonic() - self._started_ts) * 1000.0
+                    self.logger.info(
+                        "Embedded FastAPI server ready at http://%s:%d (%.0f ms)",
+                        self.host,
+                        self.port,
+                        elapsed_ms,
+                    )
+                    return
+                time.sleep(0.03)
+            else:
+                if self._thread is not None and not self._thread.is_alive() and self._startup_error is None:
+                    raise RuntimeError("内置后端服务线程意外退出。")
+                time.sleep(0.02)
 
         raise TimeoutError(f"内置后端服务在 {ready_timeout:.0f} 秒内未就绪（http://{self.host}:{self.port}）。")
+
+    def start(self, ready_timeout: float = 20.0) -> None:
+        self.start_async()
+        self.wait_ready(ready_timeout=ready_timeout)
 
     def stop(self) -> None:
         if self._server is not None:
@@ -953,7 +1115,12 @@ class EmbeddedBackendServer:
         self.logger.info("Embedded FastAPI server stopped.")
 
 
-def _launch_pywebview_window(url: str, logger: logging.Logger) -> None:
+def _launch_pywebview_window(
+    url: str,
+    logger: logging.Logger,
+    *,
+    ready_waiter: Callable[[float], None] | None = None,
+) -> None:
     import webview
 
     storage_dir = get_webview_storage_dir()
@@ -963,18 +1130,25 @@ def _launch_pywebview_window(url: str, logger: logging.Logger) -> None:
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
 
     js_api = DesktopJsApi(logger)
+    bg_color = "#020617" if _is_windows_dark_mode() else "#FAF9F5"
 
-    window = webview.create_window(
-        title=APP_TITLE,
-        url=url,
-        js_api=js_api,
-        width=1440,
-        height=900,
-        min_size=(1024, 680),
-        resizable=True,
-        confirm_close=False,
-        text_select=True,
-    )
+    window_kwargs: dict[str, Any] = {
+        "title": APP_TITLE,
+        "js_api": js_api,
+        "width": 1440,
+        "height": 900,
+        "min_size": (1024, 680),
+        "resizable": True,
+        "confirm_close": False,
+        "text_select": True,
+        "background_color": bg_color,
+    }
+    if ready_waiter is not None:
+        window_kwargs["html"] = _STARTUP_SPLASH_HTML
+    else:
+        window_kwargs["url"] = url
+
+    window = webview.create_window(**window_kwargs)
     js_api._bind_window(window)
 
     def _on_shown() -> None:
@@ -985,13 +1159,32 @@ def _launch_pywebview_window(url: str, logger: logging.Logger) -> None:
     except Exception:
         pass
 
-    logger.info("Starting pywebview (edgechromium) window -> %s", url)
+    startup_failure: list[BaseException] = []
+
+    def _navigate_once_ready() -> None:
+        if ready_waiter is None:
+            return
+        try:
+            ready_waiter(25.0)
+            window.load_url(url)
+        except BaseException as exc:
+            startup_failure.append(exc)
+            logger.error("Backend failed before window navigation: %s", exc)
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+    logger.info("Starting pywebview (edgechromium) window -> %s (parallel_boot=%s)", url, ready_waiter is not None)
     webview.start(
+        func=_navigate_once_ready if ready_waiter is not None else None,
         gui="edgechromium",
         private_mode=False,
         storage_path=str(storage_dir),
         icon=str(icon_path) if icon_path.is_file() else None,
     )
+    if startup_failure:
+        raise startup_failure[0]
 
 
 def _wait_for_handed_off_edge_window(url: str, logger: logging.Logger) -> None:
@@ -1077,6 +1270,21 @@ def _run_smoke_server(port: int, logger: logging.Logger) -> int:
     return 0
 
 
+def _compute_frontend_build_token(index_path: Path) -> str:
+    """Compute a fast deterministic cache-busting token from frontend/dist/index.html (<1 ms)."""
+    try:
+        import zlib
+
+        raw = index_path.read_bytes()
+        return f"{zlib.crc32(raw) & 0xFFFFFFFF:08x}"
+    except OSError:
+        try:
+            st = index_path.stat()
+            return f"{st.st_mtime_ns:x}-{st.st_size:x}"
+        except OSError:
+            return APP_VERSION
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--smoke-server", action="store_true", default=False)
@@ -1129,19 +1337,30 @@ def main(argv: list[str] | None = None) -> int:
         else:
             port = _select_stable_port(PREFERRED_HOST, logger)
             owned_server = EmbeddedBackendServer(PREFERRED_HOST, port, logger)
-            owned_server.start()
+            owned_server.start_async()
 
-        app_url = f"http://{PREFERRED_HOST}:{port}/"
+        build_token = _compute_frontend_build_token(frontend_index)
+        app_url = f"http://{PREFERRED_HOST}:{port}/?v={build_token}"
         if _is_webview2_runtime_installed():
             try:
-                _launch_pywebview_window(app_url, logger)
+                _launch_pywebview_window(
+                    app_url,
+                    logger,
+                    ready_waiter=owned_server.wait_ready if owned_server is not None else None,
+                )
             except Exception as webview_err:
+                if owned_server is not None and owned_server._startup_error is not None:
+                    raise
                 logger.warning("pywebview unavailable or failed (%s); falling back to Edge App window.", webview_err)
+                if owned_server is not None:
+                    owned_server.wait_ready()
                 _launch_edge_app_window(app_url, logger)
         else:
             logger.warning(
                 "Edge WebView2 Runtime not detected in Windows registry; launching Edge App fallback directly."
             )
+            if owned_server is not None:
+                owned_server.wait_ready()
             _launch_edge_app_window(app_url, logger)
         return 0
     except Exception as exc:

@@ -5,9 +5,10 @@ import math
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from backend.config import ensure_data_dirs, get_data_dir, get_db_path, get_pdfs_dir
 
@@ -161,12 +162,26 @@ def resolve_pdf_path(stored_pdf_path: str | None, paper_id: str) -> Path:
     return fallback
 
 
-def _connect(db_path: Path | None = None) -> sqlite3.Connection:
+@contextmanager
+def _connect(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    """Open a short-lived WAL/busy_timeout SQLite connection and always close it on exit."""
     ensure_data_dirs()
     path = db_path or get_db_path()
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        conn.execute("PRAGMA busy_timeout = 30000")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        yield conn
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def _extract_meta_columns(payload: dict[str, Any] | None) -> tuple[str | None, str | None, str | None]:
@@ -183,6 +198,10 @@ def _extract_meta_columns(payload: dict[str, Any] | None) -> tuple[str | None, s
 
 def init_db(db_path: Path | None = None) -> None:
     with _connect(db_path) as conn:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.Error:
+            pass
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS papers (
@@ -238,6 +257,28 @@ def init_db(db_path: Path | None = None) -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_paper_chat_sessions_paper_updated
             ON paper_chat_sessions (paper_id, updated_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_annotations (
+                id TEXT PRIMARY KEY,
+                paper_id TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                quote TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                color TEXT NOT NULL DEFAULT 'yellow',
+                kind TEXT NOT NULL DEFAULT 'note',
+                rects_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_paper_annotations_paper_page
+            ON paper_annotations (paper_id, page ASC, created_at ASC)
             """
         )
         # Lightweight schema migrations for existing SQLite databases
@@ -977,6 +1018,37 @@ def pop_revision_snapshot(
     }
 
 
+def save_suggested_questions(
+    paper_id: str,
+    suggested_questions: list[str],
+    *,
+    db_path: Path | None = None,
+) -> bool:
+    """Persist paper-specific suggested starter questions onto analysis_json if analysis exists."""
+    cleaned = [str(q or "").strip() for q in (suggested_questions or []) if str(q or "").strip()][:6]
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT analysis_json FROM papers WHERE id = ?",
+            (paper_id,),
+        ).fetchone()
+        if row is None or not row["analysis_json"]:
+            return False
+        try:
+            analysis = json.loads(row["analysis_json"])
+        except Exception:
+            return False
+        if not isinstance(analysis, dict):
+            return False
+        analysis["suggested_questions"] = cleaned
+        conn.execute(
+            "UPDATE papers SET analysis_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(analysis, ensure_ascii=False), now, paper_id),
+        )
+        conn.commit()
+    return True
+
+
 def update_status(paper_id: str, status: str, db_path: Path | None = None) -> None:
     now = utc_now_iso()
     with _connect(db_path) as conn:
@@ -993,6 +1065,7 @@ def delete_paper(paper_id: str, db_path: Path | None = None) -> dict[str, Any] |
         return None
     with _connect(db_path) as conn:
         conn.execute("DELETE FROM paper_chat_sessions WHERE paper_id = ?", (paper_id,))
+        conn.execute("DELETE FROM paper_annotations WHERE paper_id = ?", (paper_id,))
         conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
         conn.commit()
     return existing
@@ -1139,6 +1212,7 @@ def append_chat_turn(
     answer: str,
     anchors: list[dict[str, Any]] | None = None,
     suggested_followups: list[str] | None = None,
+    context_coverage: dict[str, Any] | None = None,
     usage: dict[str, Any] | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -1159,6 +1233,7 @@ def append_chat_turn(
         "content": question,
         "anchors": [],
         "suggested_followups": [],
+        "context_coverage": None,
         "usage": None,
         "created_at": now,
     }
@@ -1168,6 +1243,7 @@ def append_chat_turn(
         "content": answer,
         "anchors": list(anchors or []),
         "suggested_followups": list(suggested_followups or []),
+        "context_coverage": dict(context_coverage) if isinstance(context_coverage, dict) else None,
         "usage": usage,
         "created_at": now,
     }
@@ -1221,6 +1297,196 @@ def delete_chat_session(
         cur = conn.execute(
             "DELETE FROM paper_chat_sessions WHERE id = ? AND paper_id = ?",
             (session_id, paper_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+_VALID_ANNOTATION_COLORS: frozenset[str] = frozenset({"yellow", "green", "blue", "pink"})
+_VALID_ANNOTATION_KINDS: frozenset[str] = frozenset({"highlight", "note", "bookmark"})
+
+
+def _normalize_annotation_color(color: str | None) -> str:
+    raw = str(color or "").strip().lower()
+    return raw if raw in _VALID_ANNOTATION_COLORS else "yellow"
+
+
+def _normalize_annotation_kind(kind: str | None) -> str:
+    raw = str(kind or "").strip().lower()
+    return raw if raw in _VALID_ANNOTATION_KINDS else "note"
+
+
+def _sanitize_annotation_rects(raw_rects: Any) -> list[dict[str, float]]:
+    if isinstance(raw_rects, str) and raw_rects.strip():
+        try:
+            raw_rects = json.loads(raw_rects)
+        except Exception:
+            raw_rects = []
+    if not isinstance(raw_rects, list):
+        return []
+    cleaned: list[dict[str, float]] = []
+    for item in raw_rects:
+        if not isinstance(item, dict):
+            continue
+        try:
+            x = float(item["x"])
+            y = float(item["y"])
+            w = float(item["width"])
+            h = float(item["height"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(w) and math.isfinite(h)):
+            continue
+        cleaned.append(
+            {
+                "x": round(max(0.0, min(1.0, x)), 6),
+                "y": round(max(0.0, min(1.0, y)), 6),
+                "width": round(max(0.0, min(1.0, w)), 6),
+                "height": round(max(0.0, min(1.0, h)), 6),
+            }
+        )
+    return cleaned
+
+
+def _annotation_row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "paper_id": row["paper_id"],
+        "page": max(1, int(row["page"] or 1)),
+        "quote": str(row["quote"] or ""),
+        "note": str(row["note"] or ""),
+        "color": _normalize_annotation_color(row["color"]),
+        "kind": _normalize_annotation_kind(row["kind"]),
+        "rects": _sanitize_annotation_rects(row["rects_json"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_annotations(paper_id: str, db_path: Path | None = None) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM paper_annotations
+            WHERE paper_id = ?
+            ORDER BY page ASC, created_at ASC
+            """,
+            (paper_id,),
+        ).fetchall()
+    return [d for r in rows if (d := _annotation_row_to_dict(r)) is not None]
+
+
+def get_annotation(
+    paper_id: str,
+    annotation_id: str,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM paper_annotations WHERE id = ? AND paper_id = ?",
+            (annotation_id, paper_id),
+        ).fetchone()
+    return _annotation_row_to_dict(row)
+
+
+def create_annotation(
+    paper_id: str,
+    *,
+    page: int,
+    quote: str = "",
+    note: str = "",
+    color: str = "yellow",
+    kind: str = "note",
+    rects: list[dict[str, Any]] | None = None,
+    annotation_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    aid = (annotation_id or "").strip() or str(uuid.uuid4())
+    clean_page = max(1, int(page))
+    clean_quote = str(quote or "")
+    clean_note = str(note or "")
+    clean_color = _normalize_annotation_color(color)
+    clean_kind = _normalize_annotation_kind(kind)
+    clean_rects = _sanitize_annotation_rects(rects or [])
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO paper_annotations (
+                id, paper_id, page, quote, note, color, kind, rects_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                aid,
+                paper_id,
+                clean_page,
+                clean_quote,
+                clean_note,
+                clean_color,
+                clean_kind,
+                json.dumps(clean_rects, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    return get_annotation(paper_id, aid, db_path=db_path)  # type: ignore[return-value]
+
+
+def update_annotation(
+    paper_id: str,
+    annotation_id: str,
+    *,
+    quote: str | None = None,
+    note: str | None = None,
+    color: str | None = None,
+    kind: str | None = None,
+    rects: list[dict[str, Any]] | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    existing = get_annotation(paper_id, annotation_id, db_path=db_path)
+    if existing is None:
+        return None
+    new_quote = str(quote) if quote is not None else existing["quote"]
+    new_note = str(note) if note is not None else existing["note"]
+    new_color = _normalize_annotation_color(color) if color is not None else existing["color"]
+    new_kind = _normalize_annotation_kind(kind) if kind is not None else existing["kind"]
+    new_rects = _sanitize_annotation_rects(rects) if rects is not None else existing["rects"]
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE paper_annotations
+            SET quote = ?, note = ?, color = ?, kind = ?, rects_json = ?, updated_at = ?
+            WHERE id = ? AND paper_id = ?
+            """,
+            (
+                new_quote,
+                new_note,
+                new_color,
+                new_kind,
+                json.dumps(new_rects, ensure_ascii=False),
+                now,
+                annotation_id,
+                paper_id,
+            ),
+        )
+        conn.commit()
+    return get_annotation(paper_id, annotation_id, db_path=db_path)
+
+
+def delete_annotation(
+    paper_id: str,
+    annotation_id: str,
+    db_path: Path | None = None,
+) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM paper_annotations WHERE id = ? AND paper_id = ?",
+            (annotation_id, paper_id),
         )
         conn.commit()
         return cur.rowcount > 0

@@ -24,7 +24,17 @@ from backend.services.diagnostics import scrub_sensitive_text
 
 logger = logging.getLogger(__name__)
 
-_VALID_REASONING_EFFORTS = {"off", "low", "medium", "high"}
+_CANONICAL_REASONING_EFFORTS = {
+    "off",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+}
+_DEFAULT_REASONING_SENTINELS = {"", "default", "auto", "model_default", "unset"}
 _GEMINI_DEFAULT_HOST = "generativelanguage.googleapis.com"
 
 
@@ -72,6 +82,7 @@ class TokenUsage:
     requested_reasoning_effort: str = ""
     actual_reasoning_effort: str = ""
     reasoning_fallback_reason: str | None = None
+    vision_fallback_reason: str | None = None
 
     def add(self, other: "TokenUsage") -> None:
         self.prompt_tokens += other.prompt_tokens
@@ -96,6 +107,8 @@ class TokenUsage:
                 self.actual_reasoning_effort = other.actual_reasoning_effort
                 if other.reasoning_fallback_reason:
                     self.reasoning_fallback_reason = other.reasoning_fallback_reason
+        if other.vision_fallback_reason and not self.vision_fallback_reason:
+            self.vision_fallback_reason = other.vision_fallback_reason
 
 
 def estimate_usage_stats(
@@ -107,9 +120,12 @@ def estimate_usage_stats(
     requested_reasoning_effort: str | None = None,
 ) -> UsageStats:
     total = usage.total_tokens or (usage.prompt_tokens + usage.completion_tokens)
-    req_effort = usage.requested_reasoning_effort or requested_reasoning_effort or "medium"
+    req_effort = usage.requested_reasoning_effort or requested_reasoning_effort or "model_default"
     act_effort = usage.actual_reasoning_effort or "model_default"
     fallback_reason = usage.reasoning_fallback_reason
+    pricing_note = "仅展示接口返回的精确 Token 统计"
+    if usage.vision_fallback_reason:
+        pricing_note = f"{usage.vision_fallback_reason}（{pricing_note}）"
 
     return UsageStats(
         provider=provider,
@@ -121,7 +137,7 @@ def estimate_usage_stats(
         total_tokens=total,
         estimated_cost_cny=None,
         estimated_cost_usd=None,
-        pricing_note="仅展示接口返回的精确 Token 统计",
+        pricing_note=pricing_note,
         duration_sec=round(max(0.0, duration_sec), 2),
         requested_reasoning_effort=req_effort,
         actual_reasoning_effort=act_effort,
@@ -175,10 +191,23 @@ def _parse_bool_header(raw: str | None, default: bool) -> bool:
 
 
 def _parse_reasoning_effort(raw: str | None) -> str | None:
-    if raw is None or not raw.strip():
+    """Parse reasoning effort header/override.
+
+    Returns None when unset or set to default/auto so no unsupported parameter is forced.
+    Honors both standard presets (off/none/minimal/low/medium/high/xhigh/max) and arbitrary
+    custom effort strings configured by the user.
+    """
+    if raw is None:
         return None
-    val = raw.strip().lower()
-    return val if val in _VALID_REASONING_EFFORTS else None
+    cleaned = re.sub(r"[\r\n\t]+", "", str(raw)).strip()[:64]
+    if not cleaned:
+        return None
+    lower = cleaned.lower()
+    if lower in _DEFAULT_REASONING_SENTINELS:
+        return None
+    if lower in _CANONICAL_REASONING_EFFORTS:
+        return lower
+    return cleaned
 
 
 def _resolve_provider(lower_headers: dict[str, str]) -> str:
@@ -214,10 +243,13 @@ def resolve_llm_config(headers: dict[str, str]) -> LLMConfig:
     base_url = (lower_headers.get("x-llm-base-url") or "").strip() or str(defaults["base_url"])
     model = (lower_headers.get("x-llm-model") or "").strip() or str(defaults["model"])
 
-    default_vision = bool(defaults["use_vision"])
+    vision_cap = infer_model_supports_vision(provider, model)
+    default_vision = vision_cap if vision_cap is not None else bool(defaults["use_vision"])
     use_vision = _parse_bool_header(lower_headers.get("x-llm-use-vision"), default_vision)
-    # DeepSeek text models do not accept image_url vision inputs
-    if provider == "deepseek":
+    # Only force-disable vision for known text-only official DeepSeek models (e.g. deepseek-chat / r1 / v3).
+    # Multimodal DeepSeek models (deepseek-v4.1-flash, deepseek-v4*, deepseek-vl*) and unknown/custom models
+    # honor the user's vision toggle (with runtime text-only auto-fallback if rejected upstream).
+    if provider == "deepseek" and vision_cap is False:
         use_vision = False
 
     reasoning_effort = _parse_reasoning_effort(lower_headers.get("x-llm-reasoning-effort"))
@@ -232,9 +264,167 @@ def resolve_llm_config(headers: dict[str, str]) -> LLMConfig:
     )
 
 
+def _extract_vision_from_metadata(raw_item: dict[str, Any] | None) -> bool | None:
+    """Inspect OpenAI-compatible / OpenRouter / provider /models metadata for explicit vision hints."""
+    if not isinstance(raw_item, dict):
+        return None
+
+    for key in ("supports_vision", "vision", "multimodal", "image_input"):
+        val = raw_item.get(key)
+        if isinstance(val, bool):
+            return val
+
+    caps = raw_item.get("capabilities")
+    if isinstance(caps, dict):
+        for key in ("vision", "multimodal", "image", "image_input", "images"):
+            val = caps.get(key)
+            if isinstance(val, bool):
+                return val
+
+    modalities: list[str] = []
+    for key in ("input_modalities", "modalities"):
+        raw_mods = raw_item.get(key)
+        if isinstance(raw_mods, list):
+            modalities.extend(str(m).strip().lower() for m in raw_mods if m is not None)
+
+    arch = raw_item.get("architecture")
+    if isinstance(arch, dict):
+        arch_in = arch.get("input_modalities")
+        if isinstance(arch_in, list):
+            modalities.extend(str(m).strip().lower() for m in arch_in if m is not None)
+        modality_str = str(arch.get("modality") or "").strip().lower()
+        if modality_str:
+            in_part = modality_str.split("->", 1)[0]
+            if any(tok in in_part for tok in ("image", "vision", "video", "multimodal")):
+                return True
+            if in_part == "text":
+                return False
+
+    if modalities:
+        if any(m in {"image", "images", "vision", "video", "multimodal"} for m in modalities):
+            return True
+        if all(m == "text" for m in modalities):
+            return False
+
+    desc = str(raw_item.get("description") or "").strip().lower()
+    if desc and any(tok in desc for tok in ("multimodal", "vision", "image input", "多模态", "视觉")):
+        return True
+
+    return None
+
+
+def infer_model_supports_vision(
+    provider: str,
+    model_id: str,
+    raw_item: dict[str, Any] | None = None,
+) -> bool | None:
+    """Infer model vision capability: True (supported), False (known text-only), None (unknown/custom)."""
+    meta_hint = _extract_vision_from_metadata(raw_item)
+    if meta_hint is not None:
+        return meta_hint
+
+    prov = (provider or "").strip().lower()
+    low = (model_id or "").strip().lower()
+    if not low:
+        return True if prov == "gemini" else None
+
+    # Non-chat / known non-vision utility models
+    if any(tok in low for tok in ("embedding", "aqa", "whisper", "tts", "rerank", "bge-", "moderation")):
+        return False
+
+    # DeepSeek family (official API or custom OpenAI-compatible proxy)
+    if prov == "deepseek" or "deepseek" in low or "janus" in low:
+        # DeepSeek multimodal / V4 / V4.1 Flash / VL / Omni / Janus models support vision
+        if (
+            re.search(r"deepseek[-_/ ]?(v?4(\.\d+)?|flash|vl\d*|vision|omni)", low)
+            or "janus" in low
+            or ("deepseek" in low and any(tok in low for tok in ("v4", "vl", "vision", "omni", "multimodal")))
+        ):
+            return True
+        # Known legacy text-only DeepSeek models
+        if re.search(r"deepseek[-_/ ]?(chat|reasoner|r1|v3|v2|coder|math|llm)", low):
+            return False
+        # Unknown/new DeepSeek model ID -> allow user toggle with runtime auto-fallback
+        return None
+
+    # Gemini family
+    if prov == "gemini" or "gemini" in low:
+        return True
+
+    # Known text-only models on OpenAI-compatible endpoints (check before broader prefixes)
+    if any(
+        tok in low
+        for tok in (
+            "gpt-3.5",
+            "o1-mini",
+            "o1-preview",
+            "o3-mini",
+            "codestral",
+            "qwen-coder",
+            "qwen2.5-coder",
+            "qwen3-coder",
+            "qwq",
+            "text-davinci",
+        )
+    ):
+        return False
+
+    # Known vision-capable models across OpenAI-compatible endpoints
+    if any(
+        tok in low
+        for tok in (
+            "vision",
+            "multimodal",
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-4.5",
+            "gpt-4-turbo",
+            "gpt-5",
+            "chatgpt-4o",
+            "claude-3",
+            "claude-4",
+            "claude-sonnet-4",
+            "claude-opus-4",
+            "claude-haiku-4",
+            "glm-4v",
+            "glm-4.1v",
+            "glm-4.5v",
+            "glm-4.6v",
+            "glm-4.7v",
+            "glm-5v",
+            "qwen-vl",
+            "qwen2-vl",
+            "qwen2.5-vl",
+            "qwen3-vl",
+            "kimi-vl",
+            "kimi-k2.5",
+            "-vl",
+            "_vl",
+            "qvq",
+            "omni",
+            "pixtral",
+            "llava",
+            "internvl",
+            "minicpm-v",
+            "llama-3.2-vision",
+            "llama-4",
+            "gemma-3",
+            "mistral-small-3.1",
+            "step-1v",
+            "yi-vision",
+            "doubao-vision",
+            "doubao-1.5-vision",
+            "o4",
+        )
+    ) or re.search(r"(^|[/-])(o1|o3)([-.\b]|$)", low):
+        return True
+
+    return None
+
+
 def _infer_gemini_capabilities(model_id: str, raw_item: dict[str, Any]) -> tuple[bool, bool]:
     low = model_id.lower()
-    supports_vision = ("gemini" in low) and ("embedding" not in low) and ("aqa" not in low)
+    supports_vision = bool(infer_model_supports_vision("gemini", model_id, raw_item) is True)
     supports_thinking = (
         bool(raw_item.get("thinking"))
         or ("2.5" in low)
@@ -245,40 +435,20 @@ def _infer_gemini_capabilities(model_id: str, raw_item: dict[str, Any]) -> tuple
     return supports_vision, supports_thinking
 
 
-def _infer_openai_compatible_capabilities(provider: str, model_id: str) -> tuple[bool, bool]:
+def _infer_openai_compatible_capabilities(
+    provider: str,
+    model_id: str,
+    raw_item: dict[str, Any] | None = None,
+) -> tuple[bool, bool]:
     low = model_id.lower()
+    supports_vision = bool(infer_model_supports_vision(provider, model_id, raw_item) is True)
+
     if provider == "deepseek":
-        supports_vision = False
         supports_thinking = any(
             tok in low for tok in ("reasoner", "r1", "thinking", "flash", "chat", "v3", "v4")
         )
         return supports_vision, supports_thinking
 
-    supports_vision = any(
-        tok in low
-        for tok in (
-            "vision",
-            "gpt-4o",
-            "gpt-4.1",
-            "gpt-5",
-            "claude-3",
-            "claude-4",
-            "gemini",
-            "glm-4v",
-            "glm-4.5v",
-            "glm-4.6v",
-            "glm-4.7v",
-            "glm-5v",
-            "qwen-vl",
-            "qwen2.5-vl",
-            "qwen3-vl",
-            "kimi-vl",
-            "-vl",
-            "qvq",
-            "omni",
-            "o4",
-        )
-    )
     supports_thinking = any(
         tok in low
         for tok in (
@@ -328,11 +498,13 @@ def _sort_models(provider: str, models: list[ModelOption]) -> list[ModelOption]:
     if provider == "deepseek":
         def ds_rank(m: ModelOption) -> tuple[int, str]:
             low = m.id.lower()
-            if low in ("deepseek-chat", "deepseek-flash"):
+            if "v4" in low and "flash" in low:
                 return (0, low)
-            if low == "deepseek-reasoner":
+            if low in ("deepseek-chat", "deepseek-flash") or "v4" in low:
                 return (1, low)
-            return (2, low)
+            if low == "deepseek-reasoner":
+                return (2, low)
+            return (3, low)
         return sorted(models, key=ds_rank)
 
     return sorted(models, key=lambda m: m.id.lower())
@@ -435,7 +607,11 @@ async def fetch_available_models(headers: dict[str, str]) -> ModelsListResponse:
             desc = str(item.get("description") or "").strip()
             if not desc and item.get("owned_by"):
                 desc = f"Provider: {item['owned_by']}"
-            supports_vision, supports_thinking = _infer_openai_compatible_capabilities(provider, model_id)
+            supports_vision, supports_thinking = _infer_openai_compatible_capabilities(
+                provider,
+                model_id,
+                raw_item=item,
+            )
             options.append(
                 ModelOption(
                     id=model_id,
@@ -619,13 +795,15 @@ def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
     if effort is None:
         return [_ThinkingCandidate(extra_kwargs={}, actual_effort="model_default", fallback_reason=None)]
 
+    effort_lower = effort.lower()
+
     # 1. Zhipu GLM (GLM-4.5 / 4.6 / 4.7 / 5 / Z1 on bigmodel.cn or compatible)
     if _is_glm_target(config):
-        if effort == "off":
+        if effort_lower in ("off", "none"):
             return [
                 _ThinkingCandidate(
                     extra_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
-                    actual_effort="off",
+                    actual_effort=effort,
                     fallback_reason=None,
                 ),
                 _ThinkingCandidate(
@@ -644,7 +822,7 @@ def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
                     fallback_reason=f"模型 {model} 不支持思考控制参数，已自动降级为该模型默认模式。",
                 ),
             ]
-        if effort == "low":
+        if effort_lower == "low":
             return [
                 _ThinkingCandidate(
                     extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "low"},
@@ -662,7 +840,7 @@ def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
                     fallback_reason=f"模型 {model} 不支持自定义思考强度参数，已自动降级为该模型默认模式。",
                 ),
             ]
-        if effort == "medium":
+        if effort_lower == "medium":
             return [
                 _ThinkingCandidate(
                     extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "medium"},
@@ -690,49 +868,115 @@ def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
                     fallback_reason=f"模型 {model} 不支持自定义思考参数，已自动降级为该模型默认模式。",
                 ),
             ]
-        # high
-        return [
+        if effort_lower == "high":
+            return [
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "high"},
+                    actual_effort="high",
+                    fallback_reason=None,
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "max"},
+                    actual_effort="high",
+                    fallback_reason=f"模型 {model} 已自动映射高思考档位为原生 max 档位执行。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持 reasoning_effort=high，已按默认深度思考模式执行。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持自定义思考参数，已自动降级为该模型默认模式。",
+                ),
+            ]
+        # Custom / extended efforts for GLM (e.g. minimal, xhigh, max, or user-defined string)
+        glm_candidates: list[_ThinkingCandidate] = [
             _ThinkingCandidate(
-                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "high"},
-                actual_effort="high",
+                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": effort},
+                actual_effort=effort,
                 fallback_reason=None,
-            ),
-            _ThinkingCandidate(
-                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "max"},
-                actual_effort="high",
-                fallback_reason=f"模型 {model} 已自动映射高思考档位为原生 max 档位执行。",
-            ),
-            _ThinkingCandidate(
-                extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
-                actual_effort="fallback_default",
-                fallback_reason=f"模型 {model} 不支持 reasoning_effort=high，已按默认深度思考模式执行。",
-            ),
-            _ThinkingCandidate(
-                extra_kwargs={},
-                actual_effort="fallback_default",
-                fallback_reason=f"模型 {model} 不支持自定义思考参数，已自动降级为该模型默认模式。",
-            ),
+            )
         ]
+        if effort_lower == "xhigh":
+            glm_candidates.append(
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "max"},
+                    actual_effort="max",
+                    fallback_reason=f"模型 {model} 不支持 reasoning_effort=xhigh，已自动映射为原生 max 档位执行。",
+                )
+            )
+        if effort_lower in ("xhigh", "max"):
+            glm_candidates.append(
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "high"},
+                    actual_effort="high",
+                    fallback_reason=f"模型 {model} 不支持 reasoning_effort={effort}，已自动降级为 high 档位执行。",
+                )
+            )
+        if effort_lower == "minimal":
+            glm_candidates.append(
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}, "reasoning_effort": "low"},
+                    actual_effort="low",
+                    fallback_reason=f"模型 {model} 不支持 reasoning_effort=minimal，已自动调整为 low 档位执行。",
+                )
+            )
+        glm_candidates.extend(
+            [
+                _ThinkingCandidate(
+                    extra_kwargs={"extra_body": {"thinking": {"type": "enabled"}}},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持自定义思考档位 reasoning_effort={effort}，已开启模型默认思考模式执行。",
+                ),
+                _ThinkingCandidate(
+                    extra_kwargs={},
+                    actual_effort="fallback_default",
+                    fallback_reason=f"模型 {model} 不支持自定义思考参数（reasoning_effort={effort}），已自动降级为该模型默认模式。",
+                ),
+            ]
+        )
+        return glm_candidates
 
     # 2. Google Gemini (OpenAI-compatible endpoint)
     if config.provider == "gemini":
-        mapped = "none" if effort == "off" else effort
-        return [
+        mapped = "none" if effort_lower == "off" else effort
+        gm_candidates: list[_ThinkingCandidate] = [
             _ThinkingCandidate(
                 extra_kwargs={"reasoning_effort": mapped},
                 actual_effort=effort,
                 fallback_reason=None,
-            ),
+            )
+        ]
+        if effort_lower in ("xhigh", "max"):
+            gm_candidates.append(
+                _ThinkingCandidate(
+                    extra_kwargs={"reasoning_effort": "high"},
+                    actual_effort="high",
+                    fallback_reason=f"模型 {model} 不支持 reasoning_effort={effort}，已自动降级为 high 档位执行。",
+                )
+            )
+        elif effort_lower == "minimal":
+            gm_candidates.append(
+                _ThinkingCandidate(
+                    extra_kwargs={"reasoning_effort": "low"},
+                    actual_effort="low",
+                    fallback_reason=f"模型 {model} 不支持 reasoning_effort=minimal，已自动调整为 low 档位执行。",
+                )
+            )
+        gm_candidates.append(
             _ThinkingCandidate(
                 extra_kwargs={},
                 actual_effort="fallback_default",
-                fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort），后端已自动降级为该模型默认模式。",
-            ),
-        ]
+                fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort={effort}），后端已自动降级为该模型默认模式。",
+            )
+        )
+        return gm_candidates
 
     # 3. DeepSeek API
     if config.provider == "deepseek":
-        if effort == "off":
+        if effort_lower in ("off", "none"):
             if is_reasoner:
                 return [
                     _ThinkingCandidate(
@@ -744,12 +988,12 @@ def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
             return [
                 _ThinkingCandidate(
                     extra_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
-                    actual_effort="off",
+                    actual_effort=effort,
                     fallback_reason=None,
                 ),
                 _ThinkingCandidate(
                     extra_kwargs={},
-                    actual_effort="off",
+                    actual_effort=effort,
                     fallback_reason=None,
                 ),
             ]
@@ -767,12 +1011,12 @@ def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
             _ThinkingCandidate(
                 extra_kwargs={},
                 actual_effort="fallback_default",
-                fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort），后端已自动降级为该模型默认模式。",
+                fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort={effort}），后端已自动降级为该模型默认模式。",
             ),
         ]
 
-    # 4. Generic OpenAI-compatible endpoints
-    if effort == "off":
+    # 4. Generic OpenAI-compatible endpoints (honors exact preset or custom effort string!)
+    if effort_lower == "off":
         return [_ThinkingCandidate(extra_kwargs={}, actual_effort="off", fallback_reason=None)]
     return [
         _ThinkingCandidate(
@@ -783,14 +1027,45 @@ def _build_thinking_candidates(config: LLMConfig) -> list[_ThinkingCandidate]:
         _ThinkingCandidate(
             extra_kwargs={},
             actual_effort="fallback_default",
-            fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort），后端已自动降级为该模型默认模式。",
+            fallback_reason=f"模型 {model} 不支持自定义思考强度参数（reasoning_effort={effort}），后端已自动降级为该模型默认模式。",
         ),
     ]
 
 
+def _is_vision_unsupported_error(exc: Exception) -> bool:
+    """Detect upstream 400/422 errors indicating that the target model rejects image_url / multimodal inputs."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code is not None and status_code not in (400, 422):
+        return False
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "image_url",
+            "image input",
+            "image is not supported",
+            "images are not supported",
+            "does not support image",
+            "does not support vision",
+            "does not support multimodal",
+            "vision is not supported",
+            "vision not supported",
+            "not a vision model",
+            "multimodal",
+            "unknown variant `image_url`",
+            "expected a string",
+            "content must be a string",
+            "invalid type: sequence, expected a string",
+            "chatcompletionrequestcontent",
+            "unsupported content type",
+            "cannot read image",
+        )
+    )
+
+
 def _is_bad_request_error(exc: Exception) -> bool:
     status_code = getattr(exc, "status_code", None)
-    if status_code == 400:
+    if status_code in (400, 422):
         return True
     msg = str(exc).lower()
     return any(
@@ -801,14 +1076,18 @@ def _is_bad_request_error(exc: Exception) -> bool:
             "thinking",
             "stream_options",
             "response_format",
+            "temperature",
             "unsupported parameter",
             "unknown field",
             "invalid_request_error",
             "unrecognized request argument",
             "extra_forbidden",
+            "invalid value",
+            "not a valid",
             "error code: 400",
+            "error code: 422",
         )
-    )
+    ) or _is_vision_unsupported_error(exc)
 
 
 async def _is_cancelled(cancel_check: Callable[[], Awaitable[bool] | bool] | None) -> bool:
@@ -846,10 +1125,14 @@ class UnifiedLLMClient:
     ) -> tuple[dict[str, Any], TokenUsage]:
         client = create_openai_client(config)
         try:
-            user_content: Any
-            if config.use_vision and images_b64:
+            has_vision_payload = bool(config.use_vision and images_b64)
+            text_only_messages: list[dict[str, Any]] = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ]
+            if has_vision_payload:
                 parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-                for label, img_data in images_b64:
+                for label, img_data in images_b64 or []:
                     image_url = img_data if img_data.startswith("data:") else f"data:image/png;base64,{img_data}"
                     parts.append({"type": "text", "text": f"[视觉参考图: {label}]"})
                     parts.append(
@@ -858,14 +1141,12 @@ class UnifiedLLMClient:
                             "image_url": {"url": image_url},
                         }
                     )
-                user_content = parts
+                messages: list[dict[str, Any]] = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": parts},
+                ]
             else:
-                user_content = user_prompt
-
-            messages: list[dict[str, Any]] = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ]
+                messages = text_only_messages
 
             base_kwargs: dict[str, Any] = {
                 "model": config.model,
@@ -880,7 +1161,13 @@ class UnifiedLLMClient:
                 base_kwargs["response_format"] = {"type": "json_object"}
 
             candidates = _build_thinking_candidates(config)
-            resp, chosen = await self._create_with_fallback(client, config, base_kwargs, candidates)
+            resp, chosen, vision_fallback_reason = await self._create_with_fallback(
+                client,
+                config,
+                base_kwargs,
+                candidates,
+                text_only_messages=text_only_messages if has_vision_payload else None,
+            )
 
             content, usage = await self._consume_response(
                 resp,
@@ -888,9 +1175,10 @@ class UnifiedLLMClient:
                 cancel_check=cancel_check,
             )
 
-            usage.requested_reasoning_effort = config.reasoning_effort or "medium"
+            usage.requested_reasoning_effort = config.reasoning_effort or "model_default"
             usage.actual_reasoning_effort = chosen.actual_effort
             usage.reasoning_fallback_reason = chosen.fallback_reason
+            usage.vision_fallback_reason = vision_fallback_reason
 
             if not content:
                 raise LLMJsonParseError("模型返回内容为空。")
@@ -931,9 +1219,13 @@ class UnifiedLLMClient:
         config: LLMConfig,
         base_kwargs: dict[str, Any],
         candidates: list[_ThinkingCandidate],
-    ) -> tuple[Any, _ThinkingCandidate]:
-        """Try ordered thinking parameter candidates, logging sanitized 400 fallback reasons."""
+        *,
+        text_only_messages: list[dict[str, Any]] | None = None,
+    ) -> tuple[Any, _ThinkingCandidate, str | None]:
+        """Try ordered thinking parameter candidates, with graceful vision/param 400/422 fallbacks."""
         working_base = dict(base_kwargs)
+        vision_active = text_only_messages is not None
+        vision_fallback_reason: str | None = None
 
         for idx, cand in enumerate(candidates):
             attempt_kwargs = dict(working_base)
@@ -942,12 +1234,27 @@ class UnifiedLLMClient:
             while True:
                 try:
                     resp = await client.chat.completions.create(**attempt_kwargs)
-                    return resp, cand
+                    return resp, cand, vision_fallback_reason
                 except Exception as exc:
                     if not _is_bad_request_error(exc):
                         raise
                     msg = str(exc).lower()
                     safe_summary = _scrub_secret(str(exc), config.api_key)[:260]
+                    # Auto-fallback to text-only if model/endpoint rejects multimodal image_url payload
+                    if vision_active and _is_vision_unsupported_error(exc):
+                        logger.warning(
+                            "LLM vision fallback to text-only (%s / %s): %s",
+                            config.provider,
+                            config.model,
+                            safe_summary,
+                        )
+                        vision_active = False
+                        vision_fallback_reason = (
+                            f"模型 {config.model} 不支持图片/视觉输入，已自动回退为纯文本模式完成解析。"
+                        )
+                        working_base["messages"] = text_only_messages
+                        attempt_kwargs["messages"] = text_only_messages
+                        continue
                     # Strip stream_options first if provider explicitly rejects it
                     if "stream_options" in attempt_kwargs and ("stream_options" in msg or "include_usage" in msg):
                         logger.warning(
@@ -970,6 +1277,17 @@ class UnifiedLLMClient:
                         attempt_kwargs.pop("response_format", None)
                         working_base.pop("response_format", None)
                         continue
+                    # Strip temperature if provider/reasoning model explicitly rejects it
+                    if "temperature" in attempt_kwargs and "temperature" in msg:
+                        logger.warning(
+                            "LLM temperature fallback (%s / %s): %s",
+                            config.provider,
+                            config.model,
+                            safe_summary,
+                        )
+                        attempt_kwargs.pop("temperature", None)
+                        working_base.pop("temperature", None)
+                        continue
                     # If there is another thinking candidate, log and advance to it
                     if idx + 1 < len(candidates):
                         logger.warning(
@@ -982,7 +1300,7 @@ class UnifiedLLMClient:
                             safe_summary,
                         )
                         break
-                    # On the final candidate, still try stripping stream_options / response_format gracefully
+                    # On the final candidate, still try stripping optional params gracefully
                     if "stream_options" in attempt_kwargs:
                         attempt_kwargs.pop("stream_options", None)
                         working_base.pop("stream_options", None)
@@ -990,6 +1308,20 @@ class UnifiedLLMClient:
                     if "response_format" in attempt_kwargs:
                         attempt_kwargs.pop("response_format", None)
                         working_base.pop("response_format", None)
+                        continue
+                    if vision_active:
+                        logger.warning(
+                            "LLM final vision fallback to text-only (%s / %s): %s",
+                            config.provider,
+                            config.model,
+                            safe_summary,
+                        )
+                        vision_active = False
+                        vision_fallback_reason = (
+                            f"模型 {config.model} 拒绝了多模态请求，已自动回退为纯文本模式完成解析。"
+                        )
+                        working_base["messages"] = text_only_messages
+                        attempt_kwargs["messages"] = text_only_messages
                         continue
                     raise
 

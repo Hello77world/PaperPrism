@@ -35,7 +35,11 @@ import {
   getDomainProfile,
   PAPER_TYPE_LABELS,
 } from '../lib/domainProfiles';
-import { formatProviderModelLabel, PROVIDER_PRESETS } from '../lib/settings';
+import {
+  formatProviderModelLabel,
+  formatReasoningEffortLabel,
+  PROVIDER_PRESETS,
+} from '../lib/settings';
 import type { ThemeMode } from '../lib/theme';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -53,6 +57,8 @@ interface TopBarProps {
   termCount: number;
   termDrawerOpen: boolean;
   onToggleTermDrawer: () => void;
+  backgroundRunningCount?: number;
+  runningTasksCount?: number;
   onGoHome: () => void;
   onOpenHistory: () => void;
   onReanalyze: () => void;
@@ -91,22 +97,7 @@ function formatTokenCount(n: number): string {
 
 function formatEffortZh(val?: string | null): string {
   if (!val) return '未记录';
-  switch (val) {
-    case 'off':
-      return '关闭 (off)';
-    case 'low':
-      return '低 (low)';
-    case 'medium':
-      return '中 (medium)';
-    case 'high':
-      return '高 (high)';
-    case 'fallback_default':
-      return '已降级为模型默认';
-    case 'model_default':
-      return '模型默认模式';
-    default:
-      return val;
-  }
+  return formatReasoningEffortLabel(val);
 }
 
 function formatCurrencySymbol(currency: string): string {
@@ -159,6 +150,8 @@ export function TopBar({
   termCount,
   termDrawerOpen,
   onToggleTermDrawer,
+  backgroundRunningCount,
+  runningTasksCount,
   onGoHome,
   onOpenHistory,
   onReanalyze,
@@ -237,9 +230,20 @@ export function TopBar({
           usageStats.actual_reasoning_effort !== usageStats.requested_reasoning_effort))
   );
 
+  const badgeRunningCount =
+    typeof backgroundRunningCount === 'number' && backgroundRunningCount > 0
+      ? backgroundRunningCount
+      : typeof runningTasksCount === 'number' && runningTasksCount > (stageState.running ? 1 : 0)
+        ? runningTasksCount - (stageState.running ? 1 : 0)
+        : 0;
+  const totalRunningTasks =
+    typeof runningTasksCount === 'number' && runningTasksCount > 0
+      ? runningTasksCount
+      : badgeRunningCount + (stageState.running ? 1 : 0);
+
   return (
-    <header className="h-[52px] shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-paper-200 dark:border-slate-800 px-3.5 flex items-center justify-between gap-3 z-30">
-      {/* Left: Navigation & Paper Title */}
+    <header className="h-[52px] shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-paper-200 dark:border-slate-800 px-3.5 flex items-center justify-between gap-2.5 z-30">
+      {/* Left: Navigation, Title, Domain Tag & Live Thinking Pill (direct flex siblings so tags never overlap) */}
       <div className="flex items-center gap-2 min-w-0 flex-1">
         <button
           type="button"
@@ -248,138 +252,146 @@ export function TopBar({
           title="返回聚合首页"
         >
           <Home className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">首页</span>
+          <span className={stageState.running ? 'hidden xl:inline' : 'hidden sm:inline'}>首页</span>
         </button>
 
         <button
           type="button"
           onClick={onOpenHistory}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-white transition-colors shrink-0"
-          title="切换历史论文"
+          title={
+            badgeRunningCount > 0
+              ? `切换历史论文（后台另有 ${badgeRunningCount} 篇正在解析，共 ${totalRunningTasks} 篇并行解析中）`
+              : '切换历史论文'
+          }
         >
           <Library className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">历史</span>
+          <span className={stageState.running ? 'hidden xl:inline' : 'hidden md:inline'}>历史</span>
+          {badgeRunningCount > 0 && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[10px] font-mono font-semibold leading-none shrink-0">
+              <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+              <span>{badgeRunningCount}</span>
+            </span>
+          )}
         </button>
 
         <div className="h-4 w-px bg-paper-200 dark:bg-slate-700 mx-0.5 shrink-0" />
 
-        <div className="flex items-center gap-2 min-w-0">
-          {paper && onToggleFavorite && (
-            <button
-              type="button"
-              onClick={onToggleFavorite}
-              className={`p-1 rounded-lg transition-colors shrink-0 ${
-                paper.is_favorite
-                  ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/15'
-                  : 'text-ink-400 dark:text-slate-500 hover:text-amber-500 hover:bg-paper-100 dark:hover:bg-slate-800'
-              }`}
-              title={paper.is_favorite ? '取消收藏' : '收藏论文'}
-              aria-label={paper.is_favorite ? '取消收藏' : '收藏论文'}
-            >
-              <Star className={`w-3.5 h-3.5 ${paper.is_favorite ? 'fill-current' : ''}`} />
-            </button>
-          )}
-
-          <h1
-            className="text-sm font-semibold text-ink-900 dark:text-slate-100 truncate font-serif tracking-tight"
-            title={displayTitle}
+        {paper && onToggleFavorite && (
+          <button
+            type="button"
+            onClick={onToggleFavorite}
+            className={`p-1 rounded-lg transition-colors shrink-0 ${
+              paper.is_favorite
+                ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/15'
+                : 'text-ink-400 dark:text-slate-500 hover:text-amber-500 hover:bg-paper-100 dark:hover:bg-slate-800'
+            }`}
+            title={paper.is_favorite ? '取消收藏' : '收藏论文'}
+            aria-label={paper.is_favorite ? '取消收藏' : '收藏论文'}
           >
-            {displayTitle}
-          </h1>
+            <Star className={`w-3.5 h-3.5 ${paper.is_favorite ? 'fill-current' : ''}`} />
+          </button>
+        )}
 
-          {paper?.is_scanned && (
+        <h1
+          className="text-sm font-semibold text-ink-900 dark:text-slate-100 truncate font-serif tracking-tight min-w-0 shrink"
+          title={displayTitle}
+        >
+          {displayTitle}
+        </h1>
+
+        {paper?.is_scanned && !stageState.running && (
+          <span
+            className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-medium whitespace-nowrap shrink-0 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35"
+            title="该 PDF 为扫描图像版，支持视觉直读模式解析"
+          >
+            <ScanEye className="w-3 h-3 shrink-0" />
+            <span>扫描版 PDF（视觉直读）</span>
+          </span>
+        )}
+
+        {/* Domain Badge + Re-analyze Preset Switcher */}
+        <div ref={domainMenuRef} className="relative shrink-0 hidden lg:block">
+          <button
+            type="button"
+            onClick={() => setDomainMenuOpen((v) => !v)}
+            disabled={stageState.running}
+            title={`当前学科：${domainProfile.label}（点击切换重解析学科预设）`}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap disabled:opacity-60 ${domainProfile.badgeCls}`}
+          >
             <span
-              className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-medium whitespace-nowrap shrink-0 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35"
-              title="该 PDF 为扫描图像版，支持视觉直读模式解析"
-            >
-              <ScanEye className="w-3 h-3 shrink-0" />
-              <span>扫描版 PDF（视觉直读）</span>
-            </span>
-          )}
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: domainProfile.dotColor }}
+            />
+            <span>{domainProfile.shortLabel}</span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
 
-          {/* Domain Badge + Re-analyze Preset Switcher */}
-          <div ref={domainMenuRef} className="relative shrink-0 hidden lg:block">
-            <button
-              type="button"
-              onClick={() => setDomainMenuOpen((v) => !v)}
-              disabled={stageState.running}
-              title={`当前学科：${domainProfile.label}（点击切换重解析学科预设）`}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap disabled:opacity-60 ${domainProfile.badgeCls}`}
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{ backgroundColor: domainProfile.dotColor }}
-              />
-              <span>{domainProfile.shortLabel}</span>
-              <ChevronDown className="w-3 h-3 opacity-70" />
-            </button>
-
-            {domainMenuOpen && (
-              <div className="absolute left-0 top-full mt-2 w-64 rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl p-2 z-40 space-y-1">
-                <div className="px-2 py-1 text-[10.5px] font-semibold text-ink-500 dark:text-slate-400 flex items-center justify-between">
-                  <span>切换重解析学科预设</span>
-                  <span className="font-mono text-[10px] text-ink-400 dark:text-slate-500">
-                    {domainPreset}
-                  </span>
-                </div>
-                <div className="space-y-0.5">
-                  {DOMAIN_PRESET_OPTIONS.map((opt) => {
-                    const selected = domainPreset === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          onChangeDomainPreset(opt.id);
-                        }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors ${
-                          selected
-                            ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-semibold'
-                            : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <span className="truncate">{opt.label}</span>
-                        {selected && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="pt-1.5 mt-1 border-t border-paper-200 dark:border-slate-800">
-                  <button
-                    type="button"
-                    disabled={stageState.running || !paper}
-                    onClick={() => {
-                      setDomainMenuOpen(false);
-                      onReanalyze();
-                    }}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium disabled:opacity-50 transition-colors"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>以此预设重新解析</span>
-                  </button>
-                </div>
+          {domainMenuOpen && (
+            <div className="absolute left-0 top-full mt-2 w-64 rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl p-2 z-40 space-y-1">
+              <div className="px-2 py-1 text-[10.5px] font-semibold text-ink-500 dark:text-slate-400 flex items-center justify-between">
+                <span>切换重解析学科预设</span>
+                <span className="font-mono text-[10px] text-ink-400 dark:text-slate-500">
+                  {domainPreset}
+                </span>
               </div>
-            )}
-          </div>
-
-          {typeBadge && (
-            <span
-              className={`hidden xl:inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full border shrink-0 whitespace-nowrap ${typeBadge.cls}`}
-            >
-              {typeBadge.label}
-            </span>
+              <div className="space-y-0.5">
+                {DOMAIN_PRESET_OPTIONS.map((opt) => {
+                  const selected = domainPreset === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeDomainPreset(opt.id);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors ${
+                        selected
+                          ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-semibold'
+                          : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {selected && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="pt-1.5 mt-1 border-t border-paper-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={stageState.running || !paper}
+                  onClick={() => {
+                    setDomainMenuOpen(false);
+                    onReanalyze();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>以此预设重新解析</span>
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
+        {!stageState.running && typeBadge && (
+          <span
+            className={`hidden xl:inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full border shrink-0 whitespace-nowrap ${typeBadge.cls}`}
+          >
+            {typeBadge.label}
+          </span>
+        )}
+
         {/* Live SSE stage + Elapsed Time + Stop Button */}
         {stageState.running && (
-          <div className="ml-2 inline-flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 shrink">
             <div
-              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 text-indigo-800 dark:text-indigo-200 text-xs"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 text-indigo-800 dark:text-indigo-200 text-xs min-w-0 max-w-full overflow-hidden"
               title={stageState.message || '正在流式解析...'}
             >
               <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span className="max-w-[220px] xl:max-w-[280px] truncate">
+              <span className="min-w-0 truncate max-w-[180px] xl:max-w-[260px]">
                 {stageState.message || '正在流式解析...'}
               </span>
               {typeof stageState.progress === 'number' && (
@@ -387,7 +399,7 @@ export function TopBar({
                   {Math.round(stageState.progress)}%
                 </span>
               )}
-              <span className="hidden lg:inline font-mono text-[11px] text-indigo-700/85 dark:text-indigo-300/90 border-l border-indigo-200 dark:border-indigo-500/40 pl-2 whitespace-nowrap shrink-0">
+              <span className="hidden xl:inline font-mono text-[11px] text-indigo-700/85 dark:text-indigo-300/90 border-l border-indigo-200 dark:border-indigo-500/40 pl-1.5 whitespace-nowrap shrink-0">
                 {formatElapsedTime(stageState.elapsedSec)}
               </span>
             </div>
@@ -399,7 +411,7 @@ export function TopBar({
               title="立即中断本次 AI 解析"
             >
               <Square className="w-3 h-3 fill-current" />
-              <span>停止解析</span>
+              <span className="hidden sm:inline">停止解析</span>
             </button>
           </div>
         )}
@@ -630,7 +642,9 @@ export function TopBar({
                 }`}
               />
             )}
-            <span className="hidden lg:inline">综述模式</span>
+            <span className={stageState.running ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
+              综述模式
+            </span>
             <span
               className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
                 isSurveyMode
@@ -684,7 +698,9 @@ export function TopBar({
           title="使用当前模型强制重新解析"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${stageState.running ? 'animate-spin' : ''}`} />
-          <span className="hidden lg:inline">重新解析</span>
+          <span className={stageState.running ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
+            重新解析
+          </span>
         </button>
 
         {onCopyBibTeX && (
@@ -722,7 +738,9 @@ export function TopBar({
           title="导出 Obsidian / Notion 友好 Markdown 笔记（含 YAML Frontmatter 与 BibTeX）"
         >
           <Download className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">导出 MD</span>
+          <span className={stageState.running ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
+            导出 MD
+          </span>
         </button>
 
         <button
@@ -736,7 +754,9 @@ export function TopBar({
           title="展开/折叠术语与数学符号抽屉"
         >
           <BookOpen className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">{domainProfile.glossary.topBarBtnLabel}</span>
+          <span className={stageState.running ? 'hidden xl:inline' : 'hidden md:inline'}>
+            {domainProfile.glossary.topBarBtnLabel}
+          </span>
           {termCount > 0 && (
             <span
               className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none ${

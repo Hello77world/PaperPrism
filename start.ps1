@@ -65,11 +65,47 @@ function Stop-ProcessTree {
     }
 }
 
+function Test-TcpPortOpen {
+    param([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 150)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect($TargetHost, $Port, $null, $null)
+        if ($iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+            $client.EndConnect($iar)
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
 function Test-HttpReady {
     param([string]$Url)
     try {
-        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2
-        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500)
+        $uri = [System.Uri]$Url
+        if (-not (Test-TcpPortOpen -TargetHost $uri.Host -Port $uri.Port -TimeoutMs 150)) {
+            return $false
+        }
+        $req = [System.Net.WebRequest]::Create($Url)
+        $req.Timeout = 1000
+        $req.Proxy = $null
+        $resp = $req.GetResponse()
+        try {
+            $code = [int]$resp.StatusCode
+            return ($code -ge 200 -and $code -lt 500)
+        } finally {
+            $resp.Close()
+        }
+    } catch [System.Net.WebException] {
+        if ($null -ne $_.Exception.Response) {
+            $code = [int]$_.Exception.Response.StatusCode
+            $_.Exception.Response.Close()
+            return ($code -ge 200 -and $code -lt 500)
+        }
+        return $false
     } catch {
         return $false
     }
@@ -86,7 +122,7 @@ Write-Host ""
 Write-Host "  PaperLens - Starting backend and frontend in single-window mode..." -ForegroundColor Cyan
 
 try {
-    $backendCmd = "cd /d `"$RootDir`" && `"$BackendPython`" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload > `"$BackendLog`" 2>&1"
+    $backendCmd = "cd /d `"$RootDir`" && `"$BackendPython`" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --ws none --reload > `"$BackendLog`" 2>&1"
     $frontendCmd = "cd /d `"$FrontendDir`" && npm run dev -- --port 5173 > `"$FrontendLog`" 2>&1"
 
     $backendProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", $backendCmd -WindowStyle Hidden -PassThru
@@ -114,7 +150,7 @@ try {
             $frontendReady = Test-HttpReady "http://localhost:5173"
         }
         if (-not $backendReady -or -not $frontendReady) {
-            Start-Sleep -Milliseconds 400
+            Start-Sleep -Milliseconds 150
         }
     }
 

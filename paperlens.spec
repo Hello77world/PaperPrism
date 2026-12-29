@@ -79,10 +79,6 @@ hiddenimports = [
     "uvicorn.protocols.http.auto",
     "uvicorn.protocols.http.h11_impl",
     "uvicorn.protocols.http.httptools_impl",
-    "uvicorn.protocols.websockets",
-    "uvicorn.protocols.websockets.auto",
-    "uvicorn.protocols.websockets.websockets_impl",
-    "uvicorn.protocols.websockets.wsproto_impl",
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "uvicorn.lifespan.off",
@@ -119,7 +115,12 @@ hiddenimports += collect_submodules(
     filter=lambda name: not name.startswith("backend.tests"),
 )
 hiddenimports += collect_submodules("clr_loader")
-hiddenimports += collect_submodules("uvicorn")
+hiddenimports += collect_submodules(
+    "uvicorn",
+    filter=lambda name: not name.startswith(
+        ("uvicorn.supervisors", "uvicorn.protocols.websockets")
+    ),
+)
 hiddenimports = sorted(set(hiddenimports))
 
 excludes = [
@@ -133,6 +134,15 @@ excludes = [
     "numpy",
     "IPython",
     "jupyter",
+    # Unused server/stdlib modules excluded to shrink bundle & avoid slow native imports at launch
+    "watchfiles",
+    "websockets",
+    "wsproto",
+    "yaml",
+    "pydoc",
+    "doctest",
+    "lib2to3",
+    "unittest",
 ]
 
 

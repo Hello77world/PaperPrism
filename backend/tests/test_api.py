@@ -1454,6 +1454,7 @@ def test_production_spa_hosting_and_pythonw_logging(
     resp_root = client.get("/")
     assert resp_root.status_code == 200
     assert "text/html" in resp_root.headers["content-type"]
+    assert "no-store" in resp_root.headers.get("cache-control", "")
     assert "PaperLens" in resp_root.text
 
     resp_fav = client.get("/favicon.svg")
@@ -4170,6 +4171,7 @@ def test_spa_static_asset_mime_types_and_missing_asset_404(
     r_mjs = client.get("/assets/worker.mjs")
     assert r_mjs.status_code == 200
     assert "javascript" in r_mjs.headers["content-type"]
+    assert "immutable" in r_mjs.headers.get("cache-control", "")
 
     r_wasm = client.get("/assets/decoder.wasm")
     assert r_wasm.status_code == 200
@@ -4192,11 +4194,716 @@ def test_spa_static_asset_mime_types_and_missing_asset_404(
     assert client.get("/pdfjs/cmaps/Missing.bcmap").status_code == 404
     assert client.get("/missing_decoder.wasm").status_code == 404
 
-    # Extensionless SPA client route still falls back to index.html
+    # Extensionless SPA client route still falls back to index.html with no-store Cache-Control
     r_spa = client.get("/papers/demo-gsca-v1")
     assert r_spa.status_code == 200
     assert "text/html" in r_spa.headers["content-type"]
+    assert "no-store" in r_spa.headers.get("cache-control", "")
     assert "SPA" in r_spa.text
+
+
+def _make_multipage_pdf_bytes(title: str, page_count: int = 12) -> bytes:
+    doc = fitz.open()
+    try:
+        for idx in range(1, page_count + 1):
+            p = doc.new_page(width=612, height=792)
+            if idx == 1:
+                p.insert_text(fitz.Point(60, 70), title, fontsize=14, fontname="hebo")
+                p.insert_text(fitz.Point(60, 110), "1 Introduction", fontsize=12, fontname="hebo")
+                p.insert_textbox(
+                    fitz.Rect(60, 125, 550, 260),
+                    f"Page {idx} introduces HeliosRouter with unique front marker FRONT_MARKER_P1.",
+                    fontsize=10,
+                    fontname="helv",
+                )
+            elif idx == page_count:
+                p.insert_text(fitz.Point(60, 70), "Appendix A Proofs and Hyperparameters", fontsize=12, fontname="hebo")
+                p.insert_textbox(
+                    fitz.Rect(60, 95, 550, 280),
+                    "Appendix final page contains secret ablation detail APPENDIX_ALPHA_9981 with learning rate 3.14e-4 "
+                    "and temperature tau=0.07 across 128k context windows.",
+                    fontsize=10,
+                    fontname="helv",
+                )
+            else:
+                p.insert_text(fitz.Point(60, 70), f"Section {idx} Experiments and Analysis", fontsize=12, fontname="hebo")
+                p.insert_textbox(
+                    fitz.Rect(60, 95, 550, 320),
+                    f"Page {idx} reports intermediate metric MID_MARKER_P{idx} = {idx * 1.5:.1f}% on benchmark Suite-{idx}. "
+                    f"Each layer evaluates sparse routing gate weights across token chunks.",
+                    fontsize=10,
+                    fontname="helv",
+                )
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def test_full_paper_chat_visibility_all_pages_citations_and_stratified_fallback(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #10 + #8: AI follow-up chat sees 100% of pages verbatim (including late appendix), supports structured citations, and uses full-page stratified fallback for extreme length."""
+    pdf_bytes = _make_multipage_pdf_bytes("HeliosRouter Full Paper Visibility Study", page_count=12)
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("helios_12p.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert up.status_code == 200
+    paper_id = up.json()["id"]
+    detail = client.get(f"/api/papers/{paper_id}").json()
+    blocks = detail["blocks"]
+    assert max(b["page"] for b in blocks.values()) == 12
+    p12_bid = next(bid for bid, b in blocks.items() if b["page"] == 12 and "APPENDIX_ALPHA_9981" in b["text"])
+
+    captured_prompts: list[dict[str, Any]] = []
+
+    class FakeFullChatLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            images_b64: list[tuple[str, str]] | None = None,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            captured_prompts.append(
+                {"sys": system_prompt, "usr": user_prompt, "images": images_b64, "config": config}
+            )
+            return (
+                {
+                    "answer": f"附录第 12 页明确给出 APPENDIX_ALPHA_9981 的学习率为 3.14e-4、温度 tau=0.07 [{p12_bid}]。",
+                    "cited_block_ids": [p12_bid],
+                    "citations": [
+                        {
+                            "block_id": p12_bid,
+                            "quote": "Appendix final page contains secret ablation detail APPENDIX_ALPHA_9981 with learning rate 3.14e-4 and temperature tau=0.07 across 128k context windows.",
+                        }
+                    ],
+                    "suggested_followups": [
+                        "附录中 tau=0.07 对 HeliosRouter 的稀疏路由稳定性有何影响？",
+                        "第 6 页与第 11 页的 Suite 指标变化趋势是否一致？",
+                    ],
+                },
+                TokenUsage(prompt_tokens=3200, completion_tokens=180, total_tokens=3380),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeFullChatLLM())
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-chat", "X-LLM-Model": "deepseek-chat"}
+
+    # Ask a generic Chinese question with NO English keyword overlap with page 12 appendix!
+    # Old top-18 keyword retrieval would drop page 12; full-paper context must include ALL 12 pages verbatim.
+    resp = client.post(
+        f"/api/papers/{paper_id}/chat",
+        headers=headers,
+        json={"question": "请通读全文后告诉我最后附录里记录的具体超参数设置是什么？", "history": []},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(captured_prompts) == 1
+    sent_user = captured_prompts[0]["usr"]
+    assert "FRONT_MARKER_P1" in sent_user
+    for p_idx in range(2, 12):
+        assert f"MID_MARKER_P{p_idx}" in sent_user
+    assert "APPENDIX_ALPHA_9981" in sent_user
+    assert "=== Page 12 / 12 ===" in sent_user
+
+    # Coverage metadata reports 100% full visibility
+    cov = body["context_coverage"]
+    assert cov is not None
+    assert cov["mode"] == "full"
+    assert cov["covered_pages"] == 12
+    assert cov["total_pages"] == 12
+    assert cov["covered_blocks"] == cov["total_blocks"]
+
+    # Coverage metadata is ALSO persisted in saved chat sessions (GET /api/papers/{id}/chats)
+    saved_sessions = client.get(f"/api/papers/{paper_id}/chats").json()
+    assert len(saved_sessions) == 1
+    saved_assistant_msgs = [m for m in saved_sessions[0]["messages"] if m["role"] == "assistant"]
+    assert len(saved_assistant_msgs) == 1
+    saved_cov = saved_assistant_msgs[0]["context_coverage"]
+    assert saved_cov is not None
+    assert saved_cov["mode"] == "full"
+    assert saved_cov["covered_pages"] == 12
+    assert saved_cov["total_pages"] == 12
+
+    # Structured multi-line citation quote (>180 chars cap raised to 320) preserved on anchor
+    assert len(body["anchors"]) == 1
+    assert body["anchors"][0]["block_id"] == p12_bid
+    assert "APPENDIX_ALPHA_9981" in body["anchors"][0]["quote"]
+
+    # Test extreme-length stratified full-page fallback (ensuring last page is NEVER blindly truncated)
+    huge_blocks: dict[str, dict[str, Any]] = {}
+    for p in range(1, 21):
+        huge_blocks[f"p{p}_b0"] = {
+            "block_id": f"p{p}_b0",
+            "page": p,
+            "bbox": [0.1, 0.1, 0.9, 0.2],
+            "type": "heading",
+            "text": f"Chapter {p} Heading Marker CH_{p}",
+        }
+        huge_blocks[f"p{p}_b1"] = {
+            "block_id": f"p{p}_b1",
+            "page": p,
+            "bbox": [0.1, 0.2, 0.9, 0.8],
+            "type": "text",
+            "text": f"PAGE_START_{p} " + ("long academic body text " * 120) + f" PAGE_END_{p}",
+        }
+    strat_ctx, strat_cov = extractor.build_full_paper_chat_context(
+        huge_blocks,
+        question="CH_20",
+        page_count=20,
+        max_chars=12_000,
+    )
+    assert strat_cov["mode"] == "stratified_full_pages"
+    assert strat_cov["covered_pages"] == 20
+    assert "CH_1" in strat_ctx
+    assert "CH_10" in strat_ctx
+    assert "CH_20" in strat_ctx
+
+
+def test_per_paper_suggested_questions_stage2_and_on_demand_endpoint(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #7: Per-paper generated starter questions saved in Stage 2 and generated on-demand for legacy papers."""
+    pdf_bytes = _make_sample_pdf_bytes("Adaptive Sparse Spectral Routing for Molecular Dynamics")
+    up = client.post(
+        "/api/papers/upload",
+        files={"file": ("spectral_md.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert up.status_code == 200
+    paper_id = up.json()["id"]
+    detail = client.get(f"/api/papers/{paper_id}").json()
+    real_bid = next(iter(detail["blocks"].keys()))
+
+    # Seed a legacy paper analysis WITHOUT suggested_questions (simulating old DB row)
+    legacy_analysis = {
+        "paper_meta": {
+            "id": paper_id,
+            "title": "Adaptive Sparse Spectral Routing for Molecular Dynamics",
+            "authors": ["Alice"],
+            "paper_type": "architecture",
+            "domain": "ai_cs",
+            "domain_preset": "auto",
+            "one_line_summary": "提出 DPA 偏好对齐与谱路由框架。",
+            "core_problem": "显存瓶颈。",
+            "core_method": "对比偏好损失 L_DPA。",
+        },
+        "architecture_graph": {
+            "diagram_title": "DPA 流程图",
+            "diagram_mode": "training_pipeline",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "label": "对比偏好损失",
+                    "diff_tag": "proposed",
+                    "group": "优化",
+                    "param_state": "trainable",
+                    "in_shape": "N/A",
+                    "out_shape": "N/A",
+                    "summary": "直接优化偏好对",
+                    "anchor_ids": [real_bid],
+                }
+            ],
+            "edges": [],
+        },
+        "innovations": [],
+        "glossary_and_symbols": [],
+    }
+    db.save_analysis(paper_id, legacy_analysis, status="analyzed")
+
+    # Backward-compatible load defaults suggested_questions to []
+    loaded_legacy = client.get(f"/api/papers/{paper_id}").json()
+    assert loaded_legacy["analysis"]["suggested_questions"] == []
+
+    call_idx = {"n": 0}
+    seen_prompts: list[str] = []
+
+    class FakeSuggestedQLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            call_idx["n"] += 1
+            seen_prompts.append(user_prompt)
+            if call_idx["n"] == 1:
+                return (
+                    {
+                        "suggested_questions": [
+                            "Q1: L_DPA 损失函数中的温度系数 beta 如何平衡策略更新与参考策略 pi_ref 的偏离？",
+                            "2. 在 HH-RLHF 数据集上，DPA 相比 PPO 实现 2.5 倍显存降低的具体来源是什么？",
+                            "DPA 省去显式奖励模型后，在分布外偏好对上是否存在过拟合风险？",
+                        ]
+                    },
+                    TokenUsage(prompt_tokens=450, completion_tokens=120, total_tokens=570),
+                )
+            return (
+                {
+                    "suggested_questions": [
+                        "如果参考策略 pi_ref 本身质量较弱，L_DPA 的优化上界会如何受限？",
+                        "DPA 在多轮对话偏好对齐场景下是否需要额外正则项？",
+                        "原文在 HH-RLHF 上 +3.1% 胜率提升是否附带显著性检验？",
+                    ]
+                },
+                TokenUsage(prompt_tokens=480, completion_tokens=130, total_tokens=610),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeSuggestedQLLM())
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-sq", "X-LLM-Model": "deepseek-chat"}
+
+    # 1. On-demand generation for legacy paper
+    r1 = client.post(f"/api/papers/{paper_id}/suggested-questions", headers=headers, json={"force": False})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["cached"] is False
+    assert len(d1["suggested_questions"]) == 3
+    # Prefix "Q1: " and "2. " stripped cleanly
+    assert not d1["suggested_questions"][0].startswith("Q1")
+    assert "L_DPA" in d1["suggested_questions"][0]
+    assert "HH-RLHF" in d1["suggested_questions"][1]
+
+    # 2. Second call without force hits cache WITHOUT requiring API key or extra LLM call
+    r2 = client.post(f"/api/papers/{paper_id}/suggested-questions", json={"force": False})
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is True
+    assert r2.json()["suggested_questions"] == d1["suggested_questions"]
+    assert call_idx["n"] == 1
+
+    # 3. Persisted in GET /api/papers/{id}
+    reloaded = client.get(f"/api/papers/{paper_id}").json()
+    assert reloaded["analysis"]["suggested_questions"] == d1["suggested_questions"]
+
+    # 4. Force regenerate ("换一批") avoids previous questions and updates DB
+    r3 = client.post(f"/api/papers/{paper_id}/suggested-questions", headers=headers, json={"force": True})
+    assert r3.status_code == 200
+    assert r3.json()["cached"] is False
+    assert call_idx["n"] == 2
+    assert "避开以下已有问题" in seen_prompts[-1]
+    assert "pi_ref" in r3.json()["suggested_questions"][0]
+
+    # 5. Stage 2 safety-net: even if an LLM omits `suggested_questions` in Stage 2 JSON,
+    # analyze_paper_stream synthesizes paper-specific questions and persists them before `done`
+    class FakeStage2OmitQuestionsLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            if "glossary_and_symbols" in user_prompt:
+                return (
+                    {
+                        "paper_meta": {
+                            "title": "Adaptive Sparse Spectral Routing for Molecular Dynamics",
+                            "authors": ["Alice"],
+                            "domain": "ai_cs",
+                            "paper_type": "training_method",
+                            "one_line_summary": "提出 DPA 对比偏好损失。",
+                            "core_problem": "PPO 显存开销大。",
+                            "core_method": "利用偏好对直接优化策略。",
+                        },
+                        "key_visual_refs": [],
+                        "glossary_and_symbols": [
+                            {
+                                "id": "term_1",
+                                "term": "Direct Preference Alignment (DPA)",
+                                "kind": "paper_term",
+                                "plain_meaning": "直接偏好对齐",
+                                "context_meaning": "核心对齐方法",
+                                "first_anchor": real_bid,
+                            }
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+                )
+            # Deliberately omit suggested_questions!
+            return (
+                {
+                    "architecture_graph": {
+                        "diagram_title": "DPA 训练流程",
+                        "diagram_mode": "training_pipeline",
+                        "nodes": [
+                            {
+                                "id": "n1",
+                                "label": "偏好对输入",
+                                "diff_tag": "io",
+                                "group": "数据",
+                                "param_state": "none",
+                                "in_shape": "N/A",
+                                "out_shape": "N/A",
+                                "summary": "输入偏好对",
+                                "anchor_ids": [real_bid],
+                            },
+                            {
+                                "id": "n2",
+                                "label": "DPA 对比损失",
+                                "diff_tag": "proposed",
+                                "group": "优化",
+                                "param_state": "trainable",
+                                "in_shape": "N/A",
+                                "out_shape": "N/A",
+                                "summary": "直接优化策略",
+                                "anchor_ids": [real_bid],
+                            },
+                        ],
+                        "edges": [{"id": "e1", "source": "n1", "target": "n2", "kind": "flow"}],
+                    },
+                    "innovations": [
+                        {
+                            "id": "inn_1",
+                            "title": "无奖励模型对比偏好对齐",
+                            "claim": "降低 2.5 倍显存开销。",
+                            "diff_from_baseline": "去除独立奖励模型。",
+                            "related_node_ids": ["n2"],
+                            "ablation_evidence": "HH-RLHF 胜率 +3.1%。",
+                            "status": "verified",
+                            "verification_reason": "Section 3 对比 PPO 给出定量收益。",
+                            "claim_anchors": [real_bid],
+                            "ablation_anchors": [real_bid],
+                        }
+                    ],
+                },
+                TokenUsage(prompt_tokens=120, completion_tokens=80, total_tokens=200),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeStage2OmitQuestionsLLM())
+    sse_omit = client.post(f"/api/papers/{paper_id}/analyze", headers=headers, json={"force": True})
+    assert sse_omit.status_code == 200
+    ev_omit = _parse_sse_events(sse_omit.text)
+    assert ev_omit[-1][0] == "done"
+    fallback_qs = ev_omit[-1][1]["analysis"]["suggested_questions"]
+    assert len(fallback_qs) >= 3
+    assert any("DPA" in q or "无奖励模型" in q for q in fallback_qs)
+    reloaded_after_omit = client.get(f"/api/papers/{paper_id}").json()
+    assert reloaded_after_omit["analysis"]["suggested_questions"] == fallback_qs
+
+
+def test_concurrent_multi_paper_parsing_batch_upload_and_isolated_cancel(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #9: Batch upload, WAL concurrency, concurrent multi-paper SSE analysis, and per-paper isolated cancellation."""
+    pdf_a = _make_sample_pdf_bytes("Concurrent Paper Alpha")
+    pdf_b = _make_sample_pdf_bytes("Concurrent Paper Beta")
+
+    # 1. Batch upload (2 valid PDFs + 1 invalid file -> partial success with per-file errors)
+    batch_resp = client.post(
+        "/api/papers/upload-batch",
+        files=[
+            ("files", ("alpha.pdf", pdf_a, "application/pdf")),
+            ("files", ("beta.pdf", pdf_b, "application/pdf")),
+            ("files", ("broken.txt", b"not-a-pdf", "text/plain")),
+        ],
+    )
+    assert batch_resp.status_code == 200
+    batch_body = batch_resp.json()
+    assert len(batch_body["papers"]) == 2
+    assert len(batch_body["errors"]) == 1
+    assert batch_body["errors"][0]["filename"] == "broken.txt"
+
+    id_a = batch_body["papers"][0]["id"]
+    id_b = batch_body["papers"][1]["id"]
+    assert id_a != id_b
+
+    # Verify SQLite WAL mode is enabled
+    with db._connect() as conn:
+        mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    assert mode == "wal"
+
+    # 2. Run Paper A and Paper B analyses concurrently via asyncio.gather on ASGI transport
+    in_flight = 0
+    max_in_flight = 0
+    both_started = asyncio.Event()
+    proceed_event = asyncio.Event()
+
+    class FakeConcurrentLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            cancel_check: Any = None,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            if max_in_flight >= 2:
+                both_started.set()
+            try:
+                if "glossary_and_symbols" in user_prompt:
+                    await asyncio.wait_for(proceed_event.wait(), timeout=2.0)
+                else:
+                    await asyncio.sleep(0.02)
+                is_alpha = "Concurrent Paper Alpha" in user_prompt
+                title = "Concurrent Paper Alpha" if is_alpha else "Concurrent Paper Beta"
+                if "glossary_and_symbols" in user_prompt:
+                    return (
+                        {
+                            "paper_meta": {
+                                "title": title,
+                                "authors": ["Author"],
+                                "domain": "ai_cs",
+                                "paper_type": "training_method",
+                                "one_line_summary": f"{title} summary",
+                                "core_problem": "Problem",
+                                "core_method": "Method",
+                            },
+                            "key_visual_refs": [],
+                            "glossary_and_symbols": [],
+                        },
+                        TokenUsage(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+                    )
+                return (
+                    {
+                        "architecture_graph": {
+                            "diagram_title": f"{title} Graph",
+                            "diagram_mode": "training_pipeline",
+                            "nodes": [
+                                {
+                                    "id": "n1",
+                                    "label": "输入",
+                                    "diff_tag": "io",
+                                    "group": "输入",
+                                    "param_state": "none",
+                                    "in_shape": "N/A",
+                                    "out_shape": "N/A",
+                                    "summary": "Input",
+                                    "anchor_ids": [],
+                                },
+                                {
+                                    "id": "n2",
+                                    "label": "核心模块",
+                                    "diff_tag": "proposed",
+                                    "group": "核心",
+                                    "param_state": "trainable",
+                                    "in_shape": "N/A",
+                                    "out_shape": "N/A",
+                                    "summary": "Core",
+                                    "anchor_ids": [],
+                                },
+                            ],
+                            "edges": [{"id": "e1", "source": "n1", "target": "n2", "kind": "flow"}],
+                        },
+                        "innovations": [],
+                        "suggested_questions": [
+                            f"{title} 的核心方法相比基线有何提升？",
+                            f"{title} 的实验设置有哪些局限性？",
+                        ],
+                    },
+                    TokenUsage(prompt_tokens=120, completion_tokens=60, total_tokens=180),
+                )
+            finally:
+                in_flight -= 1
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeConcurrentLLM())
+    headers = {"X-LLM-Provider": "deepseek", "X-LLM-Api-Key": "sk-test-conc", "X-LLM-Model": "deepseek-chat"}
+
+    async def _run_both() -> tuple[httpx.Response, httpx.Response, list[dict[str, Any]], list[dict[str, Any]]]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            t1 = asyncio.create_task(
+                ac.post(f"/api/papers/{id_a}/analyze", headers=headers, json={"force": True})
+            )
+            t2 = asyncio.create_task(
+                ac.post(f"/api/papers/{id_b}/analyze", headers=headers, json={"force": True})
+            )
+            await asyncio.wait_for(both_started.wait(), timeout=2.0)
+            tasks_resp = await ac.get("/api/papers/tasks")
+            papers_live_resp = await ac.get("/api/papers")
+            proceed_event.set()
+            r1, r2 = await asyncio.gather(t1, t2)
+            return r1, r2, tasks_resp.json(), papers_live_resp.json()
+
+    resp_a, resp_b, active_snapshot, live_papers = asyncio.run(_run_both())
+    assert resp_a.status_code == 200
+    assert resp_b.status_code == 200
+    assert max_in_flight >= 2, "Expected Paper A and Paper B LLM calls to overlap concurrently"
+    assert {t["paper_id"] for t in active_snapshot} == {id_a, id_b}
+    live_by_id = {p["id"]: p for p in live_papers}
+    assert live_by_id[id_a]["status"] == "analyzing"
+    assert live_by_id[id_b]["status"] == "analyzing"
+    assert live_by_id[id_a]["active_progress"] is not None
+
+    ev_a = _parse_sse_events(resp_a.text)
+    ev_b = _parse_sse_events(resp_b.text)
+    assert ev_a[-1][0] == "done"
+    assert ev_b[-1][0] == "done"
+    assert ev_a[-1][1]["analysis"]["paper_meta"]["title"] == "Concurrent Paper Alpha"
+    assert ev_b[-1][1]["analysis"]["paper_meta"]["title"] == "Concurrent Paper Beta"
+    assert len(ev_a[-1][1]["analysis"]["suggested_questions"]) == 2
+
+    # After completion, task registry is clean
+    assert client.get("/api/papers/tasks").json() == []
+
+    # 3. Cancel Paper A independently while Paper B runs and finishes cleanly!
+    cancel_started = asyncio.Event()
+    b_release = asyncio.Event()
+
+    class FakeSelectiveCancelLLM:
+        async def complete_json_with_usage(
+            self,
+            *,
+            config: Any,
+            system_prompt: str,
+            user_prompt: str,
+            cancel_check: Any = None,
+            **kwargs: Any,
+        ) -> tuple[dict[str, Any], TokenUsage]:
+            is_alpha = "Concurrent Paper Alpha" in user_prompt
+            if is_alpha:
+                cancel_started.set()
+                for _ in range(40):
+                    if cancel_check is not None:
+                        cancelled = cancel_check()
+                        if asyncio.iscoroutine(cancelled):
+                            cancelled = await cancelled
+                        if cancelled:
+                            raise AnalysisCancelledError("cancelled")
+                    await asyncio.sleep(0.02)
+            else:
+                await asyncio.wait_for(b_release.wait(), timeout=2.0)
+            title = "Concurrent Paper Alpha" if is_alpha else "Concurrent Paper Beta"
+            if "glossary_and_symbols" in user_prompt:
+                return (
+                    {
+                        "paper_meta": {
+                            "title": title,
+                            "authors": ["Author"],
+                            "domain": "ai_cs",
+                            "paper_type": "training_method",
+                            "one_line_summary": f"{title} summary",
+                            "core_problem": "Problem",
+                            "core_method": "Method",
+                        },
+                        "key_visual_refs": [],
+                        "glossary_and_symbols": [],
+                    },
+                    TokenUsage(prompt_tokens=80, completion_tokens=40, total_tokens=120),
+                )
+            return (
+                {
+                    "architecture_graph": {
+                        "diagram_title": f"{title} Graph",
+                        "diagram_mode": "training_pipeline",
+                        "nodes": [
+                            {
+                                "id": "n1",
+                                "label": "输入",
+                                "diff_tag": "io",
+                                "group": "输入",
+                                "param_state": "none",
+                                "in_shape": "N/A",
+                                "out_shape": "N/A",
+                                "summary": "Input",
+                                "anchor_ids": [],
+                            },
+                            {
+                                "id": "n2",
+                                "label": "输出",
+                                "diff_tag": "proposed",
+                                "group": "输出",
+                                "param_state": "none",
+                                "in_shape": "N/A",
+                                "out_shape": "N/A",
+                                "summary": "Out",
+                                "anchor_ids": [],
+                            },
+                        ],
+                        "edges": [{"id": "e1", "source": "n1", "target": "n2", "kind": "flow"}],
+                    },
+                    "innovations": [],
+                    "suggested_questions": ["问题一？", "问题二？"],
+                },
+                TokenUsage(prompt_tokens=90, completion_tokens=45, total_tokens=135),
+            )
+
+    monkeypatch.setattr(extractor, "default_llm_client", FakeSelectiveCancelLLM())
+
+    async def _run_cancel_isolated() -> tuple[httpx.Response, httpx.Response, dict[str, Any]]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            t_a = asyncio.create_task(
+                ac.post(f"/api/papers/{id_a}/analyze", headers=headers, json={"force": True})
+            )
+            t_b = asyncio.create_task(
+                ac.post(f"/api/papers/{id_b}/analyze", headers=headers, json={"force": True})
+            )
+            await asyncio.wait_for(cancel_started.wait(), timeout=2.0)
+            c_resp = await ac.post(f"/api/papers/{id_a}/analyze/cancel")
+            b_release.set()
+            r_a, r_b = await asyncio.gather(t_a, t_b)
+            return r_a, r_b, c_resp.json()
+
+    r_cancel_a, r_keep_b, cancel_payload = asyncio.run(_run_cancel_isolated())
+    assert cancel_payload == {"paper_id": id_a, "cancelled": True}
+    assert r_cancel_a.status_code == 200
+    assert _parse_sse_events(r_cancel_a.text)[-1][0] != "done"
+    assert r_keep_b.status_code == 200
+    assert _parse_sse_events(r_keep_b.text)[-1][0] == "done"
+
+    # Cancel endpoint returns cancelled=False when no active task exists
+    cancel_idle = client.post(f"/api/papers/{id_a}/analyze/cancel")
+    assert cancel_idle.status_code == 200
+    assert cancel_idle.json() == {"paper_id": id_a, "cancelled": False}
+
+
+def test_deepseek_multimodal_vision_and_custom_reasoning_effort(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issues #3 & #12: DeepSeek v4.1 Flash allows vision enhancement and cost estimation; custom reasoning_effort ('xhigh', 'default') is honored."""
+    # DeepSeek v4.1 Flash allows vision=True while deepseek-chat stays text-only
+    cfg_v4 = resolve_llm_config(
+        {
+            "X-LLM-Provider": "deepseek",
+            "X-LLM-Api-Key": "sk-ds-v4",
+            "X-LLM-Model": "deepseek-v4.1-flash",
+            "X-LLM-Use-Vision": "true",
+            "X-LLM-Reasoning-Effort": "xhigh",
+        }
+    )
+    assert cfg_v4.use_vision is True
+    assert cfg_v4.reasoning_effort == "xhigh"
+
+    cfg_default_effort = resolve_llm_config(
+        {
+            "X-LLM-Provider": "openai_compatible",
+            "X-LLM-Api-Key": "sk-custom",
+            "X-LLM-Base-Url": "https://api.example.com/v1",
+            "X-LLM-Model": "my-custom-vlm",
+            "X-LLM-Use-Vision": "true",
+            "X-LLM-Reasoning-Effort": "default",
+        }
+    )
+    assert cfg_default_effort.use_vision is True
+    assert cfg_default_effort.reasoning_effort is None
+
+    # Estimate endpoint honors DeepSeek v4.1 Flash vision_image_count > 0 vs deepseek-chat == 0
+    demo_id = client.post("/api/papers/demo").json()["id"]
+    est_v4 = client.post(
+        f"/api/papers/{demo_id}/estimate",
+        json={"provider": "deepseek", "model": "deepseek-v4.1-flash", "use_vision": True},
+    )
+    assert est_v4.status_code == 200
+    assert est_v4.json()["vision_image_count"] > 0
+
+    est_chat = client.post(
+        f"/api/papers/{demo_id}/estimate",
+        json={"provider": "deepseek", "model": "deepseek-chat", "use_vision": True},
+    )
+    assert est_chat.status_code == 200
+    assert est_chat.json()["vision_image_count"] == 0
+
 
 
 

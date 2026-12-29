@@ -1,4 +1,10 @@
-import type { EdgeKind, PaperAnalysisResult, PaperDetailResponse, PaperListItem } from '../types';
+import type {
+  EdgeKind,
+  PaperAnalysisResult,
+  PaperAnnotation,
+  PaperDetailResponse,
+  PaperListItem,
+} from '../types';
 import {
   getEffectiveUiProfile,
   INNOVATION_CATEGORY_META,
@@ -163,7 +169,8 @@ type ExportPaperMeta = Pick<
 
 export function generatePaperMarkdown(
   analysis: PaperAnalysisResult,
-  paper?: Partial<ExportPaperMeta> | null
+  paper?: Partial<ExportPaperMeta> | null,
+  annotations?: PaperAnnotation[] | null
 ): string {
   const { paper_meta, architecture_graph, innovations, glossary_and_symbols, survey_overview } =
     analysis;
@@ -366,6 +373,21 @@ export function generatePaperMarkdown(
     lines.push('');
   }
 
+  if (annotations && annotations.length > 0) {
+    lines.push('## 五、个人划词批注与笔记');
+    lines.push('');
+    const sorted = [...annotations].sort((a, b) =>
+      a.page !== b.page ? a.page - b.page : a.created_at.localeCompare(b.created_at)
+    );
+    for (const ann of sorted) {
+      lines.push(`- **[P.${ann.page}]**${ann.note ? ` ${ann.note.replace(/\r?\n/g, ' ').trim()}` : ''}`);
+      if (ann.quote?.trim()) {
+        lines.push(`  > ${ann.quote.replace(/\r?\n/g, ' ').trim()}`);
+      }
+    }
+    lines.push('');
+  }
+
   lines.push('## 引用格式 (BibTeX)');
   lines.push('');
   lines.push('```bibtex');
@@ -379,9 +401,10 @@ export function generatePaperMarkdown(
 
 export async function downloadPaperMarkdown(
   analysis: PaperAnalysisResult,
-  paper?: Partial<ExportPaperMeta> | null
+  paper?: Partial<ExportPaperMeta> | null,
+  annotations?: PaperAnnotation[] | null
 ): Promise<ExportSaveResult> {
-  const md = generatePaperMarkdown(analysis, paper);
+  const md = generatePaperMarkdown(analysis, paper, annotations);
   const safeName = (analysis.paper_meta.title || 'paper-notes')
     .replace(/[\\/:*?"<>|]+/g, '_')
     .slice(0, 72)

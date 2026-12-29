@@ -16,6 +16,7 @@ import {
   List,
   Loader2,
   Menu,
+  Play,
   Plus,
   ScanEye,
   Search,
@@ -25,6 +26,7 @@ import {
   Tag,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   BatchUploadProgress,
@@ -34,6 +36,7 @@ import type {
   ErrorDiagnostic,
   HealthResponse,
   LlmSettings,
+  PaperAnalysisTaskState,
   PaperListItem,
 } from '../types';
 import {
@@ -44,16 +47,25 @@ import {
   resolveDomainId,
   resolvePaperSourceDisplay,
 } from '../lib/domainProfiles';
-import { formatProviderModelLabel, PROVIDER_PRESETS } from '../lib/settings';
+import {
+  formatProviderModelLabel,
+  formatReasoningEffortLabel,
+  isEffectiveVisionEnabled,
+  PROVIDER_PRESETS,
+} from '../lib/settings';
 import type { ThemeMode } from '../lib/theme';
 import { ErrorDiagnosticBanner } from './ErrorDiagnosticBanner';
 import { ThemeToggle } from './ThemeToggle';
+import { formatElapsedTime } from './TopBar';
 
 interface HomePageProps {
   papers: PaperListItem[];
   loadingPapers: boolean;
   busyAction: string | null;
   batchProgress?: BatchUploadProgress | null;
+  analysisTasksByPaperId?: Record<string, PaperAnalysisTaskState>;
+  autoAnalyzeMulti?: boolean;
+  onChangeAutoAnalyzeMulti?: (next: boolean) => void;
   demoOptions?: DemoPaperOption[];
   settings: LlmSettings;
   health: HealthResponse | null;
@@ -72,6 +84,9 @@ interface HomePageProps {
   onImportUrl: (urlOrId: string) => void;
   onOpenDemo: (demoId?: string) => void;
   onSelectPaper: (paperId: string) => void;
+  onStartAnalysis?: (paperId: string) => void;
+  onStopAnalysis?: (paperId: string) => void;
+  onStartBatchAnalysis?: (paperIds: string[]) => void;
   onDeletePaper: (paperId: string) => void;
   onToggleFavorite: (paperId: string, nextFavorite: boolean) => void;
   onUpdatePaperTags: (paperId: string, nextTags: string[]) => void;
@@ -80,7 +95,7 @@ interface HomePageProps {
   onChangeTheme: (mode: ThemeMode) => void;
 }
 
-type StatusFilter = 'all' | 'favorites' | 'analyzed' | 'partial' | 'pending';
+type StatusFilter = 'all' | 'analyzing' | 'favorites' | 'analyzed' | 'partial' | 'pending';
 type SortMode = 'updated' | 'created' | 'title';
 type ViewMode = 'grid' | 'list';
 
@@ -158,6 +173,9 @@ export function HomePage({
   loadingPapers,
   busyAction,
   batchProgress,
+  analysisTasksByPaperId,
+  autoAnalyzeMulti = true,
+  onChangeAutoAnalyzeMulti,
   demoOptions,
   settings,
   health,
@@ -176,6 +194,9 @@ export function HomePage({
   onImportUrl,
   onOpenDemo,
   onSelectPaper,
+  onStartAnalysis,
+  onStopAnalysis,
+  onStartBatchAnalysis,
   onDeletePaper,
   onToggleFavorite,
   onUpdatePaperTags,
@@ -261,21 +282,65 @@ export function HomePage({
 
   const detectedSource = useMemo(() => detectOnlineSource(urlInput), [urlInput]);
 
+  const runningTasks = useMemo(() => {
+    const list: Array<{
+      paperId: string;
+      paperTitle: string;
+      progress?: number;
+      message: string;
+      elapsedSec?: number;
+    }> = [];
+    const seen = new Set<string>();
+    if (analysisTasksByPaperId) {
+      for (const task of Object.values(analysisTasksByPaperId)) {
+        if (!task?.running) continue;
+        seen.add(task.paperId);
+        list.push({
+          paperId: task.paperId,
+          paperTitle: task.paperTitle || task.paperId,
+          progress: task.progress,
+          message: task.message || '正在流式解析...',
+          elapsedSec: task.elapsedSec,
+        });
+      }
+    }
+    for (const p of papers) {
+      if (!seen.has(p.id) && p.active_stage) {
+        list.push({
+          paperId: p.id,
+          paperTitle: p.title || p.filename,
+          progress: typeof p.active_progress === 'number' ? p.active_progress : undefined,
+          message: p.active_message || '正在后台解析...',
+        });
+      }
+    }
+    return list;
+  }, [analysisTasksByPaperId, papers]);
+
+  const runningPaperIdSet = useMemo(
+    () => new Set(runningTasks.map((t) => t.paperId)),
+    [runningTasks]
+  );
+
   // Status counts
   const statusCounts = useMemo(() => {
     let favorites = 0;
+    let analyzing = 0;
     let analyzed = 0;
     let partial = 0;
     let pending = 0;
     for (const p of papers) {
       if (p.is_favorite) favorites += 1;
+      if (runningPaperIdSet.has(p.id)) {
+        analyzing += 1;
+      }
       const b = getPaperStatusBucket(p);
       if (b === 'analyzed') analyzed += 1;
       else if (b === 'partial') partial += 1;
       else pending += 1;
     }
-    return { all: papers.length, favorites, analyzed, partial, pending };
-  }, [papers]);
+    return { all: papers.length, analyzing, favorites, analyzed, partial, pending };
+  }, [papers, runningPaperIdSet]);
 
   // Dynamic domain counts (only domains present in library)
   const domainCounts = useMemo(() => {
@@ -316,7 +381,9 @@ export function HomePage({
   const filteredPapers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = papers.filter((item) => {
-      if (statusFilter === 'favorites') {
+      if (statusFilter === 'analyzing') {
+        if (!runningPaperIdSet.has(item.id)) return false;
+      } else if (statusFilter === 'favorites') {
         if (!item.is_favorite) return false;
       } else if (statusFilter !== 'all' && getPaperStatusBucket(item) !== statusFilter) {
         return false;
@@ -360,7 +427,15 @@ export function HomePage({
       );
     }
     return sorted;
-  }, [papers, searchQuery, statusFilter, domainFilter, tagFilter, sortMode]);
+  }, [papers, searchQuery, statusFilter, domainFilter, tagFilter, sortMode, runningPaperIdSet]);
+
+  const unanalyzedVisibleIds = useMemo(
+    () =>
+      filteredPapers
+        .filter((p) => getPaperStatusBucket(p) !== 'analyzed' && !runningPaperIdSet.has(p.id))
+        .map((p) => p.id),
+    [filteredPapers, runningPaperIdSet]
+  );
 
   const hasActiveFilter =
     Boolean(searchQuery.trim()) ||
@@ -372,13 +447,15 @@ export function HomePage({
     const statusText =
       statusFilter === 'all'
         ? '全部论文'
-        : statusFilter === 'favorites'
-          ? '我的收藏'
-          : statusFilter === 'analyzed'
-            ? '已解析'
-            : statusFilter === 'partial'
-              ? '部分解析（可续传）'
-              : '待解析';
+        : statusFilter === 'analyzing'
+          ? '并发解析中'
+          : statusFilter === 'favorites'
+            ? '我的收藏'
+            : statusFilter === 'analyzed'
+              ? '已解析'
+              : statusFilter === 'partial'
+                ? '部分解析（可续传）'
+                : '待解析';
     const parts: string[] = [];
     if (domainFilter !== 'all') parts.push(getDomainProfile(domainFilter).shortLabel);
     parts.push(statusText);
@@ -527,6 +604,23 @@ export function HomePage({
   };
 
   const renderStatusPill = (item: PaperListItem) => {
+    const task = analysisTasksByPaperId?.[item.id];
+    const isRunning = Boolean(task?.running || item.active_stage);
+    if (isRunning) {
+      const pct =
+        typeof task?.progress === 'number'
+          ? Math.round(task.progress)
+          : typeof item.active_progress === 'number'
+            ? Math.round(item.active_progress)
+            : undefined;
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-500/40 whitespace-nowrap">
+          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+          <span>解析中</span>
+          {typeof pct === 'number' && <span className="font-mono">{pct}%</span>}
+        </span>
+      );
+    }
     const bucket = getPaperStatusBucket(item);
     if (bucket === 'analyzed') {
       return (
@@ -616,11 +710,26 @@ export function HomePage({
                   拖入 PDF 或点击选择（支持多选）
                 </p>
                 <p className="text-[10.5px] text-ink-400 dark:text-slate-500 mt-0.5">
-                  单篇直开 · 多篇自动队列批量入库
+                  单篇直开 · 多篇自动入库并支持多篇并发解析
                 </p>
               </>
             )}
           </div>
+
+          {onChangeAutoAnalyzeMulti && (
+            <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border border-paper-200 dark:border-slate-800 bg-paper-50/75 dark:bg-slate-800/50 cursor-pointer">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-700 dark:text-slate-300">
+                <Zap className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span>多篇导入后自动并发解析</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={autoAnalyzeMulti}
+                onChange={(e) => onChangeAutoAnalyzeMulti(e.target.checked)}
+                className="rounded border-paper-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
+              />
+            </label>
+          )}
 
           {/* Unified Online Link Import */}
           <form onSubmit={handleUrlSubmit} className="space-y-1.5">
@@ -792,6 +901,9 @@ export function HomePage({
           {(
             [
               { id: 'all', label: '全部论文', count: statusCounts.all },
+              ...(statusCounts.analyzing > 0
+                ? [{ id: 'analyzing' as const, label: '正在解析', count: statusCounts.analyzing }]
+                : []),
               { id: 'favorites', label: '我的收藏', count: statusCounts.favorites },
               { id: 'analyzed', label: '已解析', count: statusCounts.analyzed },
               { id: 'partial', label: '部分解析（可续传）', count: statusCounts.partial },
@@ -814,6 +926,9 @@ export function HomePage({
                 }`}
               >
                 <span className="flex items-center gap-1.5 truncate">
+                  {row.id === 'analyzing' && (
+                    <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
+                  )}
                   {row.id === 'favorites' && (
                     <Star
                       className={`w-3.5 h-3.5 shrink-0 ${
@@ -1067,16 +1182,30 @@ export function HomePage({
           </div>
         </div>
 
-        {/* Right: Theme + Model Status Pill */}
+        {/* Right: Concurrent Running Badge + Theme + Model Status Pill */}
         <div className="flex items-center gap-2 shrink-0">
+          {runningTasks.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setStatusFilter((cur) => (cur === 'analyzing' ? 'all' : 'analyzing'))
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/90 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/30 transition-colors"
+              title="点击筛选正在并发解析的论文"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>{runningTasks.length} 篇解析中</span>
+            </button>
+          )}
+
           <ThemeToggle mode={themeMode} onChange={onChangeTheme} />
 
           <button
             type="button"
             onClick={onOpenSettings}
-            title={`${preset.name}${settings.model ? ` · ${settings.model}` : ''} · 思考:${settings.reasoningEffort}${
-              settings.provider !== 'deepseek' && settings.useVision ? ' · 视觉开' : ''
-            }`}
+            title={`${preset.name}${settings.model ? ` · ${settings.model}` : ''} · 思考:${formatReasoningEffortLabel(
+              settings.reasoningEffort
+            )}${isEffectiveVisionEnabled(settings) ? ' · 视觉开' : ''}`}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors"
           >
             <span
@@ -1116,9 +1245,77 @@ export function HomePage({
 
         {/* Right Flexible Library Workspace */}
         <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-paper-50/70 dark:bg-slate-950">
-          {/* Fixed Top Notification & Batch Upload Queue Slot */}
-          {(batchProgress || errorDiagnostic || noticeMessage) && (
+          {/* Fixed Top Notification, Concurrent Tasks & Batch Upload Queue Slot */}
+          {(runningTasks.length > 0 || batchProgress || errorDiagnostic || noticeMessage) && (
             <div className="shrink-0 px-4 pt-3 space-y-2">
+              {runningTasks.length > 0 && (
+                <div className="rounded-xl border border-indigo-200/90 dark:border-indigo-500/35 bg-indigo-50/85 dark:bg-indigo-950/45 px-3.5 py-2.5 space-y-2 shadow-sm">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 font-semibold text-indigo-900 dark:text-indigo-100">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      <span>正在并发解析 {runningTasks.length} 篇论文</span>
+                    </div>
+                    <span className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                      点击任意条目可直达实时进度，互不中断
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                    {runningTasks.map((t) => {
+                      const pct =
+                        typeof t.progress === 'number'
+                          ? Math.min(100, Math.max(5, Math.round(t.progress)))
+                          : 15;
+                      return (
+                        <div
+                          key={t.paperId}
+                          onClick={() => onSelectPaper(t.paperId)}
+                          className="rounded-lg border border-indigo-200/80 dark:border-indigo-500/30 bg-white/90 dark:bg-slate-900/90 hover:border-indigo-400 dark:hover:border-indigo-400 px-2.5 py-2 cursor-pointer transition-colors space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11.5px] font-semibold text-ink-900 dark:text-slate-100 truncate">
+                              {t.paperTitle}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                {pct}%
+                              </span>
+                              {onStopAnalysis && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onStopAnalysis(t.paperId);
+                                  }}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-200 text-[10px] font-semibold"
+                                  title="仅停止此论文解析"
+                                >
+                                  <Square className="w-2.5 h-2.5 fill-current" />
+                                  <span>停止</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="h-1 w-full rounded-full bg-indigo-100 dark:bg-indigo-900/70 overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-300"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-ink-500 dark:text-slate-400">
+                            <span className="truncate">{t.message}</span>
+                            {typeof t.elapsedSec === 'number' && (
+                              <span className="font-mono shrink-0">
+                                {formatElapsedTime(t.elapsedSec)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {batchProgress && (
                 <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/90 dark:bg-indigo-950/50 px-3.5 py-2.5 space-y-1.5 shadow-sm">
                   <div className="flex items-center justify-between gap-3 text-xs">
@@ -1218,6 +1415,18 @@ export function HomePage({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {onStartBatchAnalysis && hasEffectiveKey && unanalyzedVisibleIds.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => onStartBatchAnalysis(unanalyzedVisibleIds)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
+                  title="同时并发解析当前列表中的未完成论文"
+                >
+                  <Zap className="w-3 h-3" />
+                  <span>并发解析 ({unanalyzedVisibleIds.length})</span>
+                </button>
+              )}
+
               <select
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as SortMode)}
@@ -1408,12 +1617,26 @@ export function HomePage({
                       }
                     : null;
                   const source = resolvePaperSourceDisplay(item);
+                  const task = analysisTasksByPaperId?.[item.id];
+                  const isRunning = Boolean(task?.running || item.active_stage);
+                  const runningPct =
+                    typeof task?.progress === 'number'
+                      ? Math.min(100, Math.max(5, Math.round(task.progress)))
+                      : typeof item.active_progress === 'number'
+                        ? Math.min(100, Math.max(5, Math.round(item.active_progress)))
+                        : 15;
+                  const runningMsg = task?.message || item.active_message || '正在后台解析...';
+                  const bucket = getPaperStatusBucket(item);
 
                   return (
                     <div
                       key={item.id}
                       onClick={() => onSelectPaper(item.id)}
-                      className="group rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:shadow-md transition-all p-3.5 cursor-pointer flex flex-col justify-between gap-3"
+                      className={`group rounded-xl border bg-white dark:bg-slate-900 hover:shadow-md transition-all p-3.5 cursor-pointer flex flex-col justify-between gap-3 ${
+                        isRunning
+                          ? 'border-indigo-300 dark:border-indigo-500/60 ring-1 ring-indigo-400/20'
+                          : 'border-paper-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60'
+                      }`}
                     >
                       <div className="space-y-2 min-w-0">
                         {/* Top Badges & Favorite / Tag / Delete Actions */}
@@ -1558,6 +1781,26 @@ export function HomePage({
                         )}
                       </div>
 
+                      {/* Live Concurrent Analysis Progress Bar (if running) */}
+                      {isRunning && (
+                        <div className="space-y-1">
+                          <div className="h-1.5 w-full rounded-full bg-indigo-100 dark:bg-indigo-900/60 overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-300"
+                              style={{ width: `${runningPct}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-indigo-700/90 dark:text-indigo-300/90">
+                            <span className="truncate">{runningMsg}</span>
+                            {typeof task?.elapsedSec === 'number' && (
+                              <span className="font-mono shrink-0">
+                                {formatElapsedTime(task.elapsedSec)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Bottom Meta Bar */}
                       <div className="flex items-center justify-between gap-2 pt-2 border-t border-paper-100 dark:border-slate-800/90 text-[11px] text-ink-500 dark:text-slate-400">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -1566,9 +1809,43 @@ export function HomePage({
                             {item.page_count} 页
                           </span>
                         </div>
-                        <div className="flex items-center gap-1 text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0 whitespace-nowrap">
-                          <Clock className="w-3 h-3" />
-                          <span>{formatCompactDate(item.updated_at || item.created_at)}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isRunning && onStopAnalysis ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onStopAnalysis(item.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-200 text-[10.5px] font-semibold transition-colors"
+                              title="仅停止此论文的解析"
+                            >
+                              <Square className="w-2.5 h-2.5 fill-current" />
+                              <span>停止</span>
+                            </button>
+                          ) : !isRunning && bucket !== 'analyzed' && onStartAnalysis ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onStartAnalysis(item.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 text-[10.5px] font-semibold transition-colors"
+                              title={
+                                bucket === 'partial'
+                                  ? '后台并发续传此论文解析'
+                                  : '后台并发开始解析此论文'
+                              }
+                            >
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                              <span>{bucket === 'partial' ? '续传' : '开始解析'}</span>
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1 text-[10.5px] text-ink-400 dark:text-slate-500 whitespace-nowrap">
+                              <Clock className="w-3 h-3" />
+                              <span>{formatCompactDate(item.updated_at || item.created_at)}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1686,6 +1963,42 @@ export function HomePage({
                             </td>
                             <td className="py-2 pl-2 pr-3 text-right relative">
                               <div className="inline-flex items-center gap-0.5">
+                                {(() => {
+                                  const rowTask = analysisTasksByPaperId?.[item.id];
+                                  const rowRunning = Boolean(rowTask?.running || item.active_stage);
+                                  const rowBucket = getPaperStatusBucket(item);
+                                  if (rowRunning && onStopAnalysis) {
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onStopAnalysis(item.id);
+                                        }}
+                                        className="p-1 rounded-md text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20 transition-colors"
+                                        title="仅停止此论文解析"
+                                      >
+                                        <Square className="w-3 h-3 fill-current" />
+                                      </button>
+                                    );
+                                  }
+                                  if (!rowRunning && rowBucket !== 'analyzed' && onStartAnalysis) {
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onStartAnalysis(item.id);
+                                        }}
+                                        className="p-1 rounded-md text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors"
+                                        title={rowBucket === 'partial' ? '续传解析' : '并发开始解析'}
+                                      >
+                                        <Play className="w-3 h-3 fill-current" />
+                                      </button>
+                                    );
+                                  }
+                                  return null;
+                                })()}
                                 <button
                                   type="button"
                                   onClick={(e) => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BaseEdge,
@@ -178,6 +178,7 @@ interface AcademicEdgeData extends Record<string, unknown> {
   stemSrcX?: number;
   stemDstX?: number;
   corridorY?: number;
+  waypoints?: { x: number; y: number }[];
   labelX?: number;
   labelY?: number;
   labelMaxWidth?: number;
@@ -299,14 +300,126 @@ const EDGE_KIND_PRIORITY: Record<EdgeKind, number> = {
   flow: 1,
 };
 
-function compactFormulaPill(formulaRef: string | null | undefined): string | null {
-  if (!formulaRef) return null;
-  const trimmed = formulaRef.trim();
+type FormulaRefKind = 'formula' | 'equation_ref' | 'section' | 'location';
+
+interface ClassifiedFormulaRef {
+  kind: FormulaRefKind;
+  title: string;
+  text: string;
+  renderAsMath: boolean;
+  pillText: string;
+}
+
+const SECTION_REF_RE =
+  /^(?:(?:Secs?\.?|Sections?|Ch(?:ap(?:ter)?)?\.?|App(?:endix|x)?\.?|§+|Part)\s*[A-Z0-9]+(?:\.[A-Za-z0-9]+)*(?:\s*[-–—~&,\/]\s*(?:(?:Secs?\.?|Sections?|§+)?\s*[A-Z0-9]+(?:\.[A-Za-z0-9]+)*))*|第\s*[一二三四五六七八九十百0-9]+(?:\.[0-9]+)*\s*[章节部分]|附录\s*[A-Z0-9一二三四五六七八九十]+)(?:\s*[\(（][^()（）]{1,24}[\)）])?$/i;
+
+const LOCATION_REF_RE =
+  /^(?:(?:Figs?\.?|Figures?|Tables?|Tabs?\.?|Alg(?:orithm|o)?\.?|Thm\.?|Theorems?|Lemmas?|Props?\.?|Propositions?|Defs?\.?|Definitions?|Listings?|Box|Pages?|P\.?)\s*[A-Z0-9]+(?:\.[A-Za-z0-9]+)*[a-z]?(?:\s*[-–—~&,\/]\s*(?:(?:Figs?\.?|Tables?|Tabs?\.?|Alg\.?|Secs?\.?|§+|P\.?)?\s*[A-Z0-9]+(?:\.[A-Za-z0-9]+)*[a-z]?))*|[图表]\s*[A-Z0-9]+(?:[-–.][A-Z0-9]+)*[a-z]?|(?:算法|定理|引理|命题|定义)\s*[A-Z0-9]+(?:\.[0-9]+)*)(?:\s*[\(（][^()（）]{1,24}[\)）])?$/i;
+
+const PURE_EQ_REF_RE =
+  /^(?:(?:Eqs?\.?|Equations?|Formulas?)\s*\(?[A-Z0-9]+(?:\.[0-9]+)*[a-z]?\)?(?:\s*[-–—~&,\/]\s*\(?[A-Z0-9]+(?:\.[0-9]+)*[a-z]?\)?)*|(?:公式|式)\s*\(?[0-9]+(?:\.[0-9]+)*[a-z]?\)?)$/i;
+
+const HAS_MATH_SYNTAX_RE =
+  /(\\[a-zA-Z]+|\$|[=≈≤≥≠∑∏∫∂∇∈∉⊂⊆∪∩∞→←↔⇒±×÷·⊙⊕⊗^_]|(?:\b(?:softmax|sigmoid|exp|log|min|max|arg\s*min|arg\s*max|sqrt|norm|kl)\s*\())/i;
+
+function classifyFormulaRef(raw?: string | null): ClassifiedFormulaRef | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
   if (!trimmed) return null;
-  const eqMatch = trimmed.match(/^(Eq\.?\s*\(?\d+[a-z]?\)?(?:\s*[-–]\s*\(?\d+[a-z]?\)?)?)/i);
-  if (eqMatch && eqMatch[1].length <= 14) return eqMatch[1];
-  if (trimmed.length <= 14) return trimmed;
-  return '含公式';
+  const lower = trimmed.toLowerCase();
+  if (['n/a', 'na', 'none', 'null', '-', '—', '无', 'undefined'].includes(lower)) {
+    return null;
+  }
+
+  // 1. Equation prefix followed by an explicit formula body (e.g. "Eq. (2): L = ...")
+  if (/^(?:Eqs?\.?|Equations?)\s*\(?[A-Z0-9]+(?:\.[0-9]+)*[a-z]?\)?\s*[:\-–]\s*.+/i.test(trimmed)) {
+    const eqHead =
+      trimmed.match(/^(Eqs?\.?\s*\(?[A-Z0-9]+(?:\.[0-9]+)*[a-z]?\)?)/i)?.[1] ?? '含公式';
+    return {
+      kind: 'formula',
+      title: '对应公式',
+      text: trimmed,
+      renderAsMath: true,
+      pillText: eqHead.length <= 14 ? eqHead : '含公式',
+    };
+  }
+
+  // 2. Section / Chapter / Appendix reference (e.g. "Sec.2", "Sec. 2.1", "Section 3", "§2", "第2章")
+  if (SECTION_REF_RE.test(trimmed) && !HAS_MATH_SYNTAX_RE.test(trimmed)) {
+    const shortRef =
+      trimmed.length <= 14
+        ? trimmed
+        : trimmed
+            .match(
+              /^(?:Secs?\.?|Sections?|§+|Ch\.?|App\.?|第\s*[0-9一二三四五六七八九十]+(?:\.[0-9]+)*\s*[章节])\s*[A-Z0-9.]*/i
+            )?.[0]
+            ?.trim() || '对应章节';
+    return {
+      kind: 'section',
+      title: '对应章节',
+      text: trimmed,
+      renderAsMath: false,
+      pillText: shortRef.length <= 14 ? shortRef : '对应章节',
+    };
+  }
+
+  // 3. Figure / Table / Algorithm / Theorem / Page reference (e.g. "Algorithm 1", "Fig. 1", "Table 2")
+  if (LOCATION_REF_RE.test(trimmed) && !HAS_MATH_SYNTAX_RE.test(trimmed)) {
+    const shortRef =
+      trimmed.length <= 14
+        ? trimmed
+        : trimmed
+            .match(
+              /^(?:Figs?\.?|Tables?|Tabs?\.?|Alg\.?|Algorithm|Thm\.?|图|表|算法)\s*[A-Z0-9.]+/i
+            )?.[0]
+            ?.trim() || '对应位置';
+    return {
+      kind: 'location',
+      title: '对应位置',
+      text: trimmed,
+      renderAsMath: false,
+      pillText: shortRef.length <= 14 ? shortRef : '对应位置',
+    };
+  }
+
+  // 4. Pure equation reference without formula body (e.g. "Eq. (2)", "Equation 3", "式(1)")
+  if (PURE_EQ_REF_RE.test(trimmed)) {
+    return {
+      kind: 'equation_ref',
+      title: '对应公式',
+      text: trimmed,
+      renderAsMath: false,
+      pillText: trimmed.length <= 14 ? trimmed : '含公式',
+    };
+  }
+
+  // 5. Genuine mathematical expression (LaTeX, math operators, Greek letters, subscripts/superscripts)
+  if (HAS_MATH_SYNTAX_RE.test(trimmed) || /[α-ωΓΔΘΛΞΠΣΦΨΩϵϕ]/.test(trimmed)) {
+    return {
+      kind: 'formula',
+      title: '对应公式',
+      text: trimmed,
+      renderAsMath: true,
+      pillText: trimmed.length <= 14 ? trimmed : '含公式',
+    };
+  }
+
+  // 6. Compound or non-math location/section fallback (never render plain prose/refs as italic KaTeX)
+  const looksLikeSection =
+    /\b(?:sec(?:tion)?s?\.?|ch(?:apter)?\.?|app(?:endix)?\.?)\b|§|第\s*[0-9一二三四五六七八九十]+\s*[章节]/i.test(
+      trimmed
+    );
+  return {
+    kind: looksLikeSection ? 'section' : 'location',
+    title: looksLikeSection ? '对应章节' : '对应位置',
+    text: trimmed,
+    renderAsMath: false,
+    pillText: trimmed.length <= 14 ? trimmed : looksLikeSection ? '对应章节' : '对应位置',
+  };
+}
+
+function compactFormulaPill(formulaRef: string | null | undefined): string | null {
+  return classifyFormulaRef(formulaRef)?.pillText ?? null;
 }
 
 /**
@@ -436,7 +549,7 @@ function buildMacroGroups(graph: ArchitectureGraph): MacroGroup[] {
  * Clicking the header bar or "收起为大块" button collapses the block back,
  * while clicking empty space near child cards won't accidentally collapse it.
  */
-function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
+const ZoneGroupCard = memo(function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
   const compactCollapse = data.enableDrilldown || data.width < 340;
   return (
     <div
@@ -490,7 +603,7 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
       </div>
     </div>
   );
-}
+});
 
 /**
  * Soft, refined Macro Summary Card (Item #8):
@@ -498,7 +611,9 @@ function ZoneGroupCard({ data }: NodeProps<ZoneFlowNodeType>) {
  * - Smart sans/mono font selection for tensor shapes (never rigid monospace for Chinese!)
  * - Auxiliary top & bottom handles for clean overhead/underpass edge channels
  */
-function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
+const MacroSummaryCard = memo(function MacroSummaryCard({
+  data,
+}: NodeProps<MacroSummaryNodeType>) {
   const { group, direction, compact, enableDrilldown, domainProfile, onExpandGroup, onDrilldownGroup } =
     data;
   const clickTimerRef = useRef<number | null>(null);
@@ -542,7 +657,7 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
         }
         onDrilldownGroup(group.groupId);
       }}
-      className="w-[278px] rounded-2xl bg-white dark:bg-slate-900 border border-paper-300/80 dark:border-slate-700/90 shadow-sm hover:shadow-lg hover:border-indigo-400 dark:hover:border-indigo-400 transition-all cursor-pointer overflow-hidden group"
+      className="w-[278px] rounded-2xl bg-white dark:bg-slate-900 border border-paper-300/80 dark:border-slate-700/90 shadow-sm hover:shadow-md hover:border-indigo-400 dark:hover:border-indigo-400 transition-colors cursor-pointer overflow-hidden group"
     >
       {/* Main handles */}
       <Handle
@@ -671,9 +786,9 @@ function MacroSummaryCard({ data }: NodeProps<MacroSummaryNodeType>) {
       </div>
     </div>
   );
-}
+});
 
-function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
+const ArchNodeCard = memo(function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
   const { archNode, direction, isHighlighted, isSelected, compact, domainProfile } = data;
   const style = DIFF_TAG_STYLE[archNode.diff_tag] ?? DIFF_TAG_STYLE.backbone;
   const diffLabel = domainProfile.graph.diffTags[archNode.diff_tag]?.label ?? style.label;
@@ -683,11 +798,11 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
 
   return (
     <div
-      className={`w-[240px] rounded-xl bg-white dark:bg-slate-900 border overflow-hidden transition-all cursor-pointer ${
+      className={`w-[240px] rounded-xl bg-white dark:bg-slate-900 border overflow-hidden transition-colors cursor-pointer ${
         isSelected
-          ? 'border-indigo-500 ring-4 ring-indigo-500/25 shadow-lg scale-[1.02]'
+          ? 'border-indigo-500 ring-4 ring-indigo-500/25 shadow-lg'
           : isHighlighted
-            ? 'border-amber-500 ring-4 ring-amber-400/40 shadow-lg scale-[1.02]'
+            ? 'border-amber-500 ring-4 ring-amber-400/40 shadow-lg'
             : 'border-paper-300/90 dark:border-slate-700/90 shadow-sm hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-400'
       }`}
     >
@@ -790,11 +905,7 @@ function ArchNodeCard({ data }: NodeProps<ArchFlowNodeType>) {
       </div>
     </div>
   );
-}
-
-/**
- * Estimate rendered label pill width based on real font metrics (CJK ~12.5px, Latin ~8px + 28px padding).
- */
+});
 function estimatePillSize(label: string, maxWidth = 148): { width: number; height: number } {
   let w = 28;
   for (const ch of label) {
@@ -906,6 +1017,7 @@ function pickEdgeAnchoredLabelPos(params: {
   stemSrcX?: number;
   stemDstX?: number;
   corridorY?: number;
+  waypoints?: { x: number; y: number }[];
   smoothLabelX?: number;
   smoothLabelY?: number;
   occupiedNodes: BoxRect[];
@@ -923,6 +1035,7 @@ function pickEdgeAnchoredLabelPos(params: {
     stemSrcX,
     stemDstX,
     corridorY,
+    waypoints,
     smoothLabelX,
     smoothLabelY,
     occupiedNodes,
@@ -931,7 +1044,45 @@ function pickEdgeAnchoredLabelPos(params: {
   const { width: pw, height: ph } = estimatePillSize(label, maxWidth);
   const candidates: { x: number; y: number }[] = [];
 
-  if (routeChannel === 'top-arch' || routeChannel === 'bottom-arch') {
+  if (waypoints && waypoints.length >= 2) {
+    // Sample along every segment of custom orthogonal waypoints, prioritizing longer open segments
+    const segs: {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      len: number;
+      isHoriz: boolean;
+    }[] = [];
+    for (let i = 0; i < waypoints.length - 1; i += 1) {
+      const a = waypoints[i];
+      const b = waypoints[i + 1];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len >= 22) {
+        segs.push({
+          x1: a.x,
+          y1: a.y,
+          x2: b.x,
+          y2: b.y,
+          len,
+          isHoriz: Math.abs(b.y - a.y) < 2,
+        });
+      }
+    }
+    // Prefer middle/longer segments (inter-group gutter & clear horizontal legs)
+    segs.sort((a, b) => b.len - a.len);
+    for (const seg of segs) {
+      for (const t of [0.5, 0.35, 0.65, 0.25, 0.75]) {
+        const px = seg.x1 + (seg.x2 - seg.x1) * t;
+        const py = seg.y1 + (seg.y2 - seg.y1) * t;
+        if (seg.isHoriz) {
+          candidates.push({ x: px, y: py - 15 }, { x: px, y: py + 15 }, { x: px, y: py });
+        } else {
+          candidates.push({ x: px, y: py }, { x: px - 14, y: py }, { x: px + 14, y: py });
+        }
+      }
+    }
+  } else if (routeChannel === 'top-arch' || routeChannel === 'bottom-arch') {
     const x1 = typeof stemSrcX === 'number' ? stemSrcX : sx;
     const x2 = typeof stemDstX === 'number' ? stemDstX : tx;
     const ay =
@@ -976,16 +1127,26 @@ function pickEdgeAnchoredLabelPos(params: {
         { x: midX, y: lineY + 22 }
       );
     } else {
+      const midX = (sx + tx) / 2;
+      const midY = (sy + ty) / 2;
       candidates.push(
         { x: lx, y: ly - 16 },
         { x: lx, y: ly + 16 },
         { x: lx, y: ly },
+        { x: midX, y: midY },
         { x: (sx + lx) / 2, y: sy - 16 },
-        { x: (lx + tx) / 2, y: ty - 16 },
         { x: (sx + lx) / 2, y: sy + 16 },
+        { x: lx, y: (sy + ty) / 2 },
+        { x: lx, y: sy + (ty - sy) * 0.3 },
+        { x: lx, y: sy + (ty - sy) * 0.7 },
+        { x: (lx + tx) / 2, y: ty - 16 },
         { x: (lx + tx) / 2, y: ty + 16 }
       );
     }
+  }
+
+  if (candidates.length === 0) {
+    candidates.push({ x: (sx + tx) / 2, y: (sy + ty) / 2 });
   }
 
   let best = candidates[0];
@@ -998,7 +1159,7 @@ function pickEdgeAnchoredLabelPos(params: {
     let hitsNode = false;
 
     for (const nr of occupiedNodes) {
-      if (rectsOverlap(c.x, c.y, pw, ph, nr, 8)) {
+      if (rectsOverlap(c.x, c.y, pw, ph, nr, 9)) {
         penalty += 200;
         hitsNode = true;
       }
@@ -1027,7 +1188,7 @@ function pickEdgeAnchoredLabelPos(params: {
     }
   }
 
-  // Hide pill until hover whenever EVERY candidate overlaps a node OR an already-placed pill
+  // Hide pill until hover whenever EVERY candidate overlaps a node/header OR an already-placed pill
   const hasConflict = bestHitsNode || bestPenalty >= 80;
   if (!hasConflict) {
     placedLabels.push({
@@ -1045,7 +1206,7 @@ function pickEdgeAnchoredLabelPos(params: {
  * Multi-channel AcademicEdge with obstacle-free stems, inter-row corridors,
  * strictly on-path labels, and interactive hover/select spotlighting.
  */
-function AcademicEdge({
+const AcademicEdge = memo(function AcademicEdge({
   id,
   sourceX,
   sourceY,
@@ -1071,7 +1232,17 @@ function AcademicEdge({
   let fallbackX = (sourceX + targetX) / 2;
   let fallbackY = (sourceY + targetY) / 2;
 
-  if (channel === 'top-arch' || channel === 'bottom-arch') {
+  if (data?.waypoints && data.waypoints.length >= 2) {
+    const pts = data.waypoints.map((p, idx, arr) => {
+      if (idx === 0) return { x: sourceX, y: sourceY };
+      if (idx === arr.length - 1) return { x: targetX, y: targetY };
+      return p;
+    });
+    edgePath = buildRoundedOrthogonalPath(pts, 14);
+    const midIdx = Math.floor(pts.length / 2);
+    fallbackX = (pts[midIdx - 1].x + pts[midIdx].x) / 2;
+    fallbackY = (pts[midIdx - 1].y + pts[midIdx].y) / 2;
+  } else if (channel === 'top-arch' || channel === 'bottom-arch') {
     const archY =
       typeof data?.archY === 'number'
         ? data.archY
@@ -1117,6 +1288,7 @@ function AcademicEdge({
       targetY,
       targetPosition,
       borderRadius: 14,
+      offset: 18,
     });
     edgePath = path;
     fallbackX = lx;
@@ -1167,7 +1339,7 @@ function AcademicEdge({
               opacity: isDimmed ? 0.14 : 1,
             }}
             title={tooltip}
-            className={`nodrag nopan truncate px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border shadow-sm font-sans text-[10.5px] font-medium leading-tight transition-opacity ${labelColor} ${
+            className={`rf-edge-label nodrag nopan truncate px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-900/95 border shadow-sm font-sans text-[10.5px] font-medium leading-tight transition-opacity ${labelColor} ${
               isEmphasized ? 'ring-2 ring-indigo-400/50 shadow-md' : ''
             }`}
           >
@@ -1177,7 +1349,7 @@ function AcademicEdge({
       )}
     </>
   );
-}
+});
 
 const nodeTypes = {
   archNode: ArchNodeCard,
@@ -1220,7 +1392,7 @@ function computeLayoutSpacing(density: GraphDensity, visibleCount: number) {
       macroNodesep: 38,
       macroRanksep: 96,
       padX: 22,
-      padTop: 52,
+      padTop: 64,
       padBottom: 22,
     };
   }
@@ -1231,11 +1403,11 @@ function computeLayoutSpacing(density: GraphDensity, visibleCount: number) {
       macroNodesep: 56,
       macroRanksep: 132,
       padX: 26,
-      padTop: 60,
+      padTop: 74,
       padBottom: 26,
     };
   }
-  // 'auto': tighten smoothly as visible node count increases while keeping room for edge labels
+  // 'auto': tighten smoothly as visible node count increases while keeping room for edge labels & group headers
   const t = Math.min(1, Math.max(0, (visibleCount - 4) / 8));
   return {
     nodesep: Math.round(40 - t * 10),
@@ -1243,7 +1415,7 @@ function computeLayoutSpacing(density: GraphDensity, visibleCount: number) {
     macroNodesep: Math.round(48 - t * 10),
     macroRanksep: Math.round(120 - t * 22),
     padX: Math.round(24 - t * 2),
-    padTop: 56,
+    padTop: 70,
     padBottom: Math.round(24 - t * 2),
   };
 }
@@ -1306,6 +1478,7 @@ function layoutProgressiveGraph(params: {
   onExpandGroup: (groupId: string) => void;
   onCollapseGroup: (groupId: string) => void;
   onDrilldownGroup: (groupId: string) => void;
+  onHoverEdge?: (edgeId: string | null) => void;
 }): LayoutResult {
   const {
     graph,
@@ -1321,6 +1494,7 @@ function layoutProgressiveGraph(params: {
     onExpandGroup,
     onCollapseGroup,
     onDrilldownGroup,
+    onHoverEdge,
   } = params;
 
   const validIds = new Set(graph.nodes.map((n) => n.id));
@@ -1816,10 +1990,23 @@ function layoutProgressiveGraph(params: {
     width: z.width,
     height: z.height,
   }));
+  const zoneByGroupId = new Map<string, ExportZoneRect>();
+  const zoneHeaderObstacleRects: BoxRect[] = exportZones.map((z) => {
+    zoneByGroupId.set(z.id.replace(/^zone_/, ''), z);
+    return {
+      id: `${z.id}_header`,
+      x: z.x,
+      y: z.y,
+      width: z.width,
+      height: 44,
+    };
+  });
+  const labelObstacleRects: BoxRect[] = [...allOccupiedRects, ...zoneHeaderObstacleRects];
   let eIdx = 0;
   let topArchCount = 0;
   let bottomArchCount = 0;
   const corridorLaneCounts = new Map<number, number>();
+  const zoneEntryLaneCounts = new Map<string, number>();
 
   for (const item of mergedEdgesMap.values()) {
     const combinedLabel = item.labels.slice(0, 2).join(' / ') || undefined;
@@ -1841,6 +2028,7 @@ function layoutProgressiveGraph(params: {
     let stemSrcX: number | undefined;
     let stemDstX: number | undefined;
     let corridorY: number | undefined;
+    let customWaypoints: { x: number; y: number }[] | undefined;
 
     const srcRow = visibleNodeRowMap.get(item.source);
     const dstRow = visibleNodeRowMap.get(item.target);
@@ -1849,6 +2037,11 @@ function layoutProgressiveGraph(params: {
       typeof srcRow === 'number' &&
       typeof dstRow === 'number' &&
       srcRow !== dstRow;
+
+    const srcGroup = nodeToGroup.get(item.source);
+    const dstGroup = nodeToGroup.get(item.target);
+    const srcZone = srcGroup ? zoneByGroupId.get(srcGroup.groupId) : undefined;
+    const dstZone = dstGroup ? zoneByGroupId.get(dstGroup.groupId) : undefined;
 
     if (isCrossRowWrapped && srcRect && dstRect) {
       // Clean inter-row corridor routing so cross-row edges & labels never cut across cards!
@@ -1864,7 +2057,14 @@ function layoutProgressiveGraph(params: {
           : (srcRect.y + srcRect.height + dstRect.y) / 2;
       const offsetDir = laneIdx % 2 === 0 ? 1 : -1;
       const offsetMag = Math.ceil(laneIdx / 2) * 20;
-      corridorY = gapMid + offsetDir * offsetMag;
+      let nextCorridorY = gapMid + offsetDir * offsetMag;
+      if (upperBound && lowerBound && lowerBound.top - upperBound.bottom >= 32) {
+        nextCorridorY = Math.min(
+          lowerBound.top - 14,
+          Math.max(upperBound.bottom + 14, nextCorridorY)
+        );
+      }
+      corridorY = nextCorridorY;
 
       routeChannel = 'corridor';
       if (srcRow < dstRow) {
@@ -1911,8 +2111,7 @@ function layoutProgressiveGraph(params: {
 
         const horizontalJump = Math.abs(dstLeft - srcRight) > 190;
         const sameGroupInternal =
-          nodeToGroup.get(item.source)?.groupId !== undefined &&
-          nodeToGroup.get(item.source)?.groupId === nodeToGroup.get(item.target)?.groupId;
+          srcGroup?.groupId !== undefined && srcGroup?.groupId === dstGroup?.groupId;
 
         const needsBypass =
           !sameGroupInternal &&
@@ -1938,6 +2137,8 @@ function layoutProgressiveGraph(params: {
             const minObstacleTop = Math.min(
               srcRect.y,
               dstRect.y,
+              ...(srcZone ? [srcZone.y] : []),
+              ...(dstZone ? [dstZone.y] : []),
               ...spanObstacles.map((r) => r.y)
             );
             archY = minObstacleTop - 34 - topArchCount * 28;
@@ -1965,6 +2166,8 @@ function layoutProgressiveGraph(params: {
             const maxObstacleBottom = Math.max(
               srcRect.y + srcRect.height,
               dstRect.y + dstRect.height,
+              ...(srcZone ? [srcZone.y + srcZone.height] : []),
+              ...(dstZone ? [dstZone.y + dstZone.height] : []),
               ...spanObstacles.map((r) => r.y + r.height)
             );
             archY = maxObstacleBottom + 34 + bottomArchCount * 28;
@@ -1985,6 +2188,84 @@ function layoutProgressiveGraph(params: {
               bottomArchCount * 8
             );
             bottomArchCount += 1;
+          }
+        }
+      }
+    }
+
+    // Cross-group 'main' edge entering top handle of a node near an expanded zone header:
+    // route cleanly along the inter-group gutter and enter BELOW the group header strip (Issue #11)
+    if (
+      routeChannel === 'main' &&
+      srcRect &&
+      dstRect &&
+      dstZone &&
+      srcGroup?.groupId !== dstGroup?.groupId
+    ) {
+      const srcDir = nodeHandleDirMap.get(item.source) ?? outerDirection;
+      const dstDir = nodeHandleDirMap.get(item.target) ?? outerDirection;
+      if (dstDir === 'TB' && dstRect.y - dstZone.y <= 92) {
+        const sx = srcDir === 'LR' ? srcRect.x + srcRect.width : srcRect.x + srcRect.width / 2;
+        const sy = srcDir === 'LR' ? srcRect.y + srcRect.height / 2 : srcRect.y + srcRect.height;
+        const tx = dstRect.x + dstRect.width / 2;
+        const ty = dstRect.y;
+        const headerBottom = dstZone.y + 44;
+
+        // If smoothstep would slice through or skim the header strip, detour via clear gutter below header
+        if (sy <= headerBottom + 12 || (srcDir === 'LR' && sy < ty)) {
+          const lane = zoneEntryLaneCounts.get(dstZone.id) ?? 0;
+          zoneEntryLaneCounts.set(dstZone.id, lane + 1);
+          const approachY = Math.min(ty - 12, Math.max(headerBottom + 6, ty - 16 - lane * 4));
+          const fromLeft = srcRect.x + srcRect.width <= dstZone.x + 8;
+          const fromRight = srcRect.x >= dstZone.x + dstZone.width - 8;
+
+          let gutterX: number;
+          if (fromLeft) {
+            const gapMid = (srcRect.x + srcRect.width + dstZone.x) / 2;
+            gutterX = Math.min(dstZone.x - 14 - lane * 10, Math.max(srcRect.x + srcRect.width + 14, gapMid));
+          } else if (fromRight) {
+            const gapMid = (dstZone.x + dstZone.width + srcRect.x) / 2;
+            gutterX = Math.max(dstZone.x + dstZone.width + 14 + lane * 10, Math.min(srcRect.x - 14, gapMid));
+          } else {
+            const leftDist = Math.abs(sx - (dstZone.x - 16));
+            const rightDist = Math.abs(sx - (dstZone.x + dstZone.width + 16));
+            gutterX =
+              leftDist <= rightDist
+                ? dstZone.x - 16 - lane * 10
+                : dstZone.x + dstZone.width + 16 + lane * 10;
+          }
+
+          if (srcDir === 'LR') {
+            if (fromRight) {
+              const exitX = sx + 16;
+              customWaypoints = [
+                { x: sx, y: sy },
+                { x: exitX, y: sy },
+                { x: exitX, y: Math.min(dstZone.y - 16, sy) },
+                { x: gutterX, y: Math.min(dstZone.y - 16, sy) },
+                { x: gutterX, y: approachY },
+                { x: tx, y: approachY },
+                { x: tx, y: ty },
+              ];
+            } else {
+              customWaypoints = [
+                { x: sx, y: sy },
+                { x: gutterX, y: sy },
+                { x: gutterX, y: approachY },
+                { x: tx, y: approachY },
+                { x: tx, y: ty },
+              ];
+            }
+          } else {
+            const exitY = sy + 16;
+            customWaypoints = [
+              { x: sx, y: sy },
+              { x: sx, y: exitY },
+              { x: gutterX, y: exitY },
+              { x: gutterX, y: approachY },
+              { x: tx, y: approachY },
+              { x: tx, y: ty },
+            ];
           }
         }
       }
@@ -2037,6 +2318,7 @@ function layoutProgressiveGraph(params: {
           targetY: ty,
           targetPosition: dstDir === 'LR' ? Position.Left : Position.Top,
           borderRadius: 14,
+          offset: 18,
         });
         smoothLabelX = lx;
         smoothLabelY = ly;
@@ -2057,9 +2339,10 @@ function layoutProgressiveGraph(params: {
         stemSrcX,
         stemDstX,
         corridorY,
+        waypoints: customWaypoints,
         smoothLabelX,
         smoothLabelY,
-        occupiedNodes: allOccupiedRects,
+        occupiedNodes: labelObstacleRects,
         placedLabels: placedLabelRects,
       });
       labelX = pos.x;
@@ -2087,10 +2370,12 @@ function layoutProgressiveGraph(params: {
         stemSrcX,
         stemDstX,
         corridorY,
+        waypoints: customWaypoints,
         labelX,
         labelY,
         labelMaxWidth,
         hideLabelUntilHover,
+        onHoverEdge,
       },
     });
     exportEdges.push({
@@ -2209,6 +2494,19 @@ function ArchGraphInner({
 
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const isInteractingRef = useRef(false);
+  const handleHoverEdge = useCallback((edgeId: string | null) => {
+    if (isInteractingRef.current) return;
+    setHoveredEdgeId((prev) => (prev === edgeId ? prev : edgeId));
+  }, []);
+  const handleMoveStart = useCallback(() => {
+    isInteractingRef.current = true;
+    canvasWrapRef.current?.classList.add('rf-interacting');
+  }, []);
+  const handleMoveEnd = useCallback(() => {
+    isInteractingRef.current = false;
+    canvasWrapRef.current?.classList.remove('rf-interacting');
+  }, []);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'svg' | 'png' | null>(null);
   const [exportToast, setExportToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -2308,6 +2606,7 @@ function ArchGraphInner({
         onExpandGroup,
         onCollapseGroup,
         onDrilldownGroup,
+        onHoverEdge: handleHoverEdge,
       });
 
     if (effectiveSettings.layoutStrategy === 'classic') {
@@ -2345,6 +2644,7 @@ function ArchGraphInner({
     onExpandGroup,
     onCollapseGroup,
     onDrilldownGroup,
+    handleHoverEdge,
   ]);
 
   const flowNodes = useMemo(() => {
@@ -2371,10 +2671,13 @@ function ArchGraphInner({
 
   const { exportZones, exportNodes, exportEdges } = baseLayout;
 
-  // Lightweight interactive edge spotlighting (zero Dagre relayout!)
+  // Lightweight interactive edge spotlighting (zero Dagre relayout, zero-clone fast path when idle!)
   const flowEdges = useMemo(() => {
     const spotlightNodeId = hoveredNodeId ?? selectedNodeId;
     const hasSpotlight = Boolean(hoveredEdgeId || spotlightNodeId);
+    if (!hasSpotlight) {
+      return baseLayout.flowEdges;
+    }
     return baseLayout.flowEdges.map((edge) => {
       const isEmphasized = hoveredEdgeId
         ? edge.id === hoveredEdgeId
@@ -2382,13 +2685,11 @@ function ArchGraphInner({
             spotlightNodeId &&
               (edge.source === spotlightNodeId || edge.target === spotlightNodeId)
           );
-      const isDimmed = hasSpotlight && !isEmphasized;
+      const isDimmed = !isEmphasized;
       const baseStyle = edge.style ?? {};
       const nextStyle: React.CSSProperties = isEmphasized
         ? { ...baseStyle, strokeWidth: 2.9, opacity: 1 }
-        : isDimmed
-          ? { ...baseStyle, opacity: 0.14 }
-          : baseStyle;
+        : { ...baseStyle, opacity: 0.14 };
 
       return {
         ...edge,
@@ -2398,12 +2699,70 @@ function ArchGraphInner({
           ...edge.data!,
           isEmphasized,
           isDimmed,
-          onHoverEdge: setHoveredEdgeId,
+          onHoverEdge: handleHoverEdge,
         },
       };
     });
-  }, [baseLayout.flowEdges, hoveredNodeId, selectedNodeId, hoveredEdgeId]);
+  }, [baseLayout.flowEdges, hoveredNodeId, selectedNodeId, hoveredEdgeId, handleHoverEdge]);
   const autoFitMinZoom = effectiveSettings.minReadableZoom ? 0.55 : 0.35;
+
+  const fitViewOptionsMemo = useMemo(
+    () => ({ padding: 0.18, minZoom: autoFitMinZoom, maxZoom: 1.12 }),
+    [autoFitMinZoom]
+  );
+  const proOptionsMemo = useMemo(() => ({ hideAttribution: true }), []);
+  const miniMapStyleMemo = useMemo(() => ({ width: 200, height: 112 }), []);
+
+  const handleFlowNodeClick = useCallback(
+    (_e: React.MouseEvent, node: CombinedFlowNode) => {
+      if (node.type === 'archNode') {
+        onSelectNode(node.id);
+      }
+    },
+    [onSelectNode]
+  );
+  const handleFlowNodeMouseEnter = useCallback((_e: React.MouseEvent, node: CombinedFlowNode) => {
+    if (isInteractingRef.current) return;
+    if (node.type === 'archNode' || node.type === 'macroSummaryNode') {
+      setHoveredNodeId((prev) => (prev === node.id ? prev : node.id));
+    }
+  }, []);
+  const handleFlowNodeMouseLeave = useCallback(() => {
+    if (isInteractingRef.current) return;
+    setHoveredNodeId((prev) => (prev === null ? prev : null));
+  }, []);
+  const handleFlowEdgeMouseEnter = useCallback((_e: React.MouseEvent, edge: AcademicEdgeType) => {
+    if (isInteractingRef.current) return;
+    setHoveredEdgeId((prev) => (prev === edge.id ? prev : edge.id));
+  }, []);
+  const handleFlowEdgeMouseLeave = useCallback(() => {
+    if (isInteractingRef.current) return;
+    setHoveredEdgeId((prev) => (prev === null ? prev : null));
+  }, []);
+  const handleFlowPaneClick = useCallback(() => {
+    onSelectNode(null);
+  }, [onSelectNode]);
+
+  const miniMapNodeColor = useCallback(
+    (n: Node) => {
+      if (n.type === 'zoneNode') {
+        return isDark ? 'rgba(99, 102, 241, 0.24)' : 'rgba(99, 102, 241, 0.16)';
+      }
+      if (n.type === 'macroSummaryNode') return '#6366f1';
+      const d = n.data as ArchFlowNodeData | undefined;
+      const tag = d?.archNode?.diff_tag ?? 'backbone';
+      return DIFF_TAG_STYLE[tag]?.minimap ?? '#64748b';
+    },
+    [isDark]
+  );
+  const miniMapNodeStrokeColor = useCallback(
+    (n: Node) => {
+      if (n.type === 'zoneNode') return '#818cf8';
+      if (n.type === 'macroSummaryNode') return isDark ? '#c7d2fe' : '#3730a3';
+      return isDark ? '#e2e8f0' : '#ffffff';
+    },
+    [isDark]
+  );
 
   const flowNodesRef = useRef<CombinedFlowNode[]>([]);
   flowNodesRef.current = flowNodes;
@@ -2486,6 +2845,10 @@ function ArchGraphInner({
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [graph, selectedNodeId]
+  );
+  const selectedNodeFormulaRef = useMemo(
+    () => classifyFormulaRef(selectedNode?.formula_ref),
+    [selectedNode?.formula_ref]
   );
 
   const relatedInnovations = useMemo(() => {
@@ -3069,10 +3432,10 @@ function ArchGraphInner({
         {/* Export Feedback Toast */}
         {exportToast && (
           <div
-            className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-lg text-xs font-medium backdrop-blur-md ${
+            className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-lg text-xs font-medium ${
               exportToast.type === 'ok'
-                ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
-                : 'bg-rose-50/95 dark:bg-rose-950/90 border-rose-200 dark:border-rose-500/40 text-rose-900 dark:text-rose-200'
+                ? 'bg-emerald-50/95 dark:bg-emerald-950/95 border-emerald-200 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
+                : 'bg-rose-50/95 dark:bg-rose-950/95 border-rose-200 dark:border-rose-500/40 text-rose-900 dark:text-rose-200'
             }`}
           >
             <span className="truncate">{exportToast.text}</span>
@@ -3091,27 +3454,21 @@ function ArchGraphInner({
           edges={flowEdges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
-          onNodeClick={(_e, node) => {
-            if (node.type === 'archNode') {
-              onSelectNode(node.id);
-            }
-          }}
-          onNodeMouseEnter={(_e, node) => {
-            if (node.type === 'archNode' || node.type === 'macroSummaryNode') {
-              setHoveredNodeId(node.id);
-            }
-          }}
-          onNodeMouseLeave={() => setHoveredNodeId(null)}
-          onEdgeMouseEnter={(_e, edge) => setHoveredEdgeId(edge.id)}
-          onEdgeMouseLeave={() => setHoveredEdgeId(null)}
-          onPaneClick={() => onSelectNode(null)}
+          onNodeClick={handleFlowNodeClick}
+          onNodeMouseEnter={handleFlowNodeMouseEnter}
+          onNodeMouseLeave={handleFlowNodeMouseLeave}
+          onEdgeMouseEnter={handleFlowEdgeMouseEnter}
+          onEdgeMouseLeave={handleFlowEdgeMouseLeave}
+          onPaneClick={handleFlowPaneClick}
+          onMoveStart={handleMoveStart}
+          onMoveEnd={handleMoveEnd}
           fitView
-          fitViewOptions={{ padding: 0.18, minZoom: autoFitMinZoom, maxZoom: 1.12 }}
+          fitViewOptions={fitViewOptionsMemo}
           minZoom={0.22}
           maxZoom={2.0}
           nodesDraggable={false}
           nodesConnectable={false}
-          proOptions={{ hideAttribution: true }}
+          proOptions={proOptionsMemo}
         >
           <Background color={isDark ? '#334155' : '#d6cec0'} gap={22} size={1.2} />
           <Controls showInteractive={false} position="bottom-left" />
@@ -3121,32 +3478,20 @@ function ArchGraphInner({
             zoomable
             offsetScale={3}
             nodeStrokeWidth={2}
-            style={{ width: 200, height: 112 }}
+            style={miniMapStyleMemo}
             bgColor={isDark ? '#0f172a' : '#faf9f6'}
             maskColor={isDark ? 'rgba(15, 23, 42, 0.58)' : 'rgba(226, 232, 240, 0.52)'}
             maskStrokeColor={isDark ? '#818cf8' : '#4f46e5'}
             maskStrokeWidth={1.5}
-            nodeColor={(n) => {
-              if (n.type === 'zoneNode') {
-                return isDark ? 'rgba(99, 102, 241, 0.24)' : 'rgba(99, 102, 241, 0.16)';
-              }
-              if (n.type === 'macroSummaryNode') return '#6366f1';
-              const d = n.data as ArchFlowNodeData | undefined;
-              const tag = d?.archNode?.diff_tag ?? 'backbone';
-              return DIFF_TAG_STYLE[tag]?.minimap ?? '#64748b';
-            }}
-            nodeStrokeColor={(n) => {
-              if (n.type === 'zoneNode') return '#818cf8';
-              if (n.type === 'macroSummaryNode') return isDark ? '#c7d2fe' : '#3730a3';
-              return isDark ? '#e2e8f0' : '#ffffff';
-            }}
+            nodeColor={miniMapNodeColor}
+            nodeStrokeColor={miniMapNodeStrokeColor}
             className="hidden sm:block"
           />
         </ReactFlow>
 
         {/* Node Drill-down Floating Card */}
         {selectedNode && (
-          <div className="absolute top-3 right-3 z-20 w-[336px] max-w-[calc(100%-24px)] max-h-[calc(100%-24px)] flex flex-col rounded-2xl bg-white/97 dark:bg-slate-900/97 backdrop-blur border border-paper-300 dark:border-slate-700 shadow-xl overflow-hidden">
+          <div className="absolute top-3 right-3 z-20 w-[336px] max-w-[calc(100%-24px)] max-h-[calc(100%-24px)] flex flex-col rounded-2xl bg-white/[0.98] dark:bg-slate-900/[0.98] border border-paper-300 dark:border-slate-700 shadow-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-paper-200 dark:border-slate-800 flex items-start justify-between gap-2.5 bg-paper-50/85 dark:bg-slate-800/75">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center flex-wrap gap-1.5 mb-1">
@@ -3193,13 +3538,23 @@ function ArchGraphInner({
             </div>
 
             <div className="p-4 overflow-y-auto space-y-3 text-xs">
-              {selectedNode.formula_ref && (
+              {selectedNodeFormulaRef && (
                 <div className="rounded-xl bg-indigo-50/55 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/30 px-3 py-2.5 overflow-x-auto">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700/80 dark:text-indigo-300 mb-1">
-                    对应公式
+                    {selectedNodeFormulaRef.title}
                   </div>
                   <div className="text-[12.5px] text-ink-900 dark:text-slate-100 leading-relaxed">
-                    <MathFormula expr={selectedNode.formula_ref} />
+                    {selectedNodeFormulaRef.renderAsMath ? (
+                      <MathFormula expr={selectedNodeFormulaRef.text} />
+                    ) : (
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-800/90 border border-indigo-200/75 dark:border-indigo-500/35 text-[12px] font-medium text-indigo-900 dark:text-indigo-200 ${
+                          containsCjk(selectedNodeFormulaRef.text) ? 'font-sans' : 'font-mono'
+                        }`}
+                      >
+                        {selectedNodeFormulaRef.text}
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -3299,7 +3654,7 @@ function ArchGraphInner({
   );
 }
 
-export function ArchGraph(props: ArchGraphProps) {
+export const ArchGraph = memo(function ArchGraph(props: ArchGraphProps) {
   const effectiveSettings = props.graphSettings ?? DEFAULT_GRAPH_SETTINGS;
   const [manualDirection, setManualDirection] = useState<LayoutDirection | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -3483,4 +3838,4 @@ export function ArchGraph(props: ArchGraphProps) {
       />
     </ReactFlowProvider>
   );
-}
+});

@@ -37,12 +37,17 @@ import type {
 import {
   clearAllApiKeys,
   DEFAULT_GRAPH_SETTINGS,
+  formatReasoningEffortLabel,
   hasDesktopSecureStorage,
+  inferModelSupportsVision,
   isDpapiProtected,
+  isEffectiveVisionEnabled,
+  isPresetReasoningEffort,
   loadAllProviderProfiles,
+  normalizeReasoningEffort,
   profileToLlmSettings,
   PROVIDER_PRESETS,
-  REASONING_EFFORT_OPTIONS,
+  REASONING_EFFORT_PRESETS,
   saveAllProviderProfiles,
   type ProviderProfile,
   type StoredLlmConfig,
@@ -82,8 +87,12 @@ function normalizeConfigForCompare(cfg: StoredLlmConfig): string {
     apiKey: prof.apiKey.trim(),
     baseUrl: prof.baseUrl.trim(),
     model: prof.model.trim(),
-    useVision: p === 'deepseek' ? false : Boolean(prof.useVision),
-    reasoningEffort: prof.reasoningEffort || 'medium',
+    useVision: isEffectiveVisionEnabled({
+      provider: p,
+      model: prof.model.trim(),
+      useVision: Boolean(prof.useVision),
+    }),
+    reasoningEffort: normalizeReasoningEffort(prof.reasoningEffort),
   });
   return JSON.stringify({
     activeProvider: cfg.activeProvider,
@@ -93,19 +102,6 @@ function normalizeConfigForCompare(cfg: StoredLlmConfig): string {
       openai_compatible: normProfile('openai_compatible', cfg.profiles.openai_compatible),
     },
   });
-}
-
-function effortLabelZh(effort: ReasoningEffort): string {
-  switch (effort) {
-    case 'off':
-      return '关闭 (off)';
-    case 'low':
-      return '低 (low)';
-    case 'medium':
-      return '中 (medium)';
-    case 'high':
-      return '高 (high)';
-  }
 }
 
 function isGlmModelOrUrl(modelId: string, baseUrl: string): boolean {
@@ -226,8 +222,8 @@ export function SettingsModal({
         apiKey: settings.apiKey,
         baseUrl: settings.baseUrl,
         model: settings.model,
-        useVision: settings.provider === 'deepseek' ? false : settings.useVision,
-        reasoningEffort: settings.reasoningEffort || 'medium',
+        useVision: isEffectiveVisionEnabled(settings),
+        reasoningEffort: normalizeReasoningEffort(settings.reasoningEffort),
       };
       setConfigDraft(loaded);
       setInitialSnapshotStr(normalizeConfigForCompare(loaded));
@@ -431,6 +427,14 @@ export function SettingsModal({
   const currentPreset = PROVIDER_PRESETS[draft.provider];
   const selectedRemoteModel = remoteModels.find((m) => m.id === draft.model) ?? null;
   const thinkingSupport = inferModelSupportsThinking(draft.model, selectedRemoteModel);
+  const visionSupport = inferModelSupportsVision(draft.provider, draft.model, selectedRemoteModel);
+  const visionLockedOff = draft.provider === 'deepseek' && visionSupport === false;
+  const effectiveVisionChecked = visionLockedOff ? false : draft.useVision;
+  const rawActiveEffort = configDraft.profiles[configDraft.activeProvider].reasoningEffort;
+  const normalizedActiveEffort = normalizeReasoningEffort(rawActiveEffort);
+  const isCustomEffort =
+    normalizedActiveEffort !== ('default' as ReasoningEffort) &&
+    !isPresetReasoningEffort(normalizedActiveEffort);
   const isGlm = isGlmModelOrUrl(draft.model, draft.baseUrl);
   const isGlm53Or54 = /glm-5\.[34]/i.test(draft.model);
 
@@ -457,20 +461,43 @@ export function SettingsModal({
   };
 
   const handleSelectRemoteModel = (modelId: string) => {
-    const found = remoteModels.find((m) => m.id === modelId);
+    const found = remoteModels.find((m) => m.id === modelId) ?? null;
+    const inferredVision = inferModelSupportsVision(draft.provider, modelId, found);
     updateActiveProfile((prev) => ({
       ...prev,
       model: modelId,
       useVision:
-        draft.provider === 'deepseek'
-          ? false
-          : found
-            ? found.supports_vision
+        inferredVision === true
+          ? true
+          : inferredVision === false
+            ? false
             : prev.useVision,
     }));
   };
 
+  const handleModelInputChange = (nextModel: string) => {
+    const matchedRemote = remoteModels.find((m) => m.id === nextModel.trim()) ?? null;
+    const prevVisionCap = inferModelSupportsVision(draft.provider, draft.model, selectedRemoteModel);
+    const nextVisionCap = inferModelSupportsVision(draft.provider, nextModel, matchedRemote);
+    updateActiveProfile((prev) => {
+      let nextUseVision = prev.useVision;
+      if (draft.provider === 'deepseek' && nextVisionCap === false) {
+        nextUseVision = false;
+      } else if (prevVisionCap !== true && nextVisionCap === true) {
+        nextUseVision = true;
+      }
+      return {
+        ...prev,
+        model: nextModel,
+        useVision: nextUseVision,
+      };
+    });
+  };
+
   const saveAndClose = () => {
+    const dsModel =
+      configDraft.profiles.deepseek.model.trim() || PROVIDER_PRESETS.deepseek.defaultModel;
+    const dsVisionCap = inferModelSupportsVision('deepseek', dsModel);
     const cleanedProfiles: Record<LlmProvider, ProviderProfile> = {
       gemini: {
         ...configDraft.profiles.gemini,
@@ -478,6 +505,7 @@ export function SettingsModal({
         baseUrl:
           configDraft.profiles.gemini.baseUrl.trim() || PROVIDER_PRESETS.gemini.defaultBaseUrl,
         model: configDraft.profiles.gemini.model.trim() || PROVIDER_PRESETS.gemini.defaultModel,
+        reasoningEffort: normalizeReasoningEffort(configDraft.profiles.gemini.reasoningEffort),
       },
       deepseek: {
         ...configDraft.profiles.deepseek,
@@ -485,9 +513,9 @@ export function SettingsModal({
         baseUrl:
           configDraft.profiles.deepseek.baseUrl.trim() ||
           PROVIDER_PRESETS.deepseek.defaultBaseUrl,
-        model:
-          configDraft.profiles.deepseek.model.trim() || PROVIDER_PRESETS.deepseek.defaultModel,
-        useVision: false,
+        model: dsModel,
+        useVision: dsVisionCap === false ? false : Boolean(configDraft.profiles.deepseek.useVision),
+        reasoningEffort: normalizeReasoningEffort(configDraft.profiles.deepseek.reasoningEffort),
       },
       openai_compatible: {
         ...configDraft.profiles.openai_compatible,
@@ -496,6 +524,9 @@ export function SettingsModal({
           configDraft.profiles.openai_compatible.baseUrl.trim() ||
           PROVIDER_PRESETS.openai_compatible.defaultBaseUrl,
         model: configDraft.profiles.openai_compatible.model.trim(),
+        reasoningEffort: normalizeReasoningEffort(
+          configDraft.profiles.openai_compatible.reasoningEffort
+        ),
       },
     };
 
@@ -1273,9 +1304,7 @@ export function SettingsModal({
                 <input
                   type="text"
                   value={draft.model}
-                  onChange={(e) =>
-                    updateActiveProfile((prev) => ({ ...prev, model: e.target.value }))
-                  }
+                  onChange={(e) => handleModelInputChange(e.target.value)}
                   placeholder={
                     fetchingModels
                       ? '正在获取可用模型列表...'
@@ -1325,7 +1354,7 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Reasoning Effort Segmented Control + Accurate Thinking Support Status */}
+          {/* Reasoning Effort Presets + Manual Custom Input */}
           <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5 space-y-2.5">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-1.5">
@@ -1336,35 +1365,40 @@ export function SettingsModal({
               </div>
               <span
                 className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
-                  thinkingSupport === true
-                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
-                    : thinkingSupport === false
-                      ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
-                      : 'bg-paper-100 dark:bg-slate-700 text-ink-600 dark:text-slate-300 border-paper-200 dark:border-slate-600'
+                  normalizedActiveEffort === ('default' as ReasoningEffort)
+                    ? 'bg-paper-100 dark:bg-slate-700 text-ink-700 dark:text-slate-200 border-paper-200 dark:border-slate-600'
+                    : thinkingSupport === true
+                      ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+                      : thinkingSupport === false
+                        ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                        : 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30'
                 }`}
               >
-                {thinkingSupport === true
-                  ? `当前模型支持思考 · 预计生效：${effortLabelZh(draft.reasoningEffort)}`
-                  : thinkingSupport === false
-                    ? '当前模型可能不支持自定义档位 · 若降级将在结果中明确提示'
-                    : `预计透传：${effortLabelZh(draft.reasoningEffort)} · 解析后将展示实际生效值`}
+                {normalizedActiveEffort === ('default' as ReasoningEffort)
+                  ? '模型默认 · 不强制透传 reasoning_effort'
+                  : thinkingSupport === true
+                    ? `当前模型支持思考 · 预计透传：${formatReasoningEffortLabel(normalizedActiveEffort)}`
+                    : thinkingSupport === false
+                      ? `将尝试透传 ${formatReasoningEffortLabel(normalizedActiveEffort)} · 若不支持将自动降级`
+                      : `预计透传：${formatReasoningEffortLabel(normalizedActiveEffort)} · 解析后展示实际生效值`}
               </span>
             </div>
 
-            <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-paper-100 dark:bg-slate-900/80 border border-paper-200/80 dark:border-slate-700">
-              {REASONING_EFFORT_OPTIONS.map((opt) => {
-                const active = draft.reasoningEffort === opt.value;
+            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 p-1 rounded-xl bg-paper-100 dark:bg-slate-900/80 border border-paper-200/80 dark:border-slate-700">
+              {REASONING_EFFORT_PRESETS.map((opt) => {
+                const active = normalizedActiveEffort === opt.value;
                 return (
                   <button
                     key={opt.value}
                     type="button"
+                    title={opt.description}
                     onClick={() =>
                       updateActiveProfile((prev) => ({
                         ...prev,
                         reasoningEffort: opt.value as ReasoningEffort,
                       }))
                     }
-                    className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-all ${
+                    className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap ${
                       active
                         ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-sm border border-indigo-200/80 dark:border-indigo-500/30'
                         : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-200'
@@ -1376,62 +1410,152 @@ export function SettingsModal({
               })}
             </div>
 
+            {/* Manual / custom effort value input */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-0.5">
+              <div className="relative flex-1 min-w-0">
+                <input
+                  type="text"
+                  value={rawActiveEffort === ('default' as ReasoningEffort) ? '' : rawActiveEffort}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    updateActiveProfile((prev) => ({
+                      ...prev,
+                      reasoningEffort: (nextVal === '' ? 'default' : nextVal) as ReasoningEffort,
+                    }));
+                  }}
+                  placeholder="手动输入精确强度值（如 xhigh / max / minimal / none），留空则不传参数"
+                  className="w-full rounded-lg border border-paper-300 dark:border-slate-700 bg-paper-50/70 dark:bg-slate-900/70 px-3 py-1.5 pr-16 text-xs font-mono text-ink-900 dark:text-slate-100 placeholder:font-sans placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+                {rawActiveEffort !== ('default' as ReasoningEffort) && rawActiveEffort !== '' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateActiveProfile((prev) => ({
+                        ...prev,
+                        reasoningEffort: 'default' as ReasoningEffort,
+                      }))
+                    }
+                    className="absolute right-2 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded text-[10.5px] font-sans text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-200/70 dark:hover:bg-slate-700 transition-colors"
+                    title="清空并恢复为模型默认（不传参数）"
+                  >
+                    设为默认
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                <span className="text-ink-400 dark:text-slate-500">常用扩展：</span>
+                {(['max', 'none'] as const).map((token) => (
+                  <button
+                    key={token}
+                    type="button"
+                    onClick={() =>
+                      updateActiveProfile((prev) => ({
+                        ...prev,
+                        reasoningEffort: token as ReasoningEffort,
+                      }))
+                    }
+                    className={`px-2 py-0.5 rounded-md font-mono border transition-colors ${
+                      normalizedActiveEffort === (token as ReasoningEffort)
+                        ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 font-semibold'
+                        : 'bg-paper-50 dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:border-indigo-300 dark:hover:border-indigo-500/40'
+                    }`}
+                  >
+                    {token}
+                  </button>
+                ))}
+                {isCustomEffort && (
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[10.5px] font-medium">
+                    自定义
+                  </span>
+                )}
+              </div>
+            </div>
+
             {isGlm53Or54 ? (
               <p className="text-[11px] text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                GLM-5.3/5.4 官方支持 <code className="font-mono">low / high / max</code>（选「中」将自动匹配 <code className="font-mono">low</code>，选「高」对应 <code className="font-mono">high/max</code>；追求极速可选「关闭」或「低」）。
+                GLM-5.3/5.4 官方支持 <code className="font-mono">low / high / max</code>（可直接点选或手动填入 <code className="font-mono">max</code>；选「中」将自动匹配 <code className="font-mono">low</code>）。
               </p>
             ) : isGlm ? (
               <p className="text-[11px] text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                智谱 GLM 提示：后端已适配 GLM 原生 <code className="font-mono">thinking</code> 开关；选择「高」深度思考耗时较长，追求解析速度可选「关闭」或「低」。
+                智谱 GLM 提示：后端已适配 GLM 原生 <code className="font-mono">thinking</code> 开关；选择「高 / max」深度思考耗时较长，追求解析速度可选「关闭」或「低」。
               </p>
             ) : null}
 
             <p className="text-[11px] text-ink-500 dark:text-slate-400 leading-relaxed">
-              每次解析完成后，顶栏消耗明细都会明确对比「请求思考强度」与「实际生效强度」；若上游模型不支持而触发降级，会直接展示降级原因。
+              不同模型支持的档位不同（如部分模型无 <code className="font-mono">medium</code>，部分模型支持 <code className="font-mono">xhigh</code> / <code className="font-mono">max</code> / <code className="font-mono">minimal</code>）。可点选预设、手动输入精确值，或选「模型默认」不强制透传参数；若上游不支持，后端会自动降级并在结果明细中提示。
             </p>
           </div>
 
-          {/* Vision Toggle */}
-          <div className="flex items-center justify-between rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3">
-            <div className="pr-4">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium text-ink-900 dark:text-slate-100">
-                  多模态视觉增强（Use Vision）
-                </span>
-                {draft.provider === 'deepseek' && (
-                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-700 text-ink-500 dark:text-slate-400">
-                    DeepSeek 自动关闭
+          {/* Vision Toggle with Model-Aware Capability Badge */}
+          <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3 space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center flex-wrap gap-2">
+                  <span className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    多模态视觉增强（Use Vision）
                   </span>
-                )}
+                  {visionSupport === true ? (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30">
+                      支持视觉
+                    </span>
+                  ) : visionSupport === false ? (
+                    <span
+                      className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                        visionLockedOff
+                          ? 'bg-paper-100 dark:bg-slate-700 text-ink-600 dark:text-slate-300 border-paper-200 dark:border-slate-600'
+                          : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/30'
+                      }`}
+                    >
+                      {visionLockedOff ? '纯文本模型' : '疑似纯文本模型'}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-500/30">
+                      自定义 / 未知
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  开启后会将论文裁切架构图与 Method 关键页截图一并发送给模型，显著提升网络结构与张量维度解析精度。
+                </p>
               </div>
-              <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
-                开启后会将论文裁切架构图与 Method 关键页截图一并发送给模型，显著提升网络结构与张量维度解析精度。
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={draft.provider === 'deepseek' ? false : draft.useVision}
-              disabled={draft.provider === 'deepseek'}
-              onClick={() =>
-                updateActiveProfile((prev) => ({ ...prev, useVision: !prev.useVision }))
-              }
-              className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors ${
-                draft.provider === 'deepseek'
-                  ? 'bg-paper-200 dark:bg-slate-700 cursor-not-allowed'
-                  : draft.useVision
-                    ? 'bg-indigo-600 cursor-pointer'
-                    : 'bg-paper-300 dark:bg-slate-600 cursor-pointer'
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                  draft.provider !== 'deepseek' && draft.useVision
-                    ? 'translate-x-5'
-                    : 'translate-x-0'
+              <button
+                type="button"
+                role="switch"
+                aria-checked={effectiveVisionChecked}
+                disabled={visionLockedOff}
+                onClick={() =>
+                  updateActiveProfile((prev) => ({ ...prev, useVision: !prev.useVision }))
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors ${
+                  visionLockedOff
+                    ? 'bg-paper-200 dark:bg-slate-700 cursor-not-allowed'
+                    : effectiveVisionChecked
+                      ? 'bg-indigo-600 cursor-pointer'
+                      : 'bg-paper-300 dark:bg-slate-600 cursor-pointer'
                 }`}
-              />
-            </button>
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                    effectiveVisionChecked ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {visionLockedOff ? (
+              <p className="text-[11px] text-ink-500 dark:text-slate-400 bg-paper-50 dark:bg-slate-900/60 border border-paper-200/80 dark:border-slate-700/70 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                当前模型（<code className="font-mono">{draft.model || 'deepseek-chat'}</code>）为纯文本模型；切换至{' '}
+                <code className="font-mono">deepseek-v4.1-flash</code> 等多模态模型即可自由开启视觉增强。
+              </p>
+            ) : visionSupport === null ? (
+              <p className="text-[11px] text-indigo-800 dark:text-indigo-200 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                自定义/未知 — 请按实际模型能力开启，若上游模型不支持图片输入，后端将自动回退纯文本模式完成解析并提示。
+              </p>
+            ) : visionSupport === false ? (
+              <p className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                根据模型名推测为纯文本模型，建议关闭；若该自定义接口实际支持多模态，仍可手动开启，不支持时将自动回退纯文本。
+              </p>
+            ) : null}
           </div>
 
           {/* Global Color Theme Switcher */}

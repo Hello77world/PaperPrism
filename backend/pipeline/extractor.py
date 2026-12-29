@@ -48,6 +48,8 @@ from backend.pipeline.prompts import (
     build_stage1_user_prompt,
     build_stage2_system_prompt,
     build_stage2_user_prompt,
+    build_suggested_questions_system_prompt,
+    build_suggested_questions_user_prompt,
 )
 from backend.schemas import (
     VALID_DIAGRAM_MODES,
@@ -74,6 +76,7 @@ from backend.services.llm_client import (
     TokenUsage,
     UnifiedLLMClient,
     estimate_usage_stats,
+    infer_model_supports_vision,
 )
 from backend.storage import db
 
@@ -1053,7 +1056,7 @@ def _resolve_block_anchor(
                     block_id=str(raw_anchor["block_id"]).strip(),
                     page=max(1, int(raw_anchor.get("page") or 1)),
                     bbox=[float(v) for v in raw_anchor["bbox"]],
-                    quote=str(raw_anchor.get("quote") or "").strip()[:180],
+                    quote=str(raw_anchor.get("quote") or "").strip()[:320],
                 )
             except Exception:
                 return None
@@ -1081,7 +1084,7 @@ def _resolve_block_anchor(
         block_id=bid,
         page=max(1, int(blk.get("page") or 1)),
         bbox=[float(v) for v in bbox],
-        quote=str(blk.get("text") or "").strip()[:180],
+        quote=str(blk.get("text") or "").strip()[:320],
     )
 
 
@@ -1792,6 +1795,20 @@ async def analyze_paper_stream(
             if (is_survey or isinstance(stage2_raw.get("survey_overview"), dict))
             else None
         )
+        suggested_questions = _sanitize_suggested_questions(
+            stage2_raw.get("suggested_questions")
+            or stage2_raw.get("questions")
+            or stage2_raw.get("starter_questions")
+        )
+        if len(suggested_questions) < 2:
+            suggested_questions = _build_paper_specific_fallback_questions(
+                paper_meta=paper_meta,
+                arch_graph=arch_graph,
+                innovations=innovations,
+                glossary=glossary,
+                survey_overview=survey_overview,
+                existing=suggested_questions,
+            )
         dropped_edges = max(0, raw_edges_count - len(arch_graph.edges))
 
         # --- Optional 1-round lightweight Critic self-check with safe rollback ---
@@ -1859,6 +1876,7 @@ async def analyze_paper_stream(
                 "architecture_graph": arch_graph.model_dump(),
                 "innovations": [inn.model_dump() for inn in innovations],
                 "survey_overview": survey_overview.model_dump() if survey_overview else None,
+                "suggested_questions": suggested_questions,
             },
         )
 
@@ -1877,6 +1895,7 @@ async def analyze_paper_stream(
             innovations=innovations,
             glossary_and_symbols=glossary,
             survey_overview=survey_overview,
+            suggested_questions=suggested_questions,
             usage_stats=usage_stats,
         )
 
@@ -2777,6 +2796,461 @@ async def explain_paper_selection(
     }
 
 
+FULL_PAPER_CHAT_MAX_CHARS = 200_000
+_SUGGESTED_Q_PREFIX_RE = re.compile(r"^(?:Q\d+[\s.:：\-]+|\d+[\s.、:：)\]]+|[\-•*]\s+)", re.IGNORECASE)
+
+
+def _sanitize_suggested_questions(raw_questions: Any, *, max_items: int = 4) -> list[str]:
+    if not isinstance(raw_questions, list):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_questions:
+        s = re.sub(r"\s+", " ", str(item or "")).strip()
+        s = _SUGGESTED_Q_PREFIX_RE.sub("", s).strip()
+        if len(s) < 6:
+            continue
+        if len(s) > 140:
+            s = s[:140].rstrip()
+        key = s.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(s)
+        if len(cleaned) >= max_items:
+            break
+    return cleaned
+
+
+def _build_paper_specific_fallback_questions(
+    *,
+    paper_meta: PaperMeta,
+    arch_graph: ArchitectureGraph,
+    innovations: list[InnovationItem],
+    glossary: list[GlossaryItem],
+    survey_overview: SurveyOverview | None = None,
+    existing: list[str] | None = None,
+) -> list[str]:
+    """Deterministic safety net if an LLM omits suggested_questions in Stage 2: synthesize 3 concrete questions grounded in this paper's actual nodes, terms, innovations, or survey families."""
+    out: list[str] = list(existing or [])
+    seen: set[str] = {q.lower() for q in out}
+
+    def _add(q: str) -> None:
+        cleaned = re.sub(r"\s+", " ", q).strip()
+        if len(cleaned) >= 8 and cleaned.lower() not in seen and len(out) < 4:
+            seen.add(cleaned.lower())
+            out.append(cleaned[:140])
+
+    if survey_overview and survey_overview.method_families:
+        fams = [f.family_name for f in survey_overview.method_families[:3] if f.family_name]
+        if len(fams) >= 2:
+            _add(f"本文综述对比的「{fams[0]}」与「{fams[1]}」流派在适用场景与核心代价上有哪些关键权衡？")
+        if survey_overview.open_challenges:
+            ch = survey_overview.open_challenges[0][:40].rstrip("。！？.!?")
+            _add(f"针对本文指出的开放挑战「{ch}」，现有代表性工作为什么尚未彻底解决？")
+
+    proposed_nodes = [n for n in arch_graph.nodes if n.diff_tag in ("proposed", "modified")] or arch_graph.nodes
+    if proposed_nodes:
+        n0 = proposed_nodes[0]
+        _add(f"「{n0.label}」在本文整体流程中如何具体实现，相比传统方案做出了哪些关键改动？")
+
+    if innovations:
+        inn0 = innovations[0]
+        if inn0.status == "verified":
+            _add(f"关于「{inn0.title}」，原文的对照/消融证据具体展示了哪些定量收益，是否存在额外代价？")
+        else:
+            _add(f"关于「{inn0.title}」，原文为何尚未给出充分的独立对照验证，其结论的适用边界在哪里？")
+        if len(innovations) >= 2:
+            inn1 = innovations[1]
+            _add(f"「{inn1.title}」与本文其他核心设计之间如何协同发挥作用？")
+
+    if glossary:
+        terms = [g.term for g in glossary[:2] if g.term]
+        if terms:
+            joined = "」与「".join(terms)
+            _add(f"论文中的关键概念/符号「{joined}」在核心推导与实验设定中分别起什么作用？")
+
+    short_title = (paper_meta.title or "本文").strip()[:36]
+    if len(out) < 3:
+        _add(f"《{short_title}》的核心方法在关键假设、数据规模或外推场景上有哪些主要局限？")
+
+    return out[:4]
+
+
+def _format_chat_block_line(b: dict[str, Any]) -> str:
+    page_num = max(1, int(b.get("page") or 1))
+    btype = str(b.get("type") or "text")
+    txt = str(b.get("text") or "").strip()
+    return f"[{b['block_id']}|p.{page_num}] ({btype}) {txt}"
+
+
+def _format_blocks_by_page(blocks_list: list[dict[str, Any]], total_pages: int) -> str:
+    lines: list[str] = []
+    current_page: int | None = None
+    for b in blocks_list:
+        p = max(1, int(b.get("page") or 1))
+        if p != current_page:
+            current_page = p
+            lines.append(f"=== Page {p} / {total_pages} ===")
+        lines.append(_format_chat_block_line(b))
+    return "\n".join(lines)
+
+
+def build_full_paper_chat_context(
+    blocks: dict[str, dict[str, Any]],
+    *,
+    question: str = "",
+    history: list[dict[str, str]] | None = None,
+    page_count: int = 1,
+    max_chars: int = FULL_PAPER_CHAT_MAX_CHARS,
+) -> tuple[str, dict[str, Any]]:
+    """Build FULL ordered page-by-page paper context for AI chat (100% verbatim up to max_chars; full-page stratified fallback for extreme length)."""
+    ordered = [b for b in sorted(blocks.values(), key=_block_sort_key) if str(b.get("text") or "").strip()]
+    total_blocks = len(ordered)
+    if not ordered:
+        return (
+            "",
+            {
+                "mode": "full",
+                "covered_pages": 0,
+                "total_pages": max(1, int(page_count or 1)),
+                "covered_blocks": 0,
+                "total_blocks": 0,
+                "total_chars": 0,
+            },
+        )
+
+    max_block_page = max(int(b.get("page") or 1) for b in ordered)
+    total_pages = max(int(page_count or 1), max_block_page)
+
+    # Path A: Entire paper (including References & Appendices) fits verbatim in budget
+    full_text = _format_blocks_by_page(ordered, total_pages)
+    if len(full_text) <= max_chars:
+        covered_pages = len({int(b.get("page") or 1) for b in ordered})
+        return (
+            full_text,
+            {
+                "mode": "full",
+                "covered_pages": covered_pages,
+                "total_pages": total_pages,
+                "covered_blocks": total_blocks,
+                "total_blocks": total_blocks,
+                "total_chars": len(full_text),
+            },
+        )
+
+    # Path B: Fold ONLY References/Bibliography if all body + appendix + tables fit verbatim
+    buckets = _partition_blocks_by_role(blocks)
+    ref_ids = {str(b.get("block_id") or "") for b in buckets.get("references", [])}
+    non_ref = [b for b in ordered if str(b.get("block_id") or "") not in ref_ids]
+    if not non_ref:
+        non_ref = ordered
+
+    non_ref_text = _format_blocks_by_page(non_ref, total_pages)
+    if len(non_ref_text) <= max_chars:
+        if ref_ids:
+            non_ref_text += f"\n...[References 参考文献共 {len(ref_ids)} 个区块已折叠以完整保留正文、图表与附录]..."
+        covered_pages = len({int(b.get("page") or 1) for b in non_ref})
+        return (
+            non_ref_text,
+            {
+                "mode": "full_no_refs",
+                "covered_pages": covered_pages,
+                "total_pages": total_pages,
+                "covered_blocks": len(non_ref),
+                "total_blocks": total_blocks,
+                "total_chars": len(non_ref_text),
+            },
+        )
+
+    # Path C: Extreme-length document (>200K chars body, e.g. 150+ page thesis/book) ->
+    # Full-coverage stratified per-page compression (never silently truncating the tail!)
+    heading_blocks = [b for b in non_ref if str(b.get("type") or "") == "heading"]
+    outline_lines: list[str] = []
+    outline_used = 0
+    outline_budget = min(4000, max_chars // 15)
+    for hb in heading_blocks:
+        line = f"- [{hb['block_id']}|p.{int(hb.get('page') or 1)}] {str(hb.get('text') or '').strip()[:120]}"
+        if outline_used + len(line) + 1 > outline_budget:
+            break
+        outline_lines.append(line)
+        outline_used += len(line) + 1
+    outline_str = ("=== 全文章节大纲 ===\n" + "\n".join(outline_lines) + "\n") if outline_lines else ""
+
+    remaining_budget = max(4000, max_chars - len(outline_str) - 256)
+
+    # Always preserve top question-relevant blocks verbatim
+    pinned_ids: set[str] = set()
+    pinned_cost = 0
+    if question.strip():
+        rel = retrieve_relevant_blocks(question, {str(b["block_id"]): b for b in non_ref}, history=history, top_k=24)
+        pin_budget = int(remaining_budget * 0.25)
+        for b, score in rel:
+            if score <= 0 and pinned_ids:
+                break
+            bid = str(b.get("block_id") or "")
+            cost = len(_format_chat_block_line(b)) + 1
+            if pinned_cost + cost > pin_budget and pinned_ids:
+                break
+            pinned_ids.add(bid)
+            pinned_cost += cost
+
+    page_groups: dict[int, list[dict[str, Any]]] = {}
+    for b in non_ref:
+        p = max(1, int(b.get("page") or 1))
+        page_groups.setdefault(p, []).append(b)
+
+    pages_sorted = sorted(page_groups.keys())
+    per_page_budget_pool = max(2000, remaining_budget - pinned_cost)
+    n_pages = max(len(pages_sorted), 1)
+    base_share = per_page_budget_pool // n_pages
+
+    # Compute raw non-pinned length per page and redistribute surplus from short pages
+    raw_lens = [
+        sum(
+            len(_format_chat_block_line(b)) + 1
+            for b in page_groups[p]
+            if str(b.get("block_id") or "") not in pinned_ids
+        )
+        for p in pages_sorted
+    ]
+    allocated = [base_share] * n_pages
+    surplus = 0
+    needs_more: list[int] = []
+    for i, rlen in enumerate(raw_lens):
+        if rlen < allocated[i]:
+            surplus += allocated[i] - rlen
+            allocated[i] = rlen
+        elif rlen > allocated[i]:
+            needs_more.append(i)
+    if surplus > 0 and needs_more:
+        extra_each = surplus // len(needs_more)
+        for i in needs_more:
+            allocated[i] += extra_each
+
+    selected_ids: set[str] = set(pinned_ids)
+    for p, p_budget in zip(pages_sorted, allocated):
+        p_blocks = page_groups[p]
+        used = 0
+        # Pass 1: headings, tables, equations, captions on every page
+        for b in p_blocks:
+            bid = str(b.get("block_id") or "")
+            if bid in selected_ids:
+                continue
+            if str(b.get("type") or "") in ("heading", "table", "equation", "caption"):
+                cost = len(_format_chat_block_line(b)) + 1
+                if used + cost <= p_budget or used == 0:
+                    selected_ids.add(bid)
+                    used += cost
+        # Pass 2: fill remaining page budget in natural reading order
+        for b in p_blocks:
+            bid = str(b.get("block_id") or "")
+            if bid in selected_ids:
+                continue
+            cost = len(_format_chat_block_line(b)) + 1
+            if used + cost > p_budget:
+                continue
+            selected_ids.add(bid)
+            used += cost
+
+    chosen_blocks = [b for b in non_ref if str(b.get("block_id") or "") in selected_ids]
+    body_str = _format_blocks_by_page(chosen_blocks, total_pages)
+    assembled = f"{outline_str}{body_str}".strip()
+    covered_pages = len({int(b.get("page") or 1) for b in chosen_blocks})
+    return (
+        assembled,
+        {
+            "mode": "stratified_full_pages",
+            "covered_pages": covered_pages,
+            "total_pages": total_pages,
+            "covered_blocks": len(chosen_blocks),
+            "total_blocks": total_blocks,
+            "total_chars": len(assembled),
+        },
+    )
+
+
+def _build_chat_graph_summary(analysis: dict[str, Any] | None) -> str:
+    if not isinstance(analysis, dict):
+        return ""
+    graph = analysis.get("architecture_graph")
+    if not isinstance(graph, dict):
+        return ""
+    nodes = graph.get("nodes") if isinstance(graph.get("nodes"), list) else []
+    if not nodes:
+        return ""
+    lines: list[str] = []
+    title = str(graph.get("diagram_title") or "").strip()
+    if title:
+        lines.append(f"图谱标题：{title}")
+    for n in nodes[:18]:
+        if not isinstance(n, dict):
+            continue
+        lbl = str(n.get("label") or n.get("id") or "").strip()
+        grp = f"[{n['group']}] " if n.get("group") else ""
+        ref = f" ({n['formula_ref']})" if n.get("formula_ref") else ""
+        summ = str(n.get("summary") or "").strip()
+        lines.append(f"- {grp}{lbl}{ref}: {summ}")
+    return "\n".join(lines)
+
+
+def _build_chat_glossary_summary(
+    analysis: dict[str, Any] | None,
+    partial: dict[str, Any] | None = None,
+) -> str:
+    raw_glossary = (
+        analysis.get("glossary_and_symbols")
+        if isinstance(analysis, dict) and isinstance(analysis.get("glossary_and_symbols"), list)
+        else (
+            partial.get("glossary_and_symbols")
+            if isinstance(partial, dict) and isinstance(partial.get("glossary_and_symbols"), list)
+            else []
+        )
+    )
+    lines: list[str] = []
+    for g in raw_glossary[:24]:
+        if not isinstance(g, dict):
+            continue
+        term = str(g.get("term") or "").strip()
+        if not term:
+            continue
+        meaning = str(g.get("context_meaning") or g.get("plain_meaning") or "").strip()
+        lines.append(f"- {term}: {meaning}")
+    return "\n".join(lines)
+
+
+def _build_chat_innovations_summary(analysis: dict[str, Any] | None) -> str:
+    innov_lines: list[str] = []
+    if isinstance(analysis, dict) and isinstance(analysis.get("innovations"), list):
+        for inn in analysis["innovations"][:8]:
+            if not isinstance(inn, dict):
+                continue
+            cat_tag = f"/{inn['category']}" if inn.get("category") else ""
+            innov_lines.append(
+                f"- {inn.get('title', '')} [{inn.get('status', 'unverified')}{cat_tag}]: {inn.get('claim', '')} "
+                f"(依据: {inn.get('ablation_evidence', '')})"
+            )
+    if isinstance(analysis, dict) and isinstance(analysis.get("survey_overview"), dict):
+        sov = analysis["survey_overview"]
+        if sov.get("taxonomy_summary"):
+            innov_lines.append(f"- 综述分类脉络：{sov['taxonomy_summary']}")
+        for fam in (sov.get("method_families") or [])[:8]:
+            if isinstance(fam, dict) and fam.get("family_name"):
+                innov_lines.append(
+                    f"- 方法流派「{fam['family_name']}」: {fam.get('core_idea', '')} "
+                    f"(优势: {fam.get('pros', '')}; 局限: {fam.get('cons', '')})"
+                )
+    return "\n".join(innov_lines)
+
+
+async def generate_suggested_questions(
+    *,
+    paper_record: dict[str, Any],
+    llm_config: LLMConfig,
+    force: bool = False,
+    llm_client: UnifiedLLMClient | None = None,
+) -> dict[str, Any]:
+    """Generate 3-4 concrete, paper-specific starter questions for AI Chat and persist onto analysis_json if present."""
+    client = llm_client or default_llm_client
+    paper_id = str(paper_record["id"])
+    blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
+    analysis = paper_record.get("analysis") if isinstance(paper_record.get("analysis"), dict) else None
+    partial = paper_record.get("partial") if isinstance(paper_record.get("partial"), dict) else None
+    is_scanned_doc = bool(paper_record.get("is_scanned", False)) or (not blocks)
+    page_count = max(1, int(paper_record.get("page_count") or 1))
+    pdf_path = db.resolve_pdf_path(paper_record.get("pdf_path"), paper_id)
+
+    existing_questions = (
+        _sanitize_suggested_questions(analysis.get("suggested_questions"))
+        if isinstance(analysis, dict)
+        else []
+    )
+    if (not force) and len(existing_questions) >= 2:
+        return {
+            "paper_id": paper_id,
+            "suggested_questions": existing_questions,
+            "cached": True,
+            "usage": None,
+        }
+
+    meta = (
+        analysis.get("paper_meta")
+        if analysis and isinstance(analysis.get("paper_meta"), dict)
+        else (partial.get("paper_meta") if partial and isinstance(partial.get("paper_meta"), dict) else {})
+    )
+    paper_title = str(meta.get("title") or paper_record.get("title") or paper_record.get("filename") or "Untitled Paper")
+    domain = normalize_concrete_domain(meta.get("domain") or paper_record.get("domain"), fallback="general")
+    paper_type = str(meta.get("paper_type") or paper_record.get("paper_type") or "")
+    summary_parts = [
+        str(meta.get("one_line_summary") or "").strip(),
+        str(meta.get("core_problem") or "").strip(),
+        str(meta.get("core_method") or "").strip(),
+    ]
+    paper_summary = " ".join(p for p in summary_parts if p)
+
+    graph_summary = _build_chat_graph_summary(analysis)
+    innovations_summary = _build_chat_innovations_summary(analysis)
+    glossary_summary = _build_chat_glossary_summary(analysis, partial)
+    paper_context, _cov = build_full_paper_chat_context(
+        blocks,
+        page_count=page_count,
+        max_chars=64_000,
+    )
+
+    images_b64: list[tuple[str, str]] = []
+    if is_scanned_doc and llm_config.use_vision:
+        fig_dir = get_figures_dir() / paper_id
+        images_b64 = await asyncio.to_thread(
+            load_scanned_page_images_base64,
+            fig_dir,
+            pdf_path=pdf_path,
+            page_count=page_count,
+            max_pages=6,
+        )
+
+    start_ts = time.perf_counter()
+    raw_resp, usage = await _call_client_with_usage(
+        client,
+        config=llm_config,
+        system_prompt=build_suggested_questions_system_prompt(domain=domain, paper_type=paper_type),
+        user_prompt=build_suggested_questions_user_prompt(
+            paper_title=paper_title,
+            paper_summary=paper_summary,
+            graph_summary=graph_summary,
+            innovations_summary=innovations_summary,
+            glossary_summary=glossary_summary,
+            paper_context=paper_context,
+            existing_questions=existing_questions if force else None,
+        ),
+        images_b64=images_b64 if images_b64 else None,
+    )
+
+    raw_list = (
+        raw_resp.get("suggested_questions")
+        or raw_resp.get("questions")
+        or raw_resp.get("starter_questions")
+        or []
+    )
+    questions = _sanitize_suggested_questions(raw_list, max_items=4)
+    if questions and analysis is not None:
+        db.save_suggested_questions(paper_id, questions)
+
+    usage_stats = estimate_usage_stats(
+        provider=llm_config.provider,
+        model=llm_config.model,
+        usage=usage,
+        duration_sec=time.perf_counter() - start_ts,
+        requested_reasoning_effort=llm_config.reasoning_effort,
+    )
+
+    return {
+        "paper_id": paper_id,
+        "suggested_questions": questions,
+        "cached": False,
+        "usage": usage_stats.model_dump(),
+    }
+
+
 async def chat_with_paper(
     *,
     paper_record: dict[str, Any],
@@ -2785,7 +3259,7 @@ async def chat_with_paper(
     llm_config: LLMConfig,
     llm_client: UnifiedLLMClient | None = None,
 ) -> dict[str, Any]:
-    """Answer user questions about a paper using retrieved top-18 blocks and resolve real PDF Anchor[] citations."""
+    """Answer user questions with FULL ordered page-by-page paper visibility (plus structured context & scanned vision) and resolve real PDF Anchor[] citations."""
     client = llm_client or default_llm_client
     cleaned_question = (question or "").strip()
     if not cleaned_question:
@@ -2793,9 +3267,13 @@ async def chat_with_paper(
     if len(cleaned_question) > 3000:
         cleaned_question = cleaned_question[:3000].rstrip()
 
+    paper_id = str(paper_record["id"])
     blocks: dict[str, dict[str, Any]] = paper_record.get("blocks") or {}
     analysis = paper_record.get("analysis") if isinstance(paper_record.get("analysis"), dict) else None
     partial = paper_record.get("partial") if isinstance(paper_record.get("partial"), dict) else None
+    is_scanned_doc = bool(paper_record.get("is_scanned", False)) or (not blocks)
+    page_count = max(1, int(paper_record.get("page_count") or 1))
+    pdf_path = db.resolve_pdf_path(paper_record.get("pdf_path"), paper_id)
 
     meta = (
         analysis.get("paper_meta")
@@ -2813,27 +3291,9 @@ async def chat_with_paper(
     ]
     paper_summary = " ".join(p for p in summary_parts if p)
 
-    innov_lines: list[str] = []
-    if analysis and isinstance(analysis.get("innovations"), list):
-        for inn in analysis["innovations"][:6]:
-            if not isinstance(inn, dict):
-                continue
-            cat_tag = f"/{inn['category']}" if inn.get("category") else ""
-            innov_lines.append(
-                f"- {inn.get('title', '')} [{inn.get('status', 'unverified')}{cat_tag}]: {inn.get('claim', '')} "
-                f"(依据: {inn.get('ablation_evidence', '')})"
-            )
-    if analysis and isinstance(analysis.get("survey_overview"), dict):
-        sov = analysis["survey_overview"]
-        if sov.get("taxonomy_summary"):
-            innov_lines.append(f"- 综述分类脉络：{sov['taxonomy_summary']}")
-        for fam in (sov.get("method_families") or [])[:6]:
-            if isinstance(fam, dict) and fam.get("family_name"):
-                innov_lines.append(
-                    f"- 方法流派「{fam['family_name']}」: {fam.get('core_idea', '')} "
-                    f"(优势: {fam.get('pros', '')}; 局限: {fam.get('cons', '')})"
-                )
-    innovations_summary = "\n".join(innov_lines)
+    innovations_summary = _build_chat_innovations_summary(analysis)
+    graph_summary = _build_chat_graph_summary(analysis)
+    glossary_summary = _build_chat_glossary_summary(analysis, partial)
 
     trimmed_history = history[-8:] if history else []
     history_lines = "\n".join(
@@ -2842,39 +3302,101 @@ async def chat_with_paper(
         if isinstance(h, dict) and str(h.get("content") or "").strip()
     )
 
-    retrieved = retrieve_relevant_blocks(cleaned_question, blocks, history=trimmed_history, top_k=18)
-    retrieved_lines = [
-        f"[{b['block_id']}|p.{int(b.get('page') or 1)}] ({b.get('type', 'text')}) {str(b.get('text') or '').strip()[:900]}"
-        for b, _score in retrieved
-    ]
-    retrieved_context = "\n".join(retrieved_lines)
+    full_paper_context, coverage = build_full_paper_chat_context(
+        blocks,
+        question=cleaned_question,
+        history=trimmed_history,
+        page_count=page_count,
+        max_chars=FULL_PAPER_CHAT_MAX_CHARS,
+    )
+
+    images_b64: list[tuple[str, str]] = []
+    if is_scanned_doc and llm_config.use_vision:
+        fig_dir = get_figures_dir() / paper_id
+        images_b64 = await asyncio.to_thread(
+            load_scanned_page_images_base64,
+            fig_dir,
+            pdf_path=pdf_path,
+            page_count=page_count,
+            max_pages=10,
+        )
+        if images_b64:
+            coverage["mode"] = "vision_pages"
+            coverage["covered_pages"] = max(int(coverage.get("covered_pages") or 0), len(images_b64))
+            scan_chat_note = (
+                f"[扫描版 PDF 视觉直读：已附带 {len(images_b64)} 页清晰扫描图像供直接阅读]"
+            )
+            full_paper_context = f"{scan_chat_note}\n{full_paper_context}".strip()
+
+    if coverage["mode"] == "full":
+        coverage_note = f"已完整提供全篇 {coverage['covered_pages']}/{coverage['total_pages']} 页、共 {coverage['covered_blocks']} 个原文区块"
+    elif coverage["mode"] == "full_no_refs":
+        coverage_note = f"已完整提供正文与附录 {coverage['covered_pages']}/{coverage['total_pages']} 页、共 {coverage['covered_blocks']} 个区块（仅折叠参考文献）"
+    elif coverage["mode"] == "vision_pages":
+        coverage_note = f"扫描版视觉直读模式：已附带 {len(images_b64)}/{coverage['total_pages']} 页图像"
+    else:
+        coverage_note = (
+            f"超长文档全页均衡压缩模式：覆盖 {coverage['covered_pages']}/{coverage['total_pages']} 页、"
+            f"保留全文章节大纲与 {coverage['covered_blocks']}/{coverage['total_blocks']} 个关键及问题相关区块"
+        )
 
     start_ts = time.perf_counter()
     raw_resp, usage = await _call_client_with_usage(
         client,
         config=llm_config,
-        system_prompt=build_paper_chat_system_prompt(domain=domain),
+        system_prompt=build_paper_chat_system_prompt(
+            domain=domain,
+            has_vision_images=bool(images_b64),
+            coverage_mode=str(coverage["mode"]),
+        ),
         user_prompt=build_paper_chat_user_prompt(
             question=cleaned_question,
-            retrieved_context=retrieved_context,
+            full_paper_context=full_paper_context,
             paper_title=paper_title,
             paper_summary=paper_summary,
             innovations_summary=innovations_summary,
+            graph_summary=graph_summary,
+            glossary_summary=glossary_summary,
             history_lines=history_lines,
+            coverage_note=coverage_note,
         ),
+        images_b64=images_b64 if images_b64 else None,
     )
 
     answer = str(raw_resp.get("answer") or raw_resp.get("response") or "").strip()
     if not answer:
         answer = "未能生成有效回答，请尝试换一种问法重试。"
 
-    # Collect cited block_ids from structured field and inline [pX_bY] citations
+    # Collect cited block_ids (and optional verbatim multi-line quotes) from structured fields and inline [pX_bY] citations
     candidate_ids: list[str] = []
+    quote_by_bid: dict[str, str] = {}
+
+    raw_citations = raw_resp.get("citations")
+    if isinstance(raw_citations, list):
+        for item in raw_citations:
+            if not isinstance(item, dict):
+                continue
+            raw_bid = str(item.get("block_id") or "").strip("[]() ")
+            if "|" in raw_bid:
+                raw_bid = raw_bid.split("|", 1)[0].strip()
+            if not raw_bid:
+                continue
+            candidate_ids.append(raw_bid)
+            q_txt = str(item.get("quote") or "").strip()
+            if q_txt and raw_bid not in quote_by_bid:
+                quote_by_bid[raw_bid] = q_txt[:320]
+
     raw_cited = raw_resp.get("cited_block_ids")
     if isinstance(raw_cited, list):
         for item in raw_cited:
             if isinstance(item, dict) and item.get("block_id"):
-                candidate_ids.append(str(item["block_id"]).strip("[]() "))
+                raw_bid = str(item["block_id"]).strip("[]() ")
+                if "|" in raw_bid:
+                    raw_bid = raw_bid.split("|", 1)[0].strip()
+                candidate_ids.append(raw_bid)
+                q_txt = str(item.get("quote") or "").strip()
+                if q_txt and raw_bid not in quote_by_bid:
+                    quote_by_bid[raw_bid] = q_txt[:320]
             elif item is not None:
                 raw_s = str(item).strip("[]() ")
                 if "|" in raw_s:
@@ -2885,7 +3407,13 @@ async def chat_with_paper(
     if isinstance(raw_anchors_field, list):
         for item in raw_anchors_field:
             if isinstance(item, dict) and item.get("block_id"):
-                candidate_ids.append(str(item["block_id"]).strip("[]() "))
+                raw_bid = str(item["block_id"]).strip("[]() ")
+                if "|" in raw_bid:
+                    raw_bid = raw_bid.split("|", 1)[0].strip()
+                candidate_ids.append(raw_bid)
+                q_txt = str(item.get("quote") or "").strip()
+                if q_txt and raw_bid not in quote_by_bid:
+                    quote_by_bid[raw_bid] = q_txt[:320]
             elif isinstance(item, str):
                 raw_s = item.strip("[]() ")
                 if "|" in raw_s:
@@ -2906,20 +3434,22 @@ async def chat_with_paper(
         if not isinstance(bbox, list) or len(bbox) != 4:
             continue
         seen_bids.add(bid)
+        resolved_quote = quote_by_bid.get(bid) or str(blk.get("text") or "").strip()[:320]
         anchors.append(
             Anchor(
                 block_id=bid,
                 page=max(1, int(blk.get("page") or 1)),
                 bbox=[float(v) for v in bbox],
-                quote=str(blk.get("text") or "").strip()[:180],
+                quote=resolved_quote,
             )
         )
         if len(anchors) >= 6:
             break
 
-    # Safe fallback: if LLM forgot to cite IDs, attach top 2 positively matched retrieved blocks
-    if not anchors and retrieved:
-        for b, score in sorted(retrieved, key=lambda pair: -pair[1]):
+    # Safe fallback: if LLM forgot to cite IDs, attach top 2 positively matched blocks via lightweight lexical search
+    if not anchors and blocks:
+        retrieved_fallback = retrieve_relevant_blocks(cleaned_question, blocks, history=trimmed_history, top_k=4)
+        for b, score in sorted(retrieved_fallback, key=lambda pair: -pair[1]):
             if score <= 0 and len(anchors) >= 1:
                 break
             bid = str(b.get("block_id") or "")
@@ -2931,7 +3461,7 @@ async def chat_with_paper(
                         block_id=bid,
                         page=max(1, int(b.get("page") or 1)),
                         bbox=[float(v) for v in bbox],
-                        quote=str(b.get("text") or "").strip()[:180],
+                        quote=str(b.get("text") or "").strip()[:320],
                     )
                 )
             if len(anchors) >= 2:
@@ -2979,6 +3509,7 @@ async def chat_with_paper(
         "answer": answer,
         "anchors": [a.model_dump() for a in anchors],
         "suggested_followups": followups[:3],
+        "context_coverage": coverage,
         "usage": usage_stats.model_dump(),
     }
 
@@ -3026,11 +3557,12 @@ def estimate_paper_analysis_cost(
             resolved_provider = "gemini"
     defaults = PROVIDER_DEFAULTS[resolved_provider]
     resolved_model = (model or "").strip() or str(defaults["model"])
+    vision_cap = infer_model_supports_vision(resolved_provider, resolved_model)
     if use_vision is None:
-        resolved_vision = bool(defaults["use_vision"])
+        resolved_vision = vision_cap if vision_cap is not None else bool(defaults["use_vision"])
     else:
         resolved_vision = bool(use_vision)
-    if resolved_provider == "deepseek":
+    if resolved_provider == "deepseek" and vision_cap is False:
         resolved_vision = False
 
     total_chars = sum(len(str(b.get("text") or "")) for b in blocks.values())

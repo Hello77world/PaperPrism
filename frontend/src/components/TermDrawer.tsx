@@ -49,7 +49,7 @@ export function TermDrawer({
   domain,
   activeHighlightKey,
   onLocateTerm,
-  onClearHighlight,
+  onClearHighlight: _onClearHighlight,
   isStreaming,
   canRevise = false,
   canUndo = false,
@@ -97,18 +97,7 @@ export function TermDrawer({
   if (!open) return null;
 
   const handleClickItem = (item: GlossaryTerm) => {
-    const termKey = `term:${item.id}`;
-    if (expandedId === item.id) {
-      setExpandedId(null);
-      if (activeHighlightKey === termKey) {
-        onClearHighlight();
-      }
-      return;
-    }
-    setExpandedId(item.id);
-    if (activeHighlightKey !== termKey) {
-      onLocateTerm(item);
-    }
+    setExpandedId((prev) => (prev === item.id ? null : item.id));
   };
 
   const handleQuickSupplement = async (termsToAdd?: string[]) => {
@@ -466,7 +455,11 @@ export function TermDrawer({
                       <button
                         type="button"
                         onClick={() => onLocateTerm(item)}
-                        title={isTermHighlighted ? '再次点击取消原文高亮' : '定位并高亮首次定义处'}
+                        title={
+                          isTermHighlighted
+                            ? '再次点击取消原文高亮'
+                            : '手动跳转到 PDF 首次定义处并高亮'
+                        }
                         className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all shrink-0 ${
                           isTermHighlighted
                             ? 'bg-sky-600 text-white shadow-sm'
@@ -481,7 +474,7 @@ export function TermDrawer({
                         ) : (
                           <>
                             <Crosshair className="w-3 h-3" />
-                            <span>定位原文</span>
+                            <span>跳到原文</span>
                           </>
                         )}
                       </button>

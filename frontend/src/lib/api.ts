@@ -1,5 +1,8 @@
 import type {
   AccountBalanceResponse,
+  ActiveAnalysisTaskItem,
+  BatchUploadResponse,
+  CancelAnalysisResponse,
   ChatSessionItem,
   DemoPaperOption,
   DomainPreset,
@@ -14,6 +17,9 @@ import type {
   HealthResponse,
   LlmSettings,
   PaperAnalysisResult,
+  PaperAnnotation,
+  PaperAnnotationCreateRequest,
+  PaperAnnotationUpdateRequest,
   PaperChatRequest,
   PaperChatResponse,
   PaperDetailResponse,
@@ -24,9 +30,10 @@ import type {
   PartialPaperAnalysis,
   RevisePaperRequest,
   RevisePaperResponse,
+  SuggestedQuestionsResponse,
   UndoRevisionResponse,
 } from '../types';
-import { buildLlmHeaders } from './settings';
+import { buildLlmHeaders, isEffectiveVisionEnabled } from './settings';
 
 export class ApiDiagnosticError extends Error {
   diagnostic: ErrorDiagnostic;
@@ -275,6 +282,45 @@ export async function uploadPaper(
   return (await res.json()) as PaperUploadResponse;
 }
 
+export async function uploadPapersBatch(
+  files: File[],
+  signal?: AbortSignal
+): Promise<BatchUploadResponse> {
+  const formData = new FormData();
+  for (const file of files) {
+    formData.append('files', file);
+  }
+  const res = await safeFetch('/api/papers/upload-batch', {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '批量上传 PDF 失败'));
+  }
+  return (await res.json()) as BatchUploadResponse;
+}
+
+export async function listActiveAnalysisTasks(
+  signal?: AbortSignal
+): Promise<ActiveAnalysisTaskItem[]> {
+  const res = await safeFetch('/api/papers/tasks', { signal });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '获取并发解析任务状态失败'));
+  }
+  return (await res.json()) as ActiveAnalysisTaskItem[];
+}
+
+export async function cancelPaperAnalysis(paperId: string): Promise<CancelAnalysisResponse> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/analyze/cancel`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '取消论文解析失败'));
+  }
+  return (await res.json()) as CancelAnalysisResponse;
+}
+
 export async function fetchArxivPaper(
   urlOrId: string,
   signal?: AbortSignal
@@ -432,6 +478,68 @@ export async function deletePaperChatSession(
   }
 }
 
+export async function getPaperAnnotations(paperId: string): Promise<PaperAnnotation[]> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/annotations`);
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '加载论文批注与笔记失败'));
+  }
+  return (await res.json()) as PaperAnnotation[];
+}
+
+export async function createPaperAnnotation(
+  paperId: string,
+  payload: PaperAnnotationCreateRequest
+): Promise<PaperAnnotation> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/annotations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      page: payload.page,
+      quote: payload.quote ?? '',
+      note: payload.note ?? '',
+      color: payload.color ?? 'yellow',
+      kind: payload.kind ?? 'note',
+      rects: payload.rects ?? [],
+    }),
+  });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '保存论文批注失败'));
+  }
+  return (await res.json()) as PaperAnnotation;
+}
+
+export async function updatePaperAnnotation(
+  paperId: string,
+  annotationId: string,
+  payload: PaperAnnotationUpdateRequest
+): Promise<PaperAnnotation> {
+  const res = await safeFetch(
+    `/api/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '更新论文批注失败'));
+  }
+  return (await res.json()) as PaperAnnotation;
+}
+
+export async function deletePaperAnnotation(
+  paperId: string,
+  annotationId: string
+): Promise<void> {
+  const res = await safeFetch(
+    `/api/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '删除论文批注失败'));
+  }
+}
+
 export async function chatWithPaper(
   paperId: string,
   payload: PaperChatRequest,
@@ -448,6 +556,7 @@ export async function chatWithPaper(
       question: payload.question,
       history: payload.history,
       session_id: payload.session_id ?? null,
+      use_vision: payload.use_vision ?? isEffectiveVisionEnabled(settings),
     }),
     signal,
   });
@@ -455,6 +564,31 @@ export async function chatWithPaper(
     throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '论文追问请求失败'));
   }
   return (await res.json()) as PaperChatResponse;
+}
+
+export async function generateSuggestedQuestions(
+  paperId: string,
+  settings: LlmSettings,
+  options?: { force?: boolean; signal?: AbortSignal }
+): Promise<SuggestedQuestionsResponse> {
+  const res = await safeFetch(
+    `/api/papers/${encodeURIComponent(paperId)}/suggested-questions`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildLlmHeaders(settings),
+      },
+      body: JSON.stringify({
+        force: Boolean(options?.force),
+      }),
+      signal: options?.signal,
+    }
+  );
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '生成论文推荐追问失败'));
+  }
+  return (await res.json()) as SuggestedQuestionsResponse;
 }
 
 export async function estimatePaperCost(
@@ -594,6 +728,11 @@ function unwrapPartial(raw: unknown): PartialPaperAnalysis {
   if (candidate.survey_overview && typeof candidate.survey_overview === 'object') {
     partial.survey_overview =
       candidate.survey_overview as PartialPaperAnalysis['survey_overview'];
+  }
+  if (Array.isArray(candidate.suggested_questions)) {
+    partial.suggested_questions = candidate.suggested_questions
+      .map((item) => String(item ?? '').trim())
+      .filter(Boolean);
   }
   return partial;
 }

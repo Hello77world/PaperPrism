@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
@@ -62,6 +63,8 @@ GlossaryKind = Literal["paper_term", "symbol"]
 DiagnosticAction = Literal["open_settings", "retry", "upload_local", "none"]
 RevisionTarget = Literal["flow_graph", "terms", "innovations", "summary", "survey_overview", "auto"]
 RevisionMode = Literal["revise", "supplement"]
+AnnotationColor = Literal["yellow", "green", "blue", "pink"]
+AnnotationKind = Literal["highlight", "note", "bookmark"]
 
 
 def normalize_domain_preset_value(value: object) -> str:
@@ -144,6 +147,7 @@ class PdfBlock(BaseModel):
     block_id: str
     page: int = Field(..., ge=1)
     bbox: list[float] = Field(..., min_length=4, max_length=4)
+    line_bboxes: list[list[float]] | None = None
     text: str
     type: BlockType = "text"
 
@@ -156,6 +160,23 @@ class PdfBlock(BaseModel):
         if clamped[3] < clamped[1]:
             clamped[1], clamped[3] = clamped[3], clamped[1]
         return clamped
+
+    @field_validator("line_bboxes")
+    @classmethod
+    def validate_line_bboxes(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
+        cleaned: list[list[float]] = []
+        for box in value:
+            if not isinstance(box, list) or len(box) != 4:
+                continue
+            clamped = [round(max(0.0, min(1.0, float(v))), 6) for v in box]
+            if clamped[2] < clamped[0]:
+                clamped[0], clamped[2] = clamped[2], clamped[0]
+            if clamped[3] < clamped[1]:
+                clamped[1], clamped[3] = clamped[3], clamped[1]
+            cleaned.append(clamped)
+        return cleaned or None
 
 
 class PdfFigure(BaseModel):
@@ -324,6 +345,7 @@ class PaperAnalysisResult(BaseModel):
     innovations: list[InnovationItem] = Field(default_factory=list)
     glossary_and_symbols: list[GlossaryItem] = Field(default_factory=list)
     survey_overview: SurveyOverview | None = None
+    suggested_questions: list[str] = Field(default_factory=list)
     usage_stats: UsageStats | None = None
 
 
@@ -355,8 +377,32 @@ class PaperListItem(BaseModel):
     has_partial: bool = False
     last_provider: str | None = None
     last_model: str | None = None
+    active_stage: str | None = None
+    active_progress: int | None = None
+    active_message: str | None = None
     created_at: str
     updated_at: str
+
+
+class ActiveAnalysisTaskItem(BaseModel):
+    paper_id: str
+    title: str
+    stage: str
+    message: str
+    progress: int = 0
+    provider: str = ""
+    model: str = ""
+    started_at: str = ""
+
+
+class BatchUploadErrorItem(BaseModel):
+    filename: str
+    detail: str
+
+
+class PaperBatchUploadResponse(BaseModel):
+    papers: list[PaperUploadResponse] = Field(default_factory=list)
+    errors: list[BatchUploadErrorItem] = Field(default_factory=list)
 
 
 class PaperUploadResponse(BaseModel):
@@ -452,6 +498,7 @@ class ExplainSelectionRequest(BaseModel):
     base_url: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
+    use_vision: bool | None = None
 
 
 class ExplainSelectionResponse(BaseModel):
@@ -468,6 +515,15 @@ class ChatHistoryItem(BaseModel):
     content: str
 
 
+class ChatContextCoverage(BaseModel):
+    mode: Literal["full", "full_no_refs", "stratified_full_pages", "vision_pages"] = "full"
+    covered_pages: int = 0
+    total_pages: int = 0
+    covered_blocks: int = 0
+    total_blocks: int = 0
+    total_chars: int = 0
+
+
 class PaperChatRequest(BaseModel):
     question: str
     history: list[ChatHistoryItem] = Field(default_factory=list)
@@ -477,6 +533,7 @@ class PaperChatRequest(BaseModel):
     base_url: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
+    use_vision: bool | None = None
 
 
 class ChatSessionMessage(BaseModel):
@@ -485,6 +542,7 @@ class ChatSessionMessage(BaseModel):
     content: str
     anchors: list[Anchor] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
+    context_coverage: ChatContextCoverage | None = None
     usage: UsageStats | None = None
     created_at: str = ""
 
@@ -506,12 +564,76 @@ class ChatSessionCreateRequest(BaseModel):
     title: str | None = None
 
 
+class AnnotationRect(BaseModel):
+    x: float
+    y: float
+    width: float
+    height: float
+
+    @field_validator("x", "y", "width", "height", mode="before")
+    @classmethod
+    def validate_normalized_coord(cls, value: object) -> float:
+        num = float(value)  # type: ignore[arg-type]
+        if not math.isfinite(num):
+            raise ValueError("Rect coordinate must be a finite number.")
+        return round(max(0.0, min(1.0, num)), 6)
+
+
+class PaperAnnotationItem(BaseModel):
+    id: str
+    paper_id: str
+    page: int = Field(..., ge=1)
+    quote: str = ""
+    note: str = ""
+    color: AnnotationColor = "yellow"
+    kind: AnnotationKind = "note"
+    rects: list[AnnotationRect] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
+class PaperAnnotationCreateRequest(BaseModel):
+    page: int = Field(..., ge=1)
+    quote: str = ""
+    note: str = ""
+    color: AnnotationColor = "yellow"
+    kind: AnnotationKind = "note"
+    rects: list[AnnotationRect] = Field(default_factory=list)
+
+
+class PaperAnnotationUpdateRequest(BaseModel):
+    quote: str | None = None
+    note: str | None = None
+    color: AnnotationColor | None = None
+    kind: AnnotationKind | None = None
+    rects: list[AnnotationRect] | None = None
+
+
 class PaperChatResponse(BaseModel):
     session_id: str | None = None
     session_title: str | None = None
     answer: str
     anchors: list[Anchor] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
+    context_coverage: ChatContextCoverage | None = None
+    usage: UsageStats | None = None
+    interaction_usage: InteractionUsageStats | None = None
+
+
+class SuggestedQuestionsRequest(BaseModel):
+    force: bool = False
+    provider: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+    use_vision: bool | None = None
+
+
+class SuggestedQuestionsResponse(BaseModel):
+    paper_id: str
+    suggested_questions: list[str] = Field(default_factory=list)
+    cached: bool = False
     usage: UsageStats | None = None
     interaction_usage: InteractionUsageStats | None = None
 
@@ -607,6 +729,7 @@ class PaperReviseRequest(BaseModel):
     base_url: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
+    use_vision: bool | None = None
 
 
 class PaperReviseResponse(BaseModel):
