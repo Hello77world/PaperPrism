@@ -320,6 +320,8 @@ const ANNOTATION_COLORS: Array<{
   swatch: string;
   rectIdle: string;
   rectActive: string;
+  fillIdle: string;
+  fillActive: string;
   badge: string;
   badgeActive: string;
 }> = [
@@ -328,7 +330,9 @@ const ANNOTATION_COLORS: Array<{
     label: '黄色',
     swatch: 'bg-yellow-300 border-amber-400',
     rectIdle: 'bg-yellow-300/25',
-    rectActive: 'bg-yellow-300/38 outline outline-1 outline-amber-400/70',
+    rectActive: 'bg-yellow-300/40',
+    fillIdle: 'rgba(253, 224, 71, 0.28)',
+    fillActive: 'rgba(253, 224, 71, 0.42)',
     badge:
       'bg-amber-100/95 text-amber-800 border-amber-300/90 hover:bg-amber-200 dark:bg-amber-500/25 dark:text-amber-200 dark:border-amber-400/50',
     badgeActive: 'bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300/80',
@@ -337,8 +341,10 @@ const ANNOTATION_COLORS: Array<{
     id: 'green',
     label: '绿色',
     swatch: 'bg-emerald-300 border-emerald-500',
-    rectIdle: 'bg-emerald-300/22',
-    rectActive: 'bg-emerald-300/36 outline outline-1 outline-emerald-500/65',
+    rectIdle: 'bg-emerald-300/25',
+    rectActive: 'bg-emerald-300/40',
+    fillIdle: 'rgba(110, 231, 183, 0.26)',
+    fillActive: 'rgba(110, 231, 183, 0.40)',
     badge:
       'bg-emerald-100/95 text-emerald-800 border-emerald-300/90 hover:bg-emerald-200 dark:bg-emerald-500/25 dark:text-emerald-200 dark:border-emerald-400/50',
     badgeActive: 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-emerald-300/80',
@@ -347,8 +353,10 @@ const ANNOTATION_COLORS: Array<{
     id: 'blue',
     label: '蓝色',
     swatch: 'bg-sky-300 border-sky-500',
-    rectIdle: 'bg-sky-300/22',
-    rectActive: 'bg-sky-300/36 outline outline-1 outline-sky-500/65',
+    rectIdle: 'bg-sky-300/25',
+    rectActive: 'bg-sky-300/40',
+    fillIdle: 'rgba(125, 211, 252, 0.26)',
+    fillActive: 'rgba(125, 211, 252, 0.40)',
     badge:
       'bg-sky-100/95 text-sky-800 border-sky-300/90 hover:bg-sky-200 dark:bg-sky-500/25 dark:text-sky-200 dark:border-sky-400/50',
     badgeActive: 'bg-sky-600 text-white border-sky-700 ring-2 ring-sky-300/80',
@@ -357,8 +365,10 @@ const ANNOTATION_COLORS: Array<{
     id: 'pink',
     label: '粉色',
     swatch: 'bg-rose-300 border-rose-500',
-    rectIdle: 'bg-rose-300/22',
-    rectActive: 'bg-rose-300/36 outline outline-1 outline-rose-400/70',
+    rectIdle: 'bg-rose-300/25',
+    rectActive: 'bg-rose-300/40',
+    fillIdle: 'rgba(253, 164, 175, 0.26)',
+    fillActive: 'rgba(253, 164, 175, 0.40)',
     badge:
       'bg-rose-100/95 text-rose-800 border-rose-300/90 hover:bg-rose-200 dark:bg-rose-500/25 dark:text-rose-200 dark:border-rose-400/50',
     badgeActive: 'bg-rose-600 text-white border-rose-700 ring-2 ring-rose-300/80',
@@ -919,6 +929,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
                       top: `${Math.max(0, Math.min(1, r.y)) * 100}%`,
                       width: `${Math.max(0.005, Math.min(1, r.width)) * 100}%`,
                       height: `${Math.max(0.0055, Math.min(1, r.height)) * 100}%`,
+                      backgroundColor: isActive ? style.fillActive : style.fillIdle,
                     }}
                     title={ann.note.trim() ? ann.note.trim() : ann.quote || '已保存高亮'}
                     className={`pdf-annotation-rect absolute rounded-[2px] transition-colors ${
