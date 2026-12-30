@@ -3,13 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PaperLens — 多学科论文精读工作台</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>PaperPrism — 多学科论文精读工作台</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="apple-touch-icon" href="/logo.png" />
     <meta name="theme-color" content="#4f46e5" />
     <script>
       (function () {
         try {
-          var mode = localStorage.getItem('paperlens_theme_v1') || 'system';
+          var mode = localStorage.getItem('paperprism_theme_v1');
+          if (!mode) {
+            var legacyMode = localStorage.getItem('paperlens_theme_v1');
+            if (legacyMode) {
+              mode = legacyMode;
+              try {
+                localStorage.setItem('paperprism_theme_v1', legacyMode);
+              } catch (e2) {}
+            }
+          }
+          mode = mode || 'system';
           var isDark =
             mode === 'dark' ||
             (mode === 'system' &&
@@ -37,23 +49,12 @@
           opacity: 0.85;
         "
       >
-        <div
-          style="
-            width: 38px;
-            height: 38px;
-            border-radius: 10px;
-            background: linear-gradient(135deg, #4f46e5, #6366f1);
-            color: #ffffff;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            font-size: 16px;
-          "
-        >
-          PL
-        </div>
-        <div style="font-size: 13px; letter-spacing: 0.01em">PaperLens 正在加载...</div>
+        <img
+          src="/logo.png"
+          alt="PaperPrism"
+          style="width: 48px; height: 48px; border-radius: 12px; object-fit: contain;"
+        />
+        <div style="font-size: 13px; letter-spacing: 0.01em">PaperPrism 正在加载...</div>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>

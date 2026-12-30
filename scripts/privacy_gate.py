@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed privacy & data-isolation gate for PaperLens V1.3.
+"""Fail-closed privacy & data-isolation gate for PaperPrism V1.3.
 
 Usage:
   python scripts/privacy_gate.py --mode git
@@ -38,6 +38,7 @@ FORBIDDEN_DIR_SEGMENTS: frozenset[str] = frozenset(
         "logs",
         "_github_refs",
         ".git",
+        ".paperprism_user_data",
         ".paperlens_user_data",
         "__pycache__",
         ".pytest_cache",
@@ -148,7 +149,8 @@ STORAGE_KEY_NAME_WHITELIST_GLOBS: tuple[str, ...] = (
 _DEV_WORKSPACE_TAG = "codex" + "_software"
 _WIN_USERS_REGEX = r"(?i)C:[\\/]+" + "Users" + r"[\\/]+"
 _DEV_WORKSPACE_REGEX = r"(?i)[A-Z]:[\\/]+" + _DEV_WORKSPACE_TAG
-_LOCAL_STORAGE_PROFILE_KEY = "paperlens_llm_" + "profiles_v2"
+_LOCAL_STORAGE_PROFILE_KEY = "paperprism_llm_" + "profiles_v2"
+_LEGACY_LOCAL_STORAGE_PROFILE_KEY = "paperlens_llm_" + "profiles_v2"
 
 
 @dataclass(frozen=True)
@@ -195,7 +197,9 @@ def _build_text_rules() -> list[TextRule]:
         ),
         TextRule(
             name="localstorage_profiles_dump",
-            pattern=re.compile(re.escape(_LOCAL_STORAGE_PROFILE_KEY)),
+            pattern=re.compile(
+                f"{re.escape(_LOCAL_STORAGE_PROFILE_KEY)}|{re.escape(_LEGACY_LOCAL_STORAGE_PROFILE_KEY)}"
+            ),
             allow_in_tests=True,
             allow_in_storage_key_whitelist=True,
         ),
@@ -465,11 +469,11 @@ def _pick_free_port() -> int:
 
 def _locate_smoke_target(base_dir: Path) -> tuple[list[str], Path]:
     """Resolve command and release root directory for smoke testing."""
-    # 1. Direct PaperLens.exe in dir or nested 1 level
-    direct_exe = base_dir / "PaperLens.exe"
+    # 1. Direct PaperPrism.exe in dir or nested 1 level
+    direct_exe = base_dir / "PaperPrism.exe"
     if direct_exe.is_file():
         return [str(direct_exe)], base_dir
-    for child_exe in base_dir.glob("*/PaperLens.exe"):
+    for child_exe in base_dir.glob("*/PaperPrism.exe"):
         if child_exe.is_file():
             return [str(child_exe)], child_exe.parent
 
@@ -482,7 +486,7 @@ def _locate_smoke_target(base_dir: Path) -> tuple[list[str], Path]:
             return [sys.executable, "-B", str(child_py)], child_py.parent
 
     raise FileNotFoundError(
-        f"No PaperLens.exe or desktop_app.py found under smoke-test target: {base_dir}"
+        f"No PaperPrism.exe or desktop_app.py found under smoke-test target: {base_dir}"
     )
 
 
@@ -492,8 +496,8 @@ def run_smoke_test(target: Path) -> list[Finding]:
     if not target.exists():
         return [Finding("SMOKE_ERROR", str(target), "Smoke test target does not exist")]
 
-    with tempfile.TemporaryDirectory(prefix="paperlens_smoke_data_") as tmp_data_str:
-        with tempfile.TemporaryDirectory(prefix="paperlens_smoke_stage_") as tmp_stage_str:
+    with tempfile.TemporaryDirectory(prefix="paperprism_smoke_data_") as tmp_data_str:
+        with tempfile.TemporaryDirectory(prefix="paperprism_smoke_stage_") as tmp_stage_str:
             tmp_data = Path(tmp_data_str)
             tmp_stage = Path(tmp_stage_str)
 
@@ -519,10 +523,12 @@ def run_smoke_test(target: Path) -> list[Finding]:
                 "GEMINI_API_KEY",
                 "OPENAI_API_KEY",
                 "PAPER_APP_DATA_DIR",
+                "PAPERLENS_DATA_DIR",
                 "PAPERLENS_PORTABLE",
+                "PAPERPRISM_PORTABLE",
             ):
                 env.pop(secret_var, None)
-            env["PAPERLENS_DATA_DIR"] = str(tmp_data)
+            env["PAPERPRISM_DATA_DIR"] = str(tmp_data)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
 
             proc = subprocess.Popen(
@@ -586,7 +592,7 @@ def run_smoke_test(target: Path) -> list[Finding]:
                 try:
                     with no_proxy_opener.open(root_url, timeout=2.0) as resp:
                         body = resp.read().decode("utf-8", errors="ignore")
-                        if resp.status != 200 or "PaperLens" not in body:
+                        if resp.status != 200 or "PaperPrism" not in body:
                             findings.append(
                                 Finding("SMOKE_SPA", str(release_dir), f"Root SPA check failed (status={resp.status})")
                             )
@@ -616,17 +622,17 @@ def run_smoke_test(target: Path) -> list[Finding]:
             for rel in deleted:
                 findings.append(Finding("SMOKE_DIR_WRITE", rel, "Unexpected file deleted inside release directory"))
 
-            # Verify isolated PAPERLENS_DATA_DIR actually received DB and desktop log
+            # Verify isolated PAPERPRISM_DATA_DIR actually received DB and desktop log
             if not (tmp_data / "papers.db").is_file():
                 findings.append(
-                    Finding("SMOKE_ISOLATION", str(tmp_data), "papers.db was not created inside PAPERLENS_DATA_DIR")
+                    Finding("SMOKE_ISOLATION", str(tmp_data), "papers.db was not created inside PAPERPRISM_DATA_DIR")
                 )
             if not (tmp_data / "logs" / "desktop.log").is_file():
                 findings.append(
                     Finding(
                         "SMOKE_ISOLATION",
                         str(tmp_data),
-                        "logs/desktop.log was not created inside PAPERLENS_DATA_DIR",
+                        "logs/desktop.log was not created inside PAPERPRISM_DATA_DIR",
                     )
                 )
 
@@ -634,7 +640,7 @@ def run_smoke_test(target: Path) -> list[Finding]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="PaperLens V1.3 Fail-Closed Privacy & Isolation Gate")
+    parser = argparse.ArgumentParser(description="PaperPrism V1.3 Fail-Closed Privacy & Isolation Gate")
     parser.add_argument(
         "--mode",
         choices=("git", "release"),

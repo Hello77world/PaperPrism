@@ -43,19 +43,19 @@ from backend.runtime_paths import (  # noqa: E402
 PROJECT_ROOT = get_app_root()
 LOGS_DIR = get_logs_dir()
 DESKTOP_LOG_PATH = LOGS_DIR / "desktop.log"
-ICON_PATH = get_assets_dir() / "paperlens.ico"
+ICON_PATH = get_assets_dir() / "paperprism.ico"
 FRONTEND_INDEX_PATH = get_frontend_dist_dir() / "index.html"
 WEBVIEW_STORAGE_DIR = get_webview_storage_dir()
 EDGE_PROFILE_DIR = get_edge_profile_dir()
 
-APP_TITLE = "PaperLens — 多学科论文精读工作台"
-APP_TITLE_PREFIX = "PaperLens"
-APP_USER_MODEL_ID = "PaperLens.Desktop.V1.3"
+APP_TITLE = "PaperPrism — 多学科论文精读工作台"
+APP_TITLE_PREFIX = "PaperPrism"
+APP_USER_MODEL_ID = "PaperPrism.Desktop.V1.3"
 APP_VERSION = "1.3.0"
 PREFERRED_HOST = "127.0.0.1"
 PREFERRED_PORT = 8765
 PORT_CANDIDATES: tuple[int, ...] = (8765, 8766, 8767)
-SINGLE_INSTANCE_MUTEX_NAME = r"Local\PaperLensDesktopSingleInstance"
+SINGLE_INSTANCE_MUTEX_NAME = r"Local\PaperPrismDesktopSingleInstance"
 
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
 CF_UNICODETEXT = 13
@@ -163,7 +163,7 @@ def configure_desktop_logging(log_path: Path | None = None) -> logging.Logger:
     if sys.stderr is None:
         sys.stderr = _NullSafeWriter(target_path)  # type: ignore[assignment]
 
-    logger = logging.getLogger("paperlens.desktop")
+    logger = logging.getLogger("paperprism.desktop")
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
@@ -262,8 +262,8 @@ def _release_single_instance_mutex(handle: int | None) -> None:
         pass
 
 
-def _find_paperlens_window_hwnd(title_prefix: str = APP_TITLE_PREFIX) -> int:
-    """Locate a visible PaperLens top-level window by exact title or prefix match via EnumWindows."""
+def _find_paperprism_window_hwnd(title_prefix: str = APP_TITLE_PREFIX) -> int:
+    """Locate a visible PaperPrism top-level window by exact title or prefix match via EnumWindows."""
     if sys.platform != "win32":
         return 0
     try:
@@ -298,12 +298,12 @@ def _find_paperlens_window_hwnd(title_prefix: str = APP_TITLE_PREFIX) -> int:
 
 
 def _try_focus_existing_window() -> bool:
-    """If a PaperLens desktop window is already open, restore and bring it to foreground."""
+    """If a PaperPrism desktop window is already open, restore and bring it to foreground."""
     if sys.platform != "win32":
         return False
     try:
         user32 = ctypes.windll.user32
-        hwnd = _find_paperlens_window_hwnd(APP_TITLE_PREFIX)
+        hwnd = _find_paperprism_window_hwnd(APP_TITLE_PREFIX)
         if hwnd:
             SW_RESTORE = 9
             SW_SHOW = 5
@@ -319,13 +319,13 @@ def _try_focus_existing_window() -> bool:
 
 
 def _apply_win32_window_icon(icon_path: Path | None = None) -> None:
-    """Ensure the Windows window and taskbar icon use our multi-res paperlens.ico."""
-    resolved_icon = icon_path if icon_path is not None else (get_assets_dir() / "paperlens.ico")
+    """Ensure the Windows window and taskbar icon use our multi-res paperprism.ico."""
+    resolved_icon = icon_path if icon_path is not None else (get_assets_dir() / "paperprism.ico")
     if sys.platform != "win32" or not resolved_icon.is_file():
         return
     try:
         user32 = ctypes.windll.user32
-        hwnd = _find_paperlens_window_hwnd(APP_TITLE_PREFIX)
+        hwnd = _find_paperprism_window_hwnd(APP_TITLE_PREFIX)
         if not hwnd:
             return
         IMAGE_ICON = 1
@@ -385,7 +385,7 @@ def _is_windows_dark_mode() -> bool:
         return False
 
 
-def _is_paperlens_healthy(host: str, port: int, timeout: float = 0.6) -> bool:
+def _is_paperprism_healthy(host: str, port: int, timeout: float = 0.6) -> bool:
     """Fast raw-socket HTTP/1.1 health probe avoiding urllib/email/ssl imports and proxy overhead."""
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
@@ -441,12 +441,12 @@ def _pick_free_port(host: str) -> int:
         return int(sock.getsockname()[1])
 
 
-def _find_running_paperlens_port(host: str) -> int | None:
+def _find_running_paperprism_port(host: str) -> int | None:
     for candidate in PORT_CANDIDATES:
         # Fast-skip unbound ports (~0.1ms) to avoid Windows TCP loopback connect timeouts (~600ms each)
         if _is_port_free(host, candidate):
             continue
-        if _is_paperlens_healthy(host, candidate, timeout=0.5):
+        if _is_paperprism_healthy(host, candidate, timeout=0.5):
             return candidate
     return None
 
@@ -577,7 +577,7 @@ def _dpapi_protect(data: bytes) -> bytes:
 
     ok = crypt32.CryptProtectData(
         ctypes.byref(blob_in),
-        "PaperLens.Secrets",
+        "PaperPrism.Secrets",
         None,
         None,
         None,
@@ -771,7 +771,7 @@ class DesktopJsApi:
         return str(result)
 
     def save_text_file(self, filename: str, content: str) -> dict[str, Any]:
-        safe_name = _sanitize_filename(filename, "paperlens-export.md")
+        safe_name = _sanitize_filename(filename, "paperprism-export.md")
         ext = Path(safe_name).suffix or ".md"
         try:
             target = self._prompt_save_path(safe_name, _file_types_for_extension(ext))
@@ -788,7 +788,7 @@ class DesktopJsApi:
 
     def save_base64_file(self, filename: str, data_b64: str, file_type: str = "png") -> dict[str, Any]:
         ext = (file_type or "").strip().lower().lstrip(".") or Path(filename or "").suffix.lstrip(".") or "png"
-        default_name = f"paperlens-diagram.{ext}"
+        default_name = f"paperprism-diagram.{ext}"
         safe_name = _sanitize_filename(filename, default_name)
         if not Path(safe_name).suffix:
             safe_name = f"{safe_name}.{ext}"
@@ -944,7 +944,7 @@ _STARTUP_SPLASH_HTML = """<!doctype html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>PaperLens — 正在启动</title>
+<title>PaperPrism — 正在启动</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -1023,8 +1023,8 @@ _STARTUP_SPLASH_HTML = """<!doctype html>
 </head>
 <body>
   <div class="shell">
-    <div class="logo">PL</div>
-    <div class="title">PaperLens</div>
+    <div class="logo">PP</div>
+    <div class="title">PaperPrism</div>
     <div class="status"><span class="spinner"></span><span>正在启动本地精读工作台...</span></div>
   </div>
 </body>
@@ -1075,7 +1075,7 @@ class EmbeddedBackendServer:
                 self._startup_error = exc
                 self.logger.exception("Uvicorn backend thread terminated with error")
 
-        self._thread = threading.Thread(target=_run, name="paperlens-uvicorn", daemon=True)
+        self._thread = threading.Thread(target=_run, name="paperprism-uvicorn", daemon=True)
         self._thread.start()
 
     def wait_ready(self, ready_timeout: float = 20.0) -> None:
@@ -1086,7 +1086,7 @@ class EmbeddedBackendServer:
                 raise RuntimeError(f"内置后端服务启动异常：{self._startup_error}") from self._startup_error
             server = self._server
             if server is not None and getattr(server, "started", False):
-                if _is_paperlens_healthy(self.host, self.port, timeout=0.5):
+                if _is_paperprism_healthy(self.host, self.port, timeout=0.5):
                     elapsed_ms = (time.monotonic() - self._started_ts) * 1000.0
                     self.logger.info(
                         "Embedded FastAPI server ready at http://%s:%d (%.0f ms)",
@@ -1124,7 +1124,7 @@ def _launch_pywebview_window(
     import webview
 
     storage_dir = get_webview_storage_dir()
-    icon_path = get_assets_dir() / "paperlens.ico"
+    icon_path = get_assets_dir() / "paperprism.ico"
     storage_dir.mkdir(parents=True, exist_ok=True)
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
@@ -1194,7 +1194,7 @@ def _wait_for_handed_off_edge_window(url: str, logger: logging.Logger) -> None:
         hwnd = 0
         probe_deadline = time.monotonic() + 5.0
         while time.monotonic() < probe_deadline:
-            hwnd = _find_paperlens_window_hwnd(APP_TITLE_PREFIX)
+            hwnd = _find_paperprism_window_hwnd(APP_TITLE_PREFIX)
             if hwnd:
                 break
             time.sleep(0.25)
@@ -1207,12 +1207,12 @@ def _wait_for_handed_off_edge_window(url: str, logger: logging.Logger) -> None:
             return
 
     logger.warning(
-        "Edge returned within 2s and no PaperLens window handle was detected; holding backend via dialog."
+        "Edge returned within 2s and no PaperPrism window handle was detected; holding backend via dialog."
     )
     _show_info_box(
-        "PaperLens 正在 Edge 窗口中运行",
+        "PaperPrism 正在 Edge 窗口中运行",
         (
-            f"PaperLens 本地服务已在 {url} 启动，并已交由现有 Microsoft Edge 进程打开窗口。\n\n"
+            f"PaperPrism 本地服务已在 {url} 启动，并已交由现有 Microsoft Edge 进程打开窗口。\n\n"
             "请保持此提示框开启以维持本地后端运行；阅读结束后点击「确定」即可安全停止本地服务。"
         ),
     )
@@ -1299,17 +1299,17 @@ def main(argv: list[str] | None = None) -> int:
     log_path = get_logs_dir() / "desktop.log"
     logger = configure_desktop_logging(log_path)
     _set_windows_app_id()
-    logger.info("Launching PaperLens Desktop App v%s (portable=%s)...", APP_VERSION, is_portable_mode())
+    logger.info("Launching PaperPrism Desktop App v%s (portable=%s)...", APP_VERSION, is_portable_mode())
 
     frontend_index = get_frontend_dist_dir() / "index.html"
     if not frontend_index.is_file():
         msg = (
             "未检测到前端生产构建文件（frontend/dist/index.html）。\n\n"
-            "请先在项目 frontend 目录下运行 npm run build，然后再双击桌面 PaperLens 图标启动。"
+            "请先在项目 frontend 目录下运行 npm run build，然后再双击桌面 PaperPrism 图标启动。"
         )
         logger.error(msg)
         if not args.smoke_server:
-            _show_error_box("PaperLens 缺少前端构建产物", msg)
+            _show_error_box("PaperPrism 缺少前端构建产物", msg)
         return 1
 
     if args.smoke_server:
@@ -1323,15 +1323,15 @@ def main(argv: list[str] | None = None) -> int:
             logger.info("Single-instance mutex already held; attempting to focus existing window.")
             for _ in range(5):
                 if _try_focus_existing_window():
-                    logger.info("Focused existing PaperLens window; exiting duplicate launcher.")
+                    logger.info("Focused existing PaperPrism window; exiting duplicate launcher.")
                     return 0
                 time.sleep(0.2)
 
-        existing_port = _find_running_paperlens_port(PREFERRED_HOST)
+        existing_port = _find_running_paperprism_port(PREFERRED_HOST)
         if existing_port is not None:
-            logger.info("Detected existing PaperLens backend on %s:%d", PREFERRED_HOST, existing_port)
+            logger.info("Detected existing PaperPrism backend on %s:%d", PREFERRED_HOST, existing_port)
             if _try_focus_existing_window():
-                logger.info("Focused existing PaperLens window; exiting duplicate launcher.")
+                logger.info("Focused existing PaperPrism window; exiting duplicate launcher.")
                 return 0
             port = existing_port
         else:
@@ -1364,10 +1364,10 @@ def main(argv: list[str] | None = None) -> int:
             _launch_edge_app_window(app_url, logger)
         return 0
     except Exception as exc:
-        logger.error("Fatal error in PaperLens Desktop App:\n%s", traceback.format_exc())
+        logger.error("Fatal error in PaperPrism Desktop App:\n%s", traceback.format_exc())
         _show_error_box(
-            "PaperLens 启动失败",
-            f"PaperLens 桌面端未能正常启动：\n\n{exc}\n\n详细日志已保存至：\n{log_path}",
+            "PaperPrism 启动失败",
+            f"PaperPrism 桌面端未能正常启动：\n\n{exc}\n\n详细日志已保存至：\n{log_path}",
         )
         return 1
     finally:

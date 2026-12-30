@@ -3015,7 +3015,7 @@ export function PdfViewer({
       {/* Scrollable PDF Pages */}
       <div
         ref={scrollContainerRef}
-        data-paperlens-pdf-area="true"
+        data-paperprism-pdf-area="true"
         onScroll={handleScroll}
         onMouseDown={handleViewportMouseDown}
         onMouseUp={handleViewportMouseUp}

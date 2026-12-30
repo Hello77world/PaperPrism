@@ -11,14 +11,40 @@ import type {
 import { isValidDomainPreset } from './domainProfiles';
 
 const LEGACY_STORAGE_KEY = 'paperlens_llm_settings_v1';
-const PROFILES_STORAGE_KEY = 'paperlens_llm_profiles_v2';
-const DOMAIN_PRESET_STORAGE_KEY = 'paperlens_domain_preset_v1';
-const GRAPH_SETTINGS_STORAGE_KEY = 'paperlens_graph_settings_v1';
-const SHOW_PDF_NOTE_ICONS_STORAGE_KEY = 'paperlens_show_pdf_note_icons_v1';
+const LEGACY_PROFILES_STORAGE_KEY = 'paperlens_llm_profiles_v2';
+const PROFILES_STORAGE_KEY = 'paperprism_llm_profiles_v2';
+const DOMAIN_PRESET_STORAGE_KEY = 'paperprism_domain_preset_v1';
+const LEGACY_DOMAIN_PRESET_STORAGE_KEY = 'paperlens_domain_preset_v1';
+const GRAPH_SETTINGS_STORAGE_KEY = 'paperprism_graph_settings_v1';
+const LEGACY_GRAPH_SETTINGS_STORAGE_KEY = 'paperlens_graph_settings_v1';
+const SHOW_PDF_NOTE_ICONS_STORAGE_KEY = 'paperprism_show_pdf_note_icons_v1';
+const LEGACY_SHOW_PDF_NOTE_ICONS_STORAGE_KEY = 'paperlens_show_pdf_note_icons_v1';
+
+export function readMigratedStorageItem(newKey: string, legacyKey: string): string | null {
+  try {
+    const current = window.localStorage.getItem(newKey);
+    if (current !== null) return current;
+    const legacy = window.localStorage.getItem(legacyKey);
+    if (legacy !== null) {
+      try {
+        window.localStorage.setItem(newKey, legacy);
+      } catch {
+        // Ignore storage write errors
+      }
+      return legacy;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
 
 export function loadShowPdfNoteIcons(): boolean {
   try {
-    const raw = window.localStorage.getItem(SHOW_PDF_NOTE_ICONS_STORAGE_KEY);
+    const raw = readMigratedStorageItem(
+      SHOW_PDF_NOTE_ICONS_STORAGE_KEY,
+      LEGACY_SHOW_PDF_NOTE_ICONS_STORAGE_KEY
+    );
     if (raw === '0' || raw === 'false') return false;
   } catch {
     // Ignore storage errors
@@ -54,7 +80,10 @@ function isValidGraphDensity(v: unknown): v is GraphDensity {
 
 export function loadGraphSettings(): GraphDisplaySettings {
   try {
-    const raw = window.localStorage.getItem(GRAPH_SETTINGS_STORAGE_KEY);
+    const raw = readMigratedStorageItem(
+      GRAPH_SETTINGS_STORAGE_KEY,
+      LEGACY_GRAPH_SETTINGS_STORAGE_KEY
+    );
     if (!raw) return { ...DEFAULT_GRAPH_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<GraphDisplaySettings>;
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_GRAPH_SETTINGS };
@@ -502,7 +531,15 @@ function readLocalStorageRawConfig(): {
   let hadLegacyV1 = false;
   let hadPlaintextKeys = false;
   try {
-    const rawV2 = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+    let rawV2 = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+    let fromLegacyV2 = false;
+    if (!rawV2) {
+      const legacyV2 = window.localStorage.getItem(LEGACY_PROFILES_STORAGE_KEY);
+      if (legacyV2) {
+        rawV2 = legacyV2;
+        fromLegacyV2 = true;
+      }
+    }
     if (rawV2) {
       const parsed = JSON.parse(rawV2) as Partial<StoredLlmConfig>;
       const activeProvider: LlmProvider = isValidProvider(parsed.activeProvider)
@@ -524,7 +561,14 @@ function readLocalStorageRawConfig(): {
           config.profiles.deepseek.apiKey.trim() ||
           config.profiles.openai_compatible.apiKey.trim()
       );
-      if (window.localStorage.getItem(LEGACY_STORAGE_KEY)) {
+      if (fromLegacyV2 && !hasDesktopSecureStorage()) {
+        try {
+          window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(config));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      if (window.localStorage.getItem(LEGACY_STORAGE_KEY) || fromLegacyV2) {
         hadLegacyV1 = true;
       }
       return { config, hadLegacyV1, hadPlaintextKeys };
@@ -652,6 +696,7 @@ export async function hydrateSettingsFromSecureStorage(): Promise<SecureHydratio
             JSON.stringify(stripSensitiveKeys(rawLocal))
           );
           window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+          window.localStorage.removeItem(LEGACY_PROFILES_STORAGE_KEY);
         } catch {
           // Ignore localStorage write errors
         }
@@ -733,6 +778,7 @@ export function saveAllProviderProfiles(config: StoredLlmConfig): void {
       // Desktop mode: NEVER store plaintext apiKey in WebView localStorage
       window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(stripSensitiveKeys(config)));
       window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_PROFILES_STORAGE_KEY);
     } catch {
       // Ignore storage quota errors
     }
@@ -794,6 +840,7 @@ export function clearAllApiKeys(): StoredLlmConfig {
   try {
     window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(cleared));
     window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_PROFILES_STORAGE_KEY);
   } catch {
     // Ignore storage errors
   }
@@ -812,7 +859,10 @@ export function clearAllApiKeys(): StoredLlmConfig {
 
 export function loadDefaultDomainPreset(): DomainPreset {
   try {
-    const raw = window.localStorage.getItem(DOMAIN_PRESET_STORAGE_KEY);
+    const raw = readMigratedStorageItem(
+      DOMAIN_PRESET_STORAGE_KEY,
+      LEGACY_DOMAIN_PRESET_STORAGE_KEY
+    );
     if (isValidDomainPreset(raw)) return raw;
   } catch {
     // Ignore storage errors

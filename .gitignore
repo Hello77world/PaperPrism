@@ -19,7 +19,7 @@ backend/.env
 *.dpapi
 secrets.dpapi
 
-# Build / Packaging / Release Artifacts (keep paperlens.spec tracked)
+# Build / Packaging / Release Artifacts (keep paperprism.spec tracked)
 dist/
 build/
 release/
@@ -29,7 +29,7 @@ out/
 *.zip
 *.7z
 *.lnk
-!paperlens.spec
+!paperprism.spec
 
 # Runtime data, SQLite databases, WebView & portable profiles
 backend/data/
@@ -41,6 +41,7 @@ _github_refs/
 webview_storage/
 edge_app_profile/
 EBWebView/
+.paperprism_user_data/
 .paperlens_user_data/
 portable.flag
 

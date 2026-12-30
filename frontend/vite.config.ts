@@ -16,7 +16,7 @@ function pdfjsStaticAssetsPlugin(): Plugin {
   const assetDirs = ['cmaps', 'standard_fonts'] as const;
 
   return {
-    name: 'paperlens-pdfjs-static-assets',
+    name: 'paperprism-pdfjs-static-assets',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const rawUrl = (String((req as { url?: string }).url || '')).split('?')[0];

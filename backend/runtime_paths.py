@@ -5,12 +5,14 @@ import sys
 import threading
 from pathlib import Path
 
-APP_DIR_NAME = "PaperLens"
+APP_DIR_NAME = "PaperPrism"
+LEGACY_APP_DIR_NAME = "PaperLens"
 PORTABLE_FLAG_NAME = "portable.flag"
-PORTABLE_DATA_DIR_NAME = ".paperlens_user_data"
+PORTABLE_DATA_DIR_NAME = ".paperprism_user_data"
 
 _MIGRATION_LOCK = threading.Lock()
 _MIGRATION_CHECKED = False
+_BRAND_MIGRATION_CHECKED = False
 
 
 def is_frozen() -> bool:
@@ -50,7 +52,7 @@ def get_assets_dir() -> Path:
 
 
 def _get_explicit_env_data_dir() -> Path | None:
-    for env_name in ("PAPERLENS_DATA_DIR", "PAPER_APP_DATA_DIR"):
+    for env_name in ("PAPERPRISM_DATA_DIR", "PAPERLENS_DATA_DIR", "PAPER_APP_DATA_DIR"):
         raw = os.getenv(env_name, "").strip()
         if raw:
             return Path(raw).expanduser().resolve()
@@ -65,7 +67,7 @@ def is_portable_mode() -> bool:
     """Return True when portable isolated mode is active (and not overridden by env data dir)."""
     if _get_explicit_env_data_dir() is not None:
         return False
-    if _is_truthy_env("PAPERLENS_PORTABLE"):
+    if _is_truthy_env("PAPERPRISM_PORTABLE") or _is_truthy_env("PAPERLENS_PORTABLE"):
         return True
     try:
         return (get_executable_dir() / PORTABLE_FLAG_NAME).is_file()
@@ -77,11 +79,11 @@ def get_user_data_dir() -> Path:
     """Resolve the writable user-data directory with strict isolation from app install dir.
 
     Priority:
-      1. ``PAPERLENS_DATA_DIR`` or ``PAPER_APP_DATA_DIR`` environment variable.
-      2. Portable mode (``PAPERLENS_PORTABLE=1`` or ``portable.flag`` beside executable/project root):
-         ``<exec_or_project_dir>/.paperlens_user_data``.
+      1. ``PAPERPRISM_DATA_DIR``, ``PAPERLENS_DATA_DIR``, or ``PAPER_APP_DATA_DIR`` environment variable.
+      2. Portable mode (``PAPERPRISM_PORTABLE=1`` / ``PAPERLENS_PORTABLE=1`` or ``portable.flag`` beside executable/project root):
+         ``<exec_or_project_dir>/.paperprism_user_data``.
       3. Standard per-user OS directory:
-         Windows ``%LOCALAPPDATA%\\PaperLens`` (fallback ``~/.local/share/PaperLens``).
+         Windows ``%LOCALAPPDATA%\\PaperPrism`` (fallback ``~/.local/share/PaperPrism``).
     """
     explicit = _get_explicit_env_data_dir()
     if explicit is not None:
@@ -161,12 +163,125 @@ def _rewrite_migrated_pdf_paths(db_file: Path, legacy_pdfs_dir: Path, new_pdfs_d
         return
 
 
+def _copy_tree_best_effort(src_dir: Path, dst_dir: Path) -> None:
+    """Copy files from src_dir to dst_dir without overwriting existing targets, ignoring locked files."""
+    import shutil
+
+    if not src_dir.is_dir():
+        return
+    for root, _dirs, files in os.walk(src_dir):
+        root_path = Path(root)
+        rel_dir = root_path.relative_to(src_dir)
+        target_subdir = dst_dir / rel_dir
+        try:
+            target_subdir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        for fname in files:
+            src_file = root_path / fname
+            dst_file = target_subdir / fname
+            if dst_file.exists():
+                continue
+            try:
+                shutil.copy2(src_file, dst_file)
+            except OSError:
+                continue
+
+
+def migrate_legacy_paperlens_data_if_needed() -> bool:
+    """One-time non-destructive migration from legacy ``PaperLens`` user data dir into ``PaperPrism``.
+
+    Safety invariants:
+      - NEVER runs when ``PAPERPRISM_DATA_DIR`` / ``PAPERLENS_DATA_DIR`` / ``PAPER_APP_DATA_DIR`` is set.
+      - NEVER runs in portable mode.
+      - NEVER overwrites an existing ``papers.db`` in the target ``PaperPrism`` data dir.
+      - Skips browser cache directories (``webview_storage``, ``edge_app_profile``, ``logs``).
+      - Ignores individual locked files gracefully and NEVER deletes the legacy ``PaperLens`` folder.
+    """
+    global _BRAND_MIGRATION_CHECKED
+    if _get_explicit_env_data_dir() is not None:
+        return False
+    if is_portable_mode():
+        return False
+    if _BRAND_MIGRATION_CHECKED:
+        return False
+
+    with _MIGRATION_LOCK:
+        if _BRAND_MIGRATION_CHECKED:
+            return False
+
+        target_dir = get_user_data_dir()
+        target_db = target_dir / "papers.db"
+        if target_db.exists():
+            _BRAND_MIGRATION_CHECKED = True
+            return False
+
+        legacy_dir = target_dir.parent / LEGACY_APP_DIR_NAME
+        if not legacy_dir.is_dir():
+            _BRAND_MIGRATION_CHECKED = True
+            return False
+
+        try:
+            if legacy_dir.resolve() == target_dir.resolve():
+                _BRAND_MIGRATION_CHECKED = True
+                return False
+        except OSError:
+            return False
+
+        marker_files = ("papers.db", "secrets.dpapi", "user_settings.json", ".env")
+        if not any((legacy_dir / m).is_file() for m in marker_files):
+            _BRAND_MIGRATION_CHECKED = True
+            return False
+
+        try:
+            import shutil
+
+            target_dir.mkdir(parents=True, exist_ok=True)
+            copied_any = False
+
+            for fname in (
+                "papers.db",
+                "papers.db-wal",
+                "papers.db-shm",
+                "secrets.dpapi",
+                "user_settings.json",
+                ".env",
+            ):
+                src_file = legacy_dir / fname
+                dst_file = target_dir / fname
+                if src_file.is_file() and not dst_file.exists():
+                    try:
+                        shutil.copy2(src_file, dst_file)
+                        copied_any = True
+                    except OSError:
+                        continue
+
+            for sub_name in ("pdfs", "figures"):
+                src_sub = legacy_dir / sub_name
+                if src_sub.is_dir():
+                    _copy_tree_best_effort(src_sub, target_dir / sub_name)
+                    copied_any = True
+
+            if target_db.is_file():
+                _rewrite_migrated_pdf_paths(
+                    target_db,
+                    legacy_dir / "pdfs",
+                    target_dir / "pdfs",
+                )
+
+            _BRAND_MIGRATION_CHECKED = True
+            return copied_any
+        except Exception:
+            _BRAND_MIGRATION_CHECKED = True
+            return False
+
+
 def migrate_legacy_dev_data_if_needed() -> bool:
     """One-time non-destructive copy of legacy ``backend/data`` into standard user data dir.
 
     Safety invariants:
       - NEVER runs in frozen mode.
-      - NEVER runs when ``PAPERLENS_DATA_DIR`` / ``PAPER_APP_DATA_DIR`` is set.
+      - NEVER runs when ``PAPERPRISM_DATA_DIR`` / ``PAPERLENS_DATA_DIR`` / ``PAPER_APP_DATA_DIR`` is set.
       - NEVER runs in portable mode.
       - NEVER overwrites an existing ``papers.db`` in the target user data dir.
     """
@@ -230,7 +345,8 @@ def migrate_legacy_dev_data_if_needed() -> bool:
 
 
 def ensure_user_data_dirs() -> None:
-    """Ensure writable runtime directories exist (triggering safe dev migration if applicable)."""
+    """Ensure writable runtime directories exist (triggering safe one-time migration if applicable)."""
+    migrate_legacy_paperlens_data_if_needed()
     migrate_legacy_dev_data_if_needed()
     get_user_data_dir().mkdir(parents=True, exist_ok=True)
     get_pdfs_dir().mkdir(parents=True, exist_ok=True)

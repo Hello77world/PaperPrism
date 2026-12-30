@@ -87,7 +87,7 @@ export function generateBibTeX(detail: BibTeXSourceInput): string {
   });
 
   // Build clean ASCII citation key: <firstAuthorLast><year><firstSignificantWord>
-  const firstAuthor = authors[0] || 'paperlens';
+  const firstAuthor = authors[0] || 'paperprism';
   const lastName = firstAuthor
     .split(/[\s,]+/)
     .filter(Boolean)
@@ -122,7 +122,7 @@ export function generateBibTeX(detail: BibTeXSourceInput): string {
   if (sourceUrl) {
     fields.push(`  url = {${escapeBibTeX(sourceUrl)}}`);
   }
-  fields.push('  note = {Exported by PaperLens}');
+  fields.push('  note = {Exported by PaperPrism}');
 
   return `@${entryType}{${citeKey},\n${fields.join(',\n')}\n}`;
 }
@@ -206,7 +206,7 @@ export function generatePaperMarkdown(
     lines.push('tags: []');
   }
   lines.push(`created: ${escapeYamlString(createdDate)}`);
-  lines.push('generator: PaperLens');
+  lines.push('generator: PaperPrism');
   lines.push('---');
   lines.push('');
 
@@ -395,7 +395,7 @@ export function generatePaperMarkdown(
   lines.push('```');
   lines.push('');
   lines.push('---');
-  lines.push('*由 PaperLens 多学科论文精读工作台自动导出*');
+  lines.push('*由 PaperPrism 多学科论文精读工作台自动导出*');
   return lines.join('\n');
 }
 

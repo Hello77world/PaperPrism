@@ -16,7 +16,6 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
-  GitBranch,
   Info,
   KeyRound,
   LayoutGrid,
@@ -62,6 +61,7 @@ import {
   formatReasoningEffortLabel,
   isEffectiveVisionEnabled,
   PROVIDER_PRESETS,
+  readMigratedStorageItem,
 } from '../lib/settings';
 import type { ThemeMode } from '../lib/theme';
 import { ErrorDiagnosticBanner } from './ErrorDiagnosticBanner';
@@ -112,7 +112,7 @@ interface HomePageProps {
   onChangeTheme: (mode: ThemeMode) => void;
 }
 
-const PAPER_DRAG_MIME = 'application/x-paperlens-paper-id';
+const PAPER_DRAG_MIME = 'application/x-paperprism-paper-id';
 
 const FOLDER_COLOR_DOT: Record<string, string> = {
   slate: 'bg-slate-400',
@@ -127,7 +127,8 @@ type StatusFilter = 'all' | 'analyzing' | 'favorites' | 'analyzed' | 'partial' |
 type SortMode = 'updated' | 'created' | 'title';
 type ViewMode = 'grid' | 'list';
 
-const VIEW_MODE_STORAGE_KEY = 'paperlens_home_view_v1';
+const VIEW_MODE_STORAGE_KEY = 'paperprism_home_view_v1';
+const LEGACY_VIEW_MODE_STORAGE_KEY = 'paperlens_home_view_v1';
 
 const FALLBACK_DEMO_OPTIONS: DemoPaperOption[] = [
   {
@@ -164,7 +165,7 @@ const QUICK_EXAMPLES = [
 
 function loadViewMode(): ViewMode {
   try {
-    const raw = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    const raw = readMigratedStorageItem(VIEW_MODE_STORAGE_KEY, LEGACY_VIEW_MODE_STORAGE_KEY);
     if (raw === 'grid' || raw === 'list') return raw;
   } catch {
     // Ignore storage errors
@@ -1655,11 +1656,13 @@ export function HomePage({
           >
             <Menu className="w-4 h-4" />
           </button>
-          <div className="w-7 h-7 rounded-lg bg-ink-900 dark:bg-indigo-600 text-paper-50 flex items-center justify-center shadow-sm">
-            <GitBranch className="w-3.5 h-3.5" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="PaperPrism"
+            className="w-8 h-8 rounded-lg object-contain shrink-0"
+          />
           <span className="font-serif font-bold text-[15px] tracking-tight text-ink-900 dark:text-slate-100">
-            PaperLens
+            PaperPrism
           </span>
         </div>
 
@@ -2170,8 +2173,12 @@ export function HomePage({
                 <div className="max-w-lg w-full rounded-2xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-5">
                   <div className="space-y-1.5">
                     <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/30 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
-                      <Sparkles className="w-3 h-3" />
-                      <span>欢迎使用 PaperLens 多学科科研工作台</span>
+                      <img
+                        src="/logo.png"
+                        alt="PaperPrism"
+                        className="w-4 h-4 rounded object-contain shrink-0"
+                      />
+                      <span>欢迎使用 PaperPrism 多学科科研工作台</span>
                     </div>
                     <h3 className="font-serif text-lg font-semibold text-ink-900 dark:text-slate-100">
                       本地文库尚空，3 步开启结构化论文精读

@@ -7,7 +7,6 @@ import {
   Coins,
   Download,
   FileText,
-  Home,
   Library,
   Loader2,
   Quote,
@@ -215,10 +214,14 @@ export function TopBar({
         <button
           type="button"
           onClick={onGoHome}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-white transition-colors shrink-0"
-          title="返回聚合首页"
+          className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-white transition-colors shrink-0"
+          title="返回 PaperPrism 首页"
         >
-          <Home className="w-3.5 h-3.5" />
+          <img
+            src="/logo.png"
+            alt="PaperPrism"
+            className="w-5 h-5 rounded object-contain shrink-0"
+          />
           <span className={stageState.running ? 'hidden xl:inline' : 'hidden sm:inline'}>首页</span>
         </button>
 

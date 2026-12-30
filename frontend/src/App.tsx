@@ -91,6 +91,7 @@ import {
   loadDefaultDomainPreset,
   loadGraphSettings,
   loadLlmSettings,
+  readMigratedStorageItem,
   saveDefaultDomainPreset,
   saveGraphSettings,
   saveLlmSettings,
@@ -180,14 +181,18 @@ const INITIAL_STAGE: AnalysisStageState = {
 };
 
 const EMPTY_PARTIAL: PartialPaperAnalysis = {};
-const AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperlens_auto_analyze_multi_v1';
-const PDF_COLLAPSED_STORAGE_KEY = 'paperlens_pdf_collapsed';
-const SUMMARY_COLLAPSED_STORAGE_KEY = 'paperlens_summary_collapsed';
-const LAST_PAGE_STORAGE_PREFIX = 'paperlens_last_page_';
+const AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperprism_auto_analyze_multi_v1';
+const LEGACY_AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperlens_auto_analyze_multi_v1';
+const PDF_COLLAPSED_STORAGE_KEY = 'paperprism_pdf_collapsed';
+const LEGACY_PDF_COLLAPSED_STORAGE_KEY = 'paperlens_pdf_collapsed';
+const SUMMARY_COLLAPSED_STORAGE_KEY = 'paperprism_summary_collapsed';
+const LEGACY_SUMMARY_COLLAPSED_STORAGE_KEY = 'paperlens_summary_collapsed';
+const LAST_PAGE_STORAGE_PREFIX = 'paperprism_last_page_';
+const LEGACY_LAST_PAGE_STORAGE_PREFIX = 'paperlens_last_page_';
 
-function loadBoolPref(key: string, defaultVal = false): boolean {
+function loadBoolPref(key: string, legacyKey: string, defaultVal = false): boolean {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = readMigratedStorageItem(key, legacyKey);
     if (raw === '1' || raw === 'true') return true;
     if (raw === '0' || raw === 'false') return false;
   } catch {
@@ -206,7 +211,10 @@ function saveBoolPref(key: string, val: boolean): void {
 
 function loadPaperLastPage(paperId: string): number {
   try {
-    const raw = window.localStorage.getItem(`${LAST_PAGE_STORAGE_PREFIX}${paperId}`);
+    const raw = readMigratedStorageItem(
+      `${LAST_PAGE_STORAGE_PREFIX}${paperId}`,
+      `${LEGACY_LAST_PAGE_STORAGE_PREFIX}${paperId}`
+    );
     if (!raw) return 1;
     const parsed = Number.parseInt(raw, 10);
     if (Number.isFinite(parsed) && parsed >= 1) return parsed;
@@ -225,13 +233,14 @@ function savePaperLastPage(paperId: string, page: number): void {
   }
 }
 
-const LAYOUT_STORAGE_KEY = 'paperlens_pane_layout_v1';
+const LAYOUT_STORAGE_KEY = 'paperprism_pane_layout_v1';
+const LEGACY_LAYOUT_STORAGE_KEY = 'paperlens_pane_layout_v1';
 const DEFAULT_PDF_WIDTH_PCT = 43;
 const DEFAULT_DRAWER_WIDTH_PX = 310;
 
 function loadLayoutPrefs(): { pdfWidthPct: number; drawerWidth: number } {
   try {
-    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    const raw = readMigratedStorageItem(LAYOUT_STORAGE_KEY, LEGACY_LAYOUT_STORAGE_KEY);
     if (!raw) {
       return { pdfWidthPct: DEFAULT_PDF_WIDTH_PCT, drawerWidth: DEFAULT_DRAWER_WIDTH_PX };
     }
@@ -272,7 +281,10 @@ export default function App() {
   const [importSurveyMode, setImportSurveyMode] = useState(false);
   const [autoAnalyzeMulti, setAutoAnalyzeMulti] = useState<boolean>(() => {
     try {
-      const raw = window.localStorage.getItem(AUTO_ANALYZE_MULTI_STORAGE_KEY);
+      const raw = readMigratedStorageItem(
+        AUTO_ANALYZE_MULTI_STORAGE_KEY,
+        LEGACY_AUTO_ANALYZE_MULTI_STORAGE_KEY
+      );
       return raw === null ? true : raw === '1';
     } catch {
       return true;
@@ -307,10 +319,10 @@ export default function App() {
   >({});
   const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat' | 'annotations'>('reading');
   const [pdfCollapsed, setPdfCollapsed] = useState<boolean>(() =>
-    loadBoolPref(PDF_COLLAPSED_STORAGE_KEY, false)
+    loadBoolPref(PDF_COLLAPSED_STORAGE_KEY, LEGACY_PDF_COLLAPSED_STORAGE_KEY, false)
   );
   const [summaryCollapsed, setSummaryCollapsed] = useState<boolean>(() =>
-    loadBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, false)
+    loadBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, LEGACY_SUMMARY_COLLAPSED_STORAGE_KEY, false)
   );
   const [pendingSnipImage, setPendingSnipImage] = useState<PendingSnipImage | null>(null);
   const [annotations, setAnnotations] = useState<PaperAnnotation[]>([]);

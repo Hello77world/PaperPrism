@@ -18,16 +18,16 @@ $FrontendIndex = Join-Path $RootDir "frontend\dist\index.html"
 $PrivacyGate = Join-Path $RootDir "scripts\privacy_gate.py"
 $BuildDir = Join-Path $RootDir "build"
 $StageRoot = Join-Path $BuildDir "portable_source_stage"
-$BundleFolderName = "PaperLens-v$Version-source"
+$BundleFolderName = "PaperPrism-v$Version-source"
 $StageDir = Join-Path $StageRoot $BundleFolderName
 $ReleaseDir = Join-Path $RootDir "release"
-$ZipName = "PaperLens-v$Version-source-bundle.zip"
+$ZipName = "PaperPrism-v$Version-source-bundle.zip"
 $ZipPath = Join-Path $ReleaseDir $ZipName
 $ChecksumsPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
 
 function Update-ReleaseChecksums {
     param([string]$Dir, [string]$OutFile)
-    $zips = Get-ChildItem -Path $Dir -Filter "PaperLens-*.zip" -File | Sort-Object Name
+    $zips = Get-ChildItem -Path $Dir -Filter "PaperPrism-*.zip" -File | Sort-Object Name
     $lines = @()
     foreach ($z in $zips) {
         $hash = (Get-FileHash -Path $z.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -72,7 +72,7 @@ function Copy-WhitelistedPythonDir {
     }
 }
 
-Write-Host "[PaperLens] === Clean Portable Source Bundle Builder (v$Version) ===" -ForegroundColor Cyan
+Write-Host "[PaperPrism] === Clean Portable Source Bundle Builder (v$Version) ===" -ForegroundColor Cyan
 
 # 1. Frontend build
 if (-not $SkipFrontendBuild) {
@@ -106,7 +106,7 @@ foreach ($rootFile in @(
     "README.md",
     "start.ps1",
     ".gitignore",
-    "paperlens.spec"
+    "paperprism.spec"
 )) {
     Copy-WhitelistedFile -RelPath $rootFile
 }
@@ -161,7 +161,7 @@ Copy-Item -Path (Join-Path $DistSrc "*") -Destination $DistDst -Recurse -Force
 Write-Host "[3/5] Running fail-closed privacy gate (--mode release)..." -ForegroundColor Cyan
 & $VenvPython $PrivacyGate --mode release $StageDir
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "[PaperLens] 隐私门禁失败！立即删除临时产物并中止。" -ForegroundColor Red
+    Write-Host "[PaperPrism] 隐私门禁失败！立即删除临时产物并中止。" -ForegroundColor Red
     Remove-IfExists $StageRoot
     exit 1
 }
@@ -171,7 +171,7 @@ if (-not $SkipSmokeTest) {
     Write-Host "[4/5] Running isolated startup smoke test (--smoke-test)..." -ForegroundColor Cyan
     & $VenvPython $PrivacyGate --smoke-test $StageDir
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[PaperLens] 隔离冒烟校验失败！立即删除临时产物并中止。" -ForegroundColor Red
+        Write-Host "[PaperPrism] 隔离冒烟校验失败！立即删除临时产物并中止。" -ForegroundColor Red
         Remove-IfExists $StageRoot
         exit 1
     }
@@ -192,7 +192,7 @@ Remove-IfExists $ZipPath
 
 & $VenvPython $PrivacyGate --mode release $ZipPath
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "[PaperLens] ZIP 压缩包隐私复检失败！立即删除产物并中止。" -ForegroundColor Red
+    Write-Host "[PaperPrism] ZIP 压缩包隐私复检失败！立即删除产物并中止。" -ForegroundColor Red
     Remove-IfExists $ZipPath
     Remove-IfExists $StageRoot
     exit 1
@@ -205,7 +205,7 @@ $ZipSizeMB = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
 $ZipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
 Write-Host ""
-Write-Host "[PaperLens] Clean source bundle built & verified successfully!" -ForegroundColor Green
+Write-Host "[PaperPrism] Clean source bundle built & verified successfully!" -ForegroundColor Green
 Write-Host "  Archive  : $ZipPath ($ZipSizeMB MB)" -ForegroundColor White
 Write-Host "  SHA256   : $ZipHash" -ForegroundColor Gray
 Write-Host "  Checksum : $ChecksumsPath" -ForegroundColor Gray

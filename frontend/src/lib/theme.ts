@@ -2,12 +2,24 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-const THEME_STORAGE_KEY = 'paperlens_theme_v1';
-const THEME_EVENT_NAME = 'paperlens-theme-change';
+const THEME_STORAGE_KEY = 'paperprism_theme_v1';
+const LEGACY_THEME_STORAGE_KEY = 'paperlens_theme_v1';
+const THEME_EVENT_NAME = 'paperprism-theme-change';
 
 export function loadThemeMode(): ThemeMode {
   try {
-    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
+    let raw = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === null) {
+      const legacy = window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
+      if (legacy !== null) {
+        raw = legacy;
+        try {
+          window.localStorage.setItem(THEME_STORAGE_KEY, legacy);
+        } catch {
+          // Ignore storage write errors
+        }
+      }
+    }
     if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
   } catch {
     // Ignore storage access errors

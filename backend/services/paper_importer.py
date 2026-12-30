@@ -34,7 +34,7 @@ from backend.services.diagnostics import (
 MAX_PDF_BYTES = 80 * 1024 * 1024  # 80 MB
 MAX_REDIRECTS = 5
 
-_USER_AGENT = "PaperLens/1.2 (Academic Paper Reader; mailto:paperlens-local@example.invalid)"
+_USER_AGENT = "PaperPrism/1.3 (Academic Paper Reader; mailto:paperprism-local@example.invalid)"
 
 _ARXIV_BARE_NEW_RE = re.compile(r"^\d{4}\.\d{4,5}(?:v\d+)?$", re.IGNORECASE)
 _ARXIV_BARE_OLD_RE = re.compile(r"^[a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?$")

@@ -526,7 +526,7 @@ def generate_demo_pdf_bytes() -> bytes:
             {
                 "title": "Gated Sparse-Context Attention: Efficient Long-Sequence Modeling via Adaptive Token Routing",
                 "author": "Lin Chen, Wei Zhang, Maya Patel",
-                "subject": f"PaperLens Demo {DEMO_VERSION}",
+                "subject": f"PaperPrism Demo {DEMO_VERSION}",
             }
         )
         return doc.tobytes()
@@ -1241,7 +1241,7 @@ def generate_biomed_demo_pdf_bytes() -> bytes:
             {
                 "title": "Targeted Anti-IL-23R Antibody (Zelizumab) in Moderate-to-Severe Ulcerative Colitis: A Phase III Randomized Double-Blind Placebo-Controlled Trial (RELIEF-UC)",
                 "author": "Elena Rostova, Kenji Takahashi, Hao Lin",
-                "subject": f"PaperLens Biomed Demo {DEMO_VERSION}",
+                "subject": f"PaperPrism Biomed Demo {DEMO_VERSION}",
             }
         )
         return doc.tobytes()
@@ -1862,7 +1862,7 @@ def generate_econ_demo_pdf_bytes() -> bytes:
             {
                 "title": "Digital Public Procurement and Small-Firm Credit Access: Quasi-Experimental Evidence from Municipal E-Bidding Reforms",
                 "author": "Clara Vance, Ming-Chao Zhou, David Okafor",
-                "subject": f"PaperLens Econ Demo {DEMO_VERSION}",
+                "subject": f"PaperPrism Econ Demo {DEMO_VERSION}",
             }
         )
         return doc.tobytes()

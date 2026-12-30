@@ -13,21 +13,21 @@ $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $VenvPython = Join-Path $RootDir "backend\.venv\Scripts\python.exe"
 $FrontendDir = Join-Path $RootDir "frontend"
 $FrontendIndex = Join-Path $RootDir "frontend\dist\index.html"
-$IconPath = Join-Path $RootDir "assets\paperlens.ico"
-$SpecPath = Join-Path $RootDir "paperlens.spec"
+$IconPath = Join-Path $RootDir "assets\paperprism.ico"
+$SpecPath = Join-Path $RootDir "paperprism.spec"
 $PrivacyGate = Join-Path $RootDir "scripts\privacy_gate.py"
 $BuildDir = Join-Path $RootDir "build"
-$DistAppDir = Join-Path $RootDir "dist\PaperLens"
+$DistAppDir = Join-Path $RootDir "dist\PaperPrism"
 $StageRoot = Join-Path $BuildDir "release_stage"
-$StageDir = Join-Path $StageRoot "PaperLens"
+$StageDir = Join-Path $StageRoot "PaperPrism"
 $ReleaseDir = Join-Path $RootDir "release"
-$ZipName = "PaperLens-v$Version-win64-standalone.zip"
+$ZipName = "PaperPrism-v$Version-win64-standalone.zip"
 $ZipPath = Join-Path $ReleaseDir $ZipName
 $ChecksumsPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
 
 function Update-ReleaseChecksums {
     param([string]$Dir, [string]$OutFile)
-    $zips = Get-ChildItem -Path $Dir -Filter "PaperLens-*.zip" -File | Sort-Object Name
+    $zips = Get-ChildItem -Path $Dir -Filter "PaperPrism-*.zip" -File | Sort-Object Name
     $lines = @()
     foreach ($z in $zips) {
         $hash = (Get-FileHash -Path $z.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -43,7 +43,7 @@ function Remove-IfExists {
     }
 }
 
-Write-Host "[PaperLens] === Standalone Windows Release Builder (v$Version) ===" -ForegroundColor Cyan
+Write-Host "[PaperPrism] === Standalone Windows Release Builder (v$Version) ===" -ForegroundColor Cyan
 
 if (-not (Test-Path $VenvPython)) {
     throw "未找到后端虚拟环境 Python: $VenvPython。请先初始化 backend\.venv。"
@@ -80,7 +80,7 @@ if (-not (Test-Path $FrontendIndex)) {
 }
 
 if (-not (Test-Path $IconPath)) {
-    Write-Host "[PaperLens] Generating missing icon assets\paperlens.ico..." -ForegroundColor Yellow
+    Write-Host "[PaperPrism] Generating missing icon assets\paperprism.ico..." -ForegroundColor Yellow
     & $VenvPython (Join-Path $RootDir "backend\scripts\generate_icon.py")
     if ($LASTEXITCODE -ne 0) {
         throw "生成应用图标失败。"
@@ -92,13 +92,13 @@ Write-Host "[3/7] Checking PyInstaller in backend\.venv..." -ForegroundColor Cya
 & $VenvPython -c "import PyInstaller" 2>$null
 if ($LASTEXITCODE -ne 0) {
     if ($InstallPyInstaller) {
-        Write-Host "[PaperLens] Installing PyInstaller into backend\.venv..." -ForegroundColor Yellow
+        Write-Host "[PaperPrism] Installing PyInstaller into backend\.venv..." -ForegroundColor Yellow
         & $VenvPython -m pip install pyinstaller
         if ($LASTEXITCODE -ne 0) {
             throw "PyInstaller 自动安装失败。"
         }
     } else {
-        Write-Host "[PaperLens] 未检测到 PyInstaller。" -ForegroundColor Red
+        Write-Host "[PaperPrism] 未检测到 PyInstaller。" -ForegroundColor Red
         Write-Host "  请使用以下任一方式后重试：" -ForegroundColor Yellow
         Write-Host "    1) 重新运行并附加 -InstallPyInstaller 参数：" -ForegroundColor White
         Write-Host "       .\scripts\build_release.ps1 -InstallPyInstaller" -ForegroundColor Gray
@@ -109,7 +109,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # 4. Run PyInstaller build
-Write-Host "[4/7] Running PyInstaller with paperlens.spec..." -ForegroundColor Cyan
+Write-Host "[4/7] Running PyInstaller with paperprism.spec..." -ForegroundColor Cyan
 Remove-IfExists $DistAppDir
 Remove-IfExists $StageRoot
 
@@ -123,7 +123,7 @@ try {
     Pop-Location
 }
 
-$BuiltExe = Join-Path $DistAppDir "PaperLens.exe"
+$BuiltExe = Join-Path $DistAppDir "PaperPrism.exe"
 if (-not (Test-Path $BuiltExe)) {
     throw "未生成预期可执行文件: $BuiltExe。"
 }
@@ -139,7 +139,7 @@ Copy-Item -Path (Join-Path $RootDir "create_shortcut.ps1") -Destination (Join-Pa
 Write-Host "[6/7] Running fail-closed privacy gate (--mode release)..." -ForegroundColor Cyan
 & $VenvPython $PrivacyGate --mode release $StageDir
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "[PaperLens] 隐私门禁失败！立即清理产物并中止。" -ForegroundColor Red
+    Write-Host "[PaperPrism] 隐私门禁失败！立即清理产物并中止。" -ForegroundColor Red
     Remove-IfExists $StageRoot
     Remove-IfExists $DistAppDir
     exit 1
@@ -147,9 +147,9 @@ if ($LASTEXITCODE -ne 0) {
 
 if (-not $SkipSmokeTest) {
     Write-Host "[6b/7] Running isolated runtime smoke test (--smoke-test)..." -ForegroundColor Cyan
-    & $VenvPython $PrivacyGate --smoke-test (Join-Path $StageDir "PaperLens.exe")
+    & $VenvPython $PrivacyGate --smoke-test (Join-Path $StageDir "PaperPrism.exe")
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[PaperLens] 隔离冒烟校验失败！立即清理产物并中止。" -ForegroundColor Red
+        Write-Host "[PaperPrism] 隔离冒烟校验失败！立即清理产物并中止。" -ForegroundColor Red
         Remove-IfExists $StageRoot
         Remove-IfExists $DistAppDir
         exit 1
@@ -171,7 +171,7 @@ Remove-IfExists $ZipPath
 
 & $VenvPython $PrivacyGate --mode release $ZipPath
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "[PaperLens] ZIP 压缩包隐私复检失败！立即删除产物并中止。" -ForegroundColor Red
+    Write-Host "[PaperPrism] ZIP 压缩包隐私复检失败！立即删除产物并中止。" -ForegroundColor Red
     Remove-IfExists $ZipPath
     Remove-IfExists $StageRoot
     exit 1
@@ -184,7 +184,7 @@ $ZipSizeMB = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
 $ZipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
 Write-Host ""
-Write-Host "[PaperLens] Standalone Windows release built & verified successfully!" -ForegroundColor Green
+Write-Host "[PaperPrism] Standalone Windows release built & verified successfully!" -ForegroundColor Green
 Write-Host "  Archive  : $ZipPath ($ZipSizeMB MB)" -ForegroundColor White
 Write-Host "  SHA256   : $ZipHash" -ForegroundColor Gray
 Write-Host "  Checksum : $ChecksumsPath" -ForegroundColor Gray

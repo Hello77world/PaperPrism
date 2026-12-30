@@ -63,7 +63,7 @@ export function buildNetworkDiagnostic(err?: unknown): ErrorDiagnostic {
       '本地端口被占用，或桌面/开发代理连接中断',
     ],
     solutions: [
-      '请重新双击桌面 PaperLens 快捷方式启动，或确认开发模式已运行 start.ps1',
+      '请重新双击桌面 PaperPrism 快捷方式启动，或确认开发模式已运行 start.ps1',
       `查看项目根目录 logs/desktop.log 或 logs/backend.log，或访问 ${originHint}/api/health 验证服务是否存活`,
     ],
     retryable: true,

@@ -1907,8 +1907,12 @@ export function PaperChatPanel({
                 <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-paper-100/90 dark:border-slate-800/80">
                   <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                     <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink-500 dark:text-slate-400 shrink-0">
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-500/85 dark:text-indigo-400" />
-                      <span>PaperLens 精读助手</span>
+                      <img
+                        src="/logo.png"
+                        alt="PaperPrism"
+                        className="w-4 h-4 rounded object-contain shrink-0"
+                      />
+                      <span>PaperPrism 精读助手</span>
                     </span>
                     {msg.contextCoverage && msg.contextCoverage.total_pages > 0 && (() => {
                       const badge = formatCoverageBadge(msg.contextCoverage);

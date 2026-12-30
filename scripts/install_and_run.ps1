@@ -21,7 +21,7 @@ $RequirementsFile = Join-Path $RootDir "backend\requirements.txt"
 $VenvDir = Join-Path $RootDir "backend\.venv"
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 $VenvPythonw = Join-Path $VenvDir "Scripts\pythonw.exe"
-$InstalledMarker = Join-Path $VenvDir ".paperlens_deps_installed"
+$InstalledMarker = Join-Path $VenvDir ".paperprism_deps_installed"
 
 function Find-SystemPython {
     $candidates = @(
@@ -47,12 +47,12 @@ function Find-SystemPython {
 
 Write-Host ""
 Write-Host "  ======================================================" -ForegroundColor DarkCyan
-Write-Host "    PaperLens V1.2 — 一键初始化与桌面端启动脚本" -ForegroundColor Cyan
+Write-Host "    PaperPrism V1.3 — 一键初始化与桌面端启动脚本" -ForegroundColor Cyan
 Write-Host "  ======================================================" -ForegroundColor DarkCyan
 Write-Host ""
 
 if (-not (Test-Path $DesktopScript)) {
-    throw "未找到 desktop_app.py，请在 PaperLens 解压目录内运行本脚本。"
+    throw "未找到 desktop_app.py，请在 PaperPrism 解压目录内运行本脚本。"
 }
 if (-not (Test-Path $FrontendIndex)) {
     throw "未找到前端生产构建文件 (frontend\dist\index.html)，分发包可能不完整。"
@@ -83,7 +83,7 @@ if (-not $needInstall) {
 }
 
 if ($needInstall) {
-    Write-Host "[2/3] 正在安装 PaperLens 依赖（首次约需 1-2 分钟）..." -ForegroundColor Cyan
+    Write-Host "[2/3] 正在安装 PaperPrism 依赖（首次约需 1-2 分钟）..." -ForegroundColor Cyan
     & $VenvPython -m pip install --upgrade pip
     $pipArgs = @("-m", "pip", "install", "-r", $RequirementsFile)
     if ($PipMirror) {
@@ -105,7 +105,7 @@ if ($Portable) {
     if (-not (Test-Path $flagPath)) {
         New-Item -ItemType File -Path $flagPath -Force | Out-Null
     }
-    Write-Host "[PaperLens] 已启用便携隔离模式：个人数据将保存在 $RootDir\.paperlens_user_data" -ForegroundColor Yellow
+    Write-Host "[PaperPrism] 已启用便携隔离模式：个人数据将保存在 $RootDir\.paperprism_user_data" -ForegroundColor Yellow
 }
 
 if ($CreateShortcut) {
@@ -115,16 +115,16 @@ if ($CreateShortcut) {
     }
 }
 
-# 4. Launch PaperLens Desktop App silently (no console window)
+# 4. Launch PaperPrism Desktop App silently (no console window)
 if ($NoLaunch) {
     Write-Host "[3/3] 初始化完成（已指定 -NoLaunch，未自动启动窗口）。" -ForegroundColor Green
     exit 0
 }
 
-Write-Host "[3/3] 正在启动 PaperLens 桌面端（个人数据将隔离保存于用户目录，绝不污染软件目录）..." -ForegroundColor Cyan
+Write-Host "[3/3] 正在启动 PaperPrism 桌面端（个人数据将隔离保存于用户目录，绝不污染软件目录）..." -ForegroundColor Cyan
 if (Test-Path $VenvPythonw) {
     Start-Process -FilePath $VenvPythonw -ArgumentList "`"$DesktopScript`"" -WorkingDirectory $RootDir
 } else {
     Start-Process -FilePath $VenvPython -ArgumentList "`"$DesktopScript`"" -WorkingDirectory $RootDir -WindowStyle Hidden
 }
-Write-Host "[PaperLens] 启动指令已发送，请稍候桌面窗口打开。" -ForegroundColor Green
+Write-Host "[PaperPrism] 启动指令已发送，请稍候桌面窗口打开。" -ForegroundColor Green

@@ -14,7 +14,7 @@ $FrontendLog = Join-Path $LogsDir "frontend.log"
 
 if (-not $FrontendOnly) {
     if (-not (Test-Path $BackendPython)) {
-        Write-Host "[PaperLens] Creating Python virtual environment and installing backend dependencies..." -ForegroundColor Cyan
+        Write-Host "[PaperPrism] Creating Python virtual environment and installing backend dependencies..." -ForegroundColor Cyan
         python -m venv (Join-Path $RootDir "backend\.venv")
         & $BackendPython -m pip install -r (Join-Path $RootDir "backend\requirements.txt")
     }
@@ -22,7 +22,7 @@ if (-not $FrontendOnly) {
 
 if (-not $BackendOnly) {
     if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
-        Write-Host "[PaperLens] Installing frontend npm dependencies..." -ForegroundColor Cyan
+        Write-Host "[PaperPrism] Installing frontend npm dependencies..." -ForegroundColor Cyan
         Push-Location $FrontendDir
         try {
             npm install
@@ -33,7 +33,7 @@ if (-not $BackendOnly) {
 }
 
 if ($BackendOnly) {
-    Write-Host "[PaperLens] Starting FastAPI backend on http://127.0.0.1:8000 ..." -ForegroundColor Green
+    Write-Host "[PaperPrism] Starting FastAPI backend on http://127.0.0.1:8000 ..." -ForegroundColor Green
     Push-Location $RootDir
     try {
         & $BackendPython -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
@@ -44,7 +44,7 @@ if ($BackendOnly) {
 }
 
 if ($FrontendOnly) {
-    Write-Host "[PaperLens] Starting Vite frontend on http://localhost:5173 ..." -ForegroundColor Green
+    Write-Host "[PaperPrism] Starting Vite frontend on http://localhost:5173 ..." -ForegroundColor Green
     Push-Location $FrontendDir
     try {
         npm run dev
@@ -119,7 +119,7 @@ $backendProc = $null
 $frontendProc = $null
 
 Write-Host ""
-Write-Host "  PaperLens - Starting backend and frontend in single-window mode..." -ForegroundColor Cyan
+Write-Host "  PaperPrism - Starting backend and frontend in single-window mode..." -ForegroundColor Cyan
 
 try {
     $backendCmd = "cd /d `"$RootDir`" && `"$BackendPython`" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --ws none --reload > `"$BackendLog`" 2>&1"
@@ -134,12 +134,12 @@ try {
 
     while ((Get-Date) -lt $deadline -and (-not $backendReady -or -not $frontendReady)) {
         if ($backendProc.HasExited) {
-            Write-Host "[PaperLens] Backend exited unexpectedly! Recent log:" -ForegroundColor Red
+            Write-Host "[PaperPrism] Backend exited unexpectedly! Recent log:" -ForegroundColor Red
             Get-Content -Path $BackendLog -Tail 25 -ErrorAction SilentlyContinue
             throw "Backend startup failed."
         }
         if ($frontendProc.HasExited) {
-            Write-Host "[PaperLens] Frontend exited unexpectedly! Recent log:" -ForegroundColor Red
+            Write-Host "[PaperPrism] Frontend exited unexpectedly! Recent log:" -ForegroundColor Red
             Get-Content -Path $FrontendLog -Tail 25 -ErrorAction SilentlyContinue
             throw "Frontend startup failed."
         }
@@ -155,13 +155,13 @@ try {
     }
 
     if (-not $backendReady -or -not $frontendReady) {
-        Write-Host "[PaperLens] Timed out waiting for services (BackendReady=$backendReady, FrontendReady=$frontendReady)." -ForegroundColor Yellow
+        Write-Host "[PaperPrism] Timed out waiting for services (BackendReady=$backendReady, FrontendReady=$frontendReady)." -ForegroundColor Yellow
         Write-Host "  Check logs: $BackendLog / $FrontendLog" -ForegroundColor Yellow
     }
 
     Write-Host ""
     Write-Host "  ============================================================" -ForegroundColor DarkCyan
-    Write-Host "    PaperLens Deep Learning Paper Workbench is Running" -ForegroundColor Green
+    Write-Host "    PaperPrism Academic Paper Workbench is Running" -ForegroundColor Green
     Write-Host "  ============================================================" -ForegroundColor DarkCyan
     Write-Host "    Frontend  : http://localhost:5173" -ForegroundColor White
     Write-Host "    Backend   : http://127.0.0.1:8000  (Docs: /docs)" -ForegroundColor White
@@ -179,15 +179,15 @@ try {
     }
 
     if ($backendProc.HasExited) {
-        Write-Host "[PaperLens] Backend stopped unexpectedly. Check $BackendLog" -ForegroundColor Red
+        Write-Host "[PaperPrism] Backend stopped unexpectedly. Check $BackendLog" -ForegroundColor Red
     }
     if ($frontendProc.HasExited) {
-        Write-Host "[PaperLens] Frontend stopped unexpectedly. Check $FrontendLog" -ForegroundColor Red
+        Write-Host "[PaperPrism] Frontend stopped unexpectedly. Check $FrontendLog" -ForegroundColor Red
     }
 } finally {
     Write-Host ""
-    Write-Host "[PaperLens] Stopping backend and frontend services..." -ForegroundColor Yellow
+    Write-Host "[PaperPrism] Stopping backend and frontend services..." -ForegroundColor Yellow
     Stop-ProcessTree -Proc $frontendProc
     Stop-ProcessTree -Proc $backendProc
-    Write-Host "[PaperLens] All services stopped cleanly." -ForegroundColor Green
+    Write-Host "[PaperPrism] All services stopped cleanly." -ForegroundColor Green
 }

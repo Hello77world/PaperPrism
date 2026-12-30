@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for PaperLens V1.3 Windows standalone desktop bundle.
+"""PyInstaller spec for PaperPrism V1.3 Windows standalone desktop bundle.
 
 Security invariants:
   - Bundles ONLY read-only production frontend (`frontend/dist`) and static `assets/`.
@@ -18,7 +18,7 @@ from PyInstaller.utils.hooks import (
 PROJECT_ROOT = Path(SPECPATH).resolve()
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 ASSETS_DIR = PROJECT_ROOT / "assets"
-ICON_FILE = ASSETS_DIR / "paperlens.ico"
+ICON_FILE = ASSETS_DIR / "paperprism.ico"
 
 if not (FRONTEND_DIST / "index.html").is_file():
     raise SystemExit(
@@ -46,7 +46,7 @@ binaries += collect_dynamic_libs("clr_loader")
 binaries += collect_dynamic_libs("pythonnet")
 
 hiddenimports = [
-    # PaperLens backend core & V1.3 modules
+    # PaperPrism backend core & V1.3 modules
     "backend.runtime_paths",
     "backend.config",
     "backend.schemas",
@@ -160,7 +160,18 @@ def _is_forbidden_bundle_entry(dest_name: str, src_name: str = "") -> bool:
             return True
         if fname.startswith(".env.") and fname != ".env.example":
             return True
-        if any(seg in {"logs", "webview_storage", "edge_app_profile", "_github_refs", ".paperlens_user_data"} for seg in parts):
+        if any(
+            seg
+            in {
+                "logs",
+                "webview_storage",
+                "edge_app_profile",
+                "_github_refs",
+                ".paperprism_user_data",
+                ".paperlens_user_data",
+            }
+            for seg in parts
+        ):
             return True
         for idx in range(len(parts) - 1):
             pair = (parts[idx], parts[idx + 1])
@@ -197,7 +208,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="PaperLens",
+    name="PaperPrism",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -219,5 +230,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="PaperLens",
+    name="PaperPrism",
 )

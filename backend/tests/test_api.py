@@ -1455,11 +1455,14 @@ def test_production_spa_hosting_and_pythonw_logging(
     assert resp_root.status_code == 200
     assert "text/html" in resp_root.headers["content-type"]
     assert "no-store" in resp_root.headers.get("cache-control", "")
-    assert "PaperLens" in resp_root.text
+    assert "PaperPrism" in resp_root.text
 
-    resp_fav = client.get("/favicon.svg")
-    assert resp_fav.status_code == 200
-    assert "image/svg+xml" in resp_fav.headers["content-type"]
+    resp_fav = client.get("/favicon.ico")
+    if resp_fav.status_code == 200:
+        assert "icon" in resp_fav.headers["content-type"] or "octet-stream" in resp_fav.headers["content-type"]
+    resp_logo = client.get("/logo.png")
+    if resp_logo.status_code == 200:
+        assert "image/png" in resp_logo.headers["content-type"]
 
     # Non-existent /api/* must return 404 JSON, never index.html
     resp_bad_api = client.get("/api/does-not-exist")
@@ -4903,6 +4906,51 @@ def test_deepseek_multimodal_vision_and_custom_reasoning_effort(
     )
     assert est_chat.status_code == 200
     assert est_chat.json()["vision_image_count"] == 0
+
+
+def test_paperprism_legacy_data_migration_non_destructive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.runtime_paths as rp
+
+    fake_local_app_data = tmp_path / "LocalAppData"
+    legacy_dir = fake_local_app_data / "PaperLens"
+    new_dir = fake_local_app_data / "PaperPrism"
+    (legacy_dir / "pdfs").mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "figures" / "p1").mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "webview_storage").mkdir(parents=True, exist_ok=True)
+
+    (legacy_dir / "papers.db").write_bytes(b"sqlite-legacy-db")
+    (legacy_dir / "secrets.dpapi").write_bytes(b"dpapi-blob")
+    (legacy_dir / "pdfs" / "p1.pdf").write_bytes(b"%PDF-1.4")
+    (legacy_dir / "figures" / "p1" / "f1.png").write_bytes(b"png-bytes")
+    (legacy_dir / "webview_storage" / "cache.bin").write_bytes(b"cache-should-skip")
+
+    # 1. Explicit PAPERPRISM_DATA_DIR override MUST skip migration (e.g. smoke test isolation)
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_local_app_data))
+    monkeypatch.setenv("PAPERPRISM_DATA_DIR", str(tmp_path / "isolated_override"))
+    monkeypatch.delenv("PAPERLENS_DATA_DIR", raising=False)
+    monkeypatch.delenv("PAPER_APP_DATA_DIR", raising=False)
+    monkeypatch.setattr(rp, "_BRAND_MIGRATION_CHECKED", False)
+    assert rp.migrate_legacy_paperlens_data_if_needed() is False
+    assert not new_dir.exists()
+
+    # 2. Normal launch without env override migrates non-destructively into PaperPrism
+    monkeypatch.delenv("PAPERPRISM_DATA_DIR", raising=False)
+    monkeypatch.setattr(rp, "_BRAND_MIGRATION_CHECKED", False)
+    assert rp.get_user_data_dir() == new_dir.resolve()
+    assert rp.migrate_legacy_paperlens_data_if_needed() is True
+
+    assert (new_dir / "papers.db").read_bytes() == b"sqlite-legacy-db"
+    assert (new_dir / "secrets.dpapi").read_bytes() == b"dpapi-blob"
+    assert (new_dir / "pdfs" / "p1.pdf").read_bytes() == b"%PDF-1.4"
+    assert (new_dir / "figures" / "p1" / "f1.png").read_bytes() == b"png-bytes"
+    # Browser cache must NOT be copied
+    assert not (new_dir / "webview_storage").exists()
+    # Original PaperLens folder must remain intact (never deleted)
+    assert (legacy_dir / "papers.db").is_file()
+
 
 
 

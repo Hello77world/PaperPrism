@@ -217,10 +217,10 @@ def diag_doi_paywalled(
     title_part = f"《{scrub_sensitive_text(title)}》" if title else ""
     msg = (
         f"论文 {title_part}（{safe_id}）当前无免费开放获取（Open Access）PDF，"
-        "受出版商访问权限/付费墙限制，PaperLens 不会绕过付费墙自动抓取。"
+        "受出版商访问权限/付费墙限制，PaperPrism 不会绕过付费墙自动抓取。"
     )
     solutions = [
-        "请通过高校图书馆、机构订阅权限或个人合法渠道在浏览器中下载 PDF，然后直接拖入 PaperLens 首页上传精读。",
+        "请通过高校图书馆、机构订阅权限或个人合法渠道在浏览器中下载 PDF，然后直接拖入 PaperPrism 首页上传精读。",
     ]
     if landing_url:
         solutions.append(f"您可先访问官方出版商页面确认获取权限：{scrub_sensitive_text(landing_url)}")

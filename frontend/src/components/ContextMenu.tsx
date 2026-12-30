@@ -190,7 +190,7 @@ function findPdfPageFromSelection(
 
   for (const el of candidates) {
     if (!el) continue;
-    const pdfArea = el.closest('[data-paperlens-pdf-area="true"]');
+    const pdfArea = el.closest('[data-paperprism-pdf-area="true"]');
     if (pdfArea) {
       const pageEl = el.closest('[data-page-number]') as HTMLElement | null;
       const pageAttr = pageEl?.dataset.pageNumber;
@@ -259,7 +259,7 @@ export function ContextMenu({ onExplainPdfSelection, onNotify }: ContextMenuProp
         e.preventDefault();
         const { inPdf, page } = findPdfPageFromSelection(target, selection);
         const scope =
-          (target?.closest('[data-paperlens-pdf-area="true"]') as HTMLElement | null) ||
+          (target?.closest('[data-paperprism-pdf-area="true"]') as HTMLElement | null) ||
           (target?.closest('main, section, article') as HTMLElement | null) ||
           null;
         setMenu({

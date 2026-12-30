@@ -62,7 +62,7 @@ async def download_arxiv_pdf(
 
     pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
     headers = {
-        "User-Agent": "PaperLens-Research-Assistant/1.0 (https://arxiv.org)",
+        "User-Agent": "PaperPrism-Research-Assistant/1.0 (https://arxiv.org)",
         "Accept": "application/pdf",
     }
 

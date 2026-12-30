@@ -191,7 +191,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="PaperLens - Multi-Disciplinary Academic Paper Workbench API",
+    title="PaperPrism - Multi-Disciplinary Academic Paper Workbench API",
     version="1.3.0",
     lifespan=lifespan,
 )
