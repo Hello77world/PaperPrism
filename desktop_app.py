@@ -1108,11 +1108,13 @@ class EmbeddedBackendServer:
         self.wait_ready(ready_timeout=ready_timeout)
 
     def stop(self) -> None:
+        stop_t0 = time.monotonic()
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=3.5)
-        self.logger.info("Embedded FastAPI server stopped.")
+            self._thread.join(timeout=2.0)
+        elapsed_ms = (time.monotonic() - stop_t0) * 1000.0
+        self.logger.info("Embedded FastAPI server stopped (%.0f ms).", elapsed_ms)
 
 
 def _launch_pywebview_window(
@@ -1120,8 +1122,14 @@ def _launch_pywebview_window(
     logger: logging.Logger,
     *,
     ready_waiter: Callable[[float], None] | None = None,
+    launch_t0: float | None = None,
 ) -> None:
+    t_base = launch_t0 if launch_t0 is not None else time.monotonic()
+    t_import_start = time.monotonic()
     import webview
+
+    import_ms = (time.monotonic() - t_import_start) * 1000.0
+    logger.info("Imported pywebview/CLR runtime (%.0f ms; T+%.0f ms)", import_ms, (time.monotonic() - t_base) * 1000.0)
 
     storage_dir = get_webview_storage_dir()
     icon_path = get_assets_dir() / "paperprism.ico"
@@ -1152,6 +1160,7 @@ def _launch_pywebview_window(
     js_api._bind_window(window)
 
     def _on_shown() -> None:
+        logger.info("Desktop window shown (T+%.0f ms)", (time.monotonic() - t_base) * 1000.0)
         _apply_win32_window_icon(icon_path)
 
     try:
@@ -1166,6 +1175,7 @@ def _launch_pywebview_window(
             return
         try:
             ready_waiter(25.0)
+            logger.info("Navigating desktop window -> %s (T+%.0f ms)", url, (time.monotonic() - t_base) * 1000.0)
             window.load_url(url)
         except BaseException as exc:
             startup_failure.append(exc)
@@ -1293,7 +1303,40 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _resolve_existing_instance_race(
+    initial_handle: int | None,
+    logger: logging.Logger,
+    *,
+    mutex_name: str = SINGLE_INSTANCE_MUTEX_NAME,
+    max_wait_s: float = 8.0,
+    poll_interval_s: float = 0.15,
+) -> tuple[str, int | None]:
+    """Handle single-instance contention without colliding on port/WebView2 storage.
+
+    Releases our duplicate mutex handle immediately so a shutting-down instance can
+    destroy the named mutex cleanly, then polls until either:
+      - ``("focused", None)``: the primary instance's window appeared and was focused.
+      - ``("acquired", handle)``: the previous instance finished exiting and we now own the mutex.
+      - ``("busy", None)``: the primary instance is still starting/running; caller should exit cleanly.
+    """
+    _release_single_instance_mutex(initial_handle)
+    deadline = time.monotonic() + max(0.0, max_wait_s)
+    while True:
+        if _try_focus_existing_window():
+            return "focused", None
+
+        handle, still_exists = _acquire_single_instance_mutex(mutex_name)
+        if not still_exists:
+            return "acquired", handle
+        _release_single_instance_mutex(handle)
+
+        if time.monotonic() >= deadline:
+            return "busy", None
+        time.sleep(poll_interval_s)
+
+
 def main(argv: list[str] | None = None) -> int:
+    launch_t0 = time.monotonic()
     args = _parse_args(argv)
     ensure_user_data_dirs()
     log_path = get_logs_dir() / "desktop.log"
@@ -1320,12 +1363,26 @@ def main(argv: list[str] | None = None) -> int:
     owned_server: EmbeddedBackendServer | None = None
     try:
         if already_exists:
-            logger.info("Single-instance mutex already held; attempting to focus existing window.")
-            for _ in range(5):
-                if _try_focus_existing_window():
-                    logger.info("Focused existing PaperPrism window; exiting duplicate launcher.")
-                    return 0
-                time.sleep(0.2)
+            logger.info("Single-instance mutex already held; waiting for existing window or clean handoff.")
+            outcome, new_handle = _resolve_existing_instance_race(mutex_handle, logger)
+            mutex_handle = new_handle
+            if outcome == "focused":
+                logger.info(
+                    "Focused existing PaperPrism window (T+%.0f ms); exiting duplicate launcher.",
+                    (time.monotonic() - launch_t0) * 1000.0,
+                )
+                return 0
+            if outcome == "busy":
+                logger.warning(
+                    "Primary PaperPrism instance still holds mutex after wait (T+%.0f ms); "
+                    "exiting duplicate launcher to avoid port/storage conflict.",
+                    (time.monotonic() - launch_t0) * 1000.0,
+                )
+                return 0
+            logger.info(
+                "Previous PaperPrism instance finished exiting (T+%.0f ms); acquired mutex for fresh launch.",
+                (time.monotonic() - launch_t0) * 1000.0,
+            )
 
         existing_port = _find_running_paperprism_port(PREFERRED_HOST)
         if existing_port is not None:
@@ -1339,6 +1396,7 @@ def main(argv: list[str] | None = None) -> int:
             owned_server = EmbeddedBackendServer(PREFERRED_HOST, port, logger)
             owned_server.start_async()
 
+        logger.info("Pre-window init ready on port %d (T+%.0f ms)", port, (time.monotonic() - launch_t0) * 1000.0)
         build_token = _compute_frontend_build_token(frontend_index)
         app_url = f"http://{PREFERRED_HOST}:{port}/?v={build_token}"
         if _is_webview2_runtime_installed():
@@ -1347,6 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
                     app_url,
                     logger,
                     ready_waiter=owned_server.wait_ready if owned_server is not None else None,
+                    launch_t0=launch_t0,
                 )
             except Exception as webview_err:
                 if owned_server is not None and owned_server._startup_error is not None:
