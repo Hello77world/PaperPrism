@@ -6,15 +6,15 @@
 
 **Refract research papers into interactive architecture flowcharts, verified claims, multimodal Q&A, and rich reading notes**
 
-[![简体中文](https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f172a?style=flat-square)](./README.md)
-[![English](https://img.shields.io/badge/Language-English-4f46e5?style=flat-square)](./README.en.md)
-[![日本語](https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-0f172a?style=flat-square)](./README.ja.md)
+[![简体中文](https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-64748b?style=flat-square&labelColor=334155)](./README.md)
+[![English](https://img.shields.io/badge/Language-English-4f46e5?style=flat-square&labelColor=1e293b)](./README.en.md)
+[![日本語](https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-64748b?style=flat-square&labelColor=334155)](./README.ja.md)
 
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)
-![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black)
-![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white)
-![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square)
-![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-10b981?style=flat-square)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&labelColor=334155)
+![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-087EA4?style=flat-square&logo=react&logoColor=61DAFB&labelColor=334155)
+![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white&labelColor=334155)
+![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
+![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-059669?style=flat-square&labelColor=334155)
 
 [简体中文](./README.md) · [English](./README.en.md) · [日本語](./README.ja.md)
 
@@ -23,6 +23,37 @@
 ---
 
 **PaperPrism** is a **local-first desktop workbench for deep academic paper reading** built for researchers across AI/CS, biomedical sciences, physics/chemistry/materials, engineering, and economics/social sciences. Drop in local PDFs or paste an arXiv / DOI / PubMed / bioRxiv URL to refract dense manuscripts into **interactive method flowcharts**, **source-anchored claim & ablation verification**, **full-paper multimodal Q&A**, and **native PDF highlights & notes** — with 1-click exports to Obsidian Markdown, BibTeX, and high-res SVG/PNG diagrams.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/workspace-overview.jpg" alt="PaperPrism Three-Pane Reading Workspace and Terminology Drawer" width="100%" />
+      <br />
+      <sub><b>Three-Pane Reading Workspace</b>: Native PDF viewer, quick summary, method flowchart, and terminology/symbol drawer</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/flowchart-expanded.jpg" alt="Expanded Interactive Method Flowchart" width="100%" />
+      <br />
+      <sub><b>Expanded Method Flowchart</b>: Inspect sub-modules, tensor shapes, equation anchors, and residual/loss signal flows</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/source-anchoring.jpg" alt="Claim & Ablation Verification with PDF Source Anchoring" width="100%" />
+      <br />
+      <sub><b>Source-Anchored Verification</b>: Click any claim or ablation evidence to jump directly to and underline the exact PDF passage</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/multimodal-qa.jpg" alt="Full-Paper Multimodal AI Q&A" width="100%" />
+      <br />
+      <sub><b>Full-Paper Multimodal Q&A</b>: Context-aware suggested questions on equations/tables with direct PDF region capture</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

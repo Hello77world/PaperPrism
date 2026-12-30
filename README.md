@@ -6,15 +6,15 @@
 
 **像棱镜一样，将学术论文折射为结构化方法图谱、实证溯源、多模态追问与阅读批注**
 
-[![简体中文](https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-4f46e5?style=flat-square)](./README.md)
-[![English](https://img.shields.io/badge/Language-English-0f172a?style=flat-square)](./README.en.md)
-[![日本語](https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-0f172a?style=flat-square)](./README.ja.md)
+[![简体中文](https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-4f46e5?style=flat-square&labelColor=1e293b)](./README.md)
+[![English](https://img.shields.io/badge/Language-English-64748b?style=flat-square&labelColor=334155)](./README.en.md)
+[![日本語](https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-64748b?style=flat-square&labelColor=334155)](./README.ja.md)
 
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)
-![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black)
-![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white)
-![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square)
-![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-10b981?style=flat-square)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&labelColor=334155)
+![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-087EA4?style=flat-square&logo=react&logoColor=61DAFB&labelColor=334155)
+![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white&labelColor=334155)
+![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
+![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-059669?style=flat-square&labelColor=334155)
 
 [简体中文](./README.md) · [English](./README.en.md) · [日本語](./README.ja.md)
 
@@ -23,6 +23,37 @@
 ---
 
 **PaperPrism** 是一款面向多学科研究者（人工智能 / 计算机系统 / 生物医学 / 理化材料 / 工程 / 经管社科）的 **本地优先（Local-First）学术论文精读桌面工作台**。拖入本地 PDF 或粘贴 arXiv / DOI / PubMed / bioRxiv 链接，即可将冗长论文拆解为 **可交互方法流程图**、**带原文坐标溯源的创新与证据核验**、**全论文多模态 AI 追问** 以及 **原生 PDF 荧光批注与笔记系统**，并一键导出 Obsidian Markdown、BibTeX 与高清矢量图。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/workspace-overview.jpg" alt="PaperPrism 三栏精读工作台与术语抽屉" width="100%" />
+      <br />
+      <sub><b>三栏精读工作台</b>：原生 PDF 渲染、速览摘要、方法图谱与右侧术语/数学符号抽屉</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/flowchart-expanded.jpg" alt="全展开交互方法流程图" width="100%" />
+      <br />
+      <sub><b>全展开方法图谱</b>：逐层展示子模块、张量维度、公式编号与残差/损失信号流</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/source-anchoring.jpg" alt="创新声称与消融证据原文黄线溯源" width="100%" />
+      <br />
+      <sub><b>实证核验与原文黄线溯源</b>：点击声称或消融证据，自动定位并黄线标出 PDF 原文句段</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/multimodal-qa.jpg" alt="全论文多模态 AI 追问与截图提问" width="100%" />
+      <br />
+      <sub><b>全论文多模态追问</b>：结合公式与实验表格自动生成推荐追问，支持 PDF 框选截图直发</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

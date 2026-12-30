@@ -6,15 +6,15 @@
 
 **プリズムのように、学術論文を構造化フローチャート・実証ソース検証・マルチモーダル対話・読書ノートへと分光する精読ワークベンチ**
 
-[![简体中文](https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f172a?style=flat-square)](./README.md)
-[![English](https://img.shields.io/badge/Language-English-0f172a?style=flat-square)](./README.en.md)
-[![日本語](https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-4f46e5?style=flat-square)](./README.ja.md)
+[![简体中文](https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-64748b?style=flat-square&labelColor=334155)](./README.md)
+[![English](https://img.shields.io/badge/Language-English-64748b?style=flat-square&labelColor=334155)](./README.en.md)
+[![日本語](https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-4f46e5?style=flat-square&labelColor=1e293b)](./README.ja.md)
 
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)
-![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black)
-![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white)
-![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square)
-![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-10b981?style=flat-square)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&labelColor=334155)
+![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-087EA4?style=flat-square&logo=react&logoColor=61DAFB&labelColor=334155)
+![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white&labelColor=334155)
+![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
+![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-059669?style=flat-square&labelColor=334155)
 
 [简体中文](./README.md) · [English](./README.en.md) · [日本語](./README.ja.md)
 
@@ -23,6 +23,37 @@
 ---
 
 **PaperPrism** は、AI・コンピュータサイエンス・生命医科学・物理/化学/材料・工学・経済/社会科学などの研究者に向けた、**ローカルファースト（Local-First）のデスクトップ論文精読ワークベンチ**です。PDF をドラッグ＆ドロップするか、arXiv / DOI / PubMed / bioRxiv のリンクを貼り付けるだけで、**インタラクティブな手法フローチャート**、**原文座標と連動した主張・実験検証**、**論文全文対応のマルチモーダル AI 質問応答**、**PDF 蛍光ハイライト＆ノート機能**を統合提供し、Obsidian 向け Markdown・BibTeX・高解像度 SVG/PNG へワンクリックで出力できます。
+
+---
+
+## スクリーンショット
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/workspace-overview.jpg" alt="PaperPrism 3ペイン精読ワークベンチと用語ドロワー" width="100%" />
+      <br />
+      <sub><b>3 ペイン精読ワークベンチ</b>：ネイティブ PDF、要約、手法フローチャート、用語・数式記号ドロワーを統合</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/flowchart-expanded.jpg" alt="展開されたインタラクティブ手法フローチャート" width="100%" />
+      <br />
+      <sub><b>展開済み手法フローチャート</b>：サブモジュール、テンソル形状、数式番号、残差・損失フローを詳細表示</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/source-anchoring.jpg" alt="主張・アブレーション検証と PDF 原文ハイライト" width="100%" />
+      <br />
+      <sub><b>原文ソース連動の主張検証</b>：主張や実験根拠をクリックすると、左側 PDF の該当箇所を黄色下線でハイライト</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/multimodal-qa.jpg" alt="論文全文対応のマルチモーダル AI 質問応答" width="100%" />
+      <br />
+      <sub><b>論文全文マルチモーダル Q&amp;A</b>：数式・表に基づくおすすめ質問と、PDF 範囲キャプチャからの直接質問に対応</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
