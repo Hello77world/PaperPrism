@@ -56,7 +56,7 @@ jobs:
           pip install -r backend/requirements.txt
 
       - name: Run pytest
-        run: pytest backend/tests
+        run: python -m pytest backend/tests
 
       - name: Run privacy gate
         run: python scripts/privacy_gate.py --mode git
