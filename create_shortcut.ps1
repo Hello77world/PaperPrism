@@ -6,35 +6,76 @@
 $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$LocalEmbedPythonw = Join-Path $RootDir "runtime\pythonw.exe"
+$LocalDesktopScript = Join-Path $RootDir "desktop_app.py"
+$DistDir = Join-Path $RootDir "dist\PaperPrism"
+$DistEmbedPythonw = Join-Path $DistDir "runtime\pythonw.exe"
+$DistDesktopScript = Join-Path $DistDir "desktop_app.py"
 $LocalExe = Join-Path $RootDir "PaperPrism.exe"
-$DistExe = Join-Path $RootDir "dist\PaperPrism\PaperPrism.exe"
-$PythonwPath = Join-Path $RootDir "backend\.venv\Scripts\pythonw.exe"
-$DesktopScript = Join-Path $RootDir "desktop_app.py"
+$DistExe = Join-Path $DistDir "PaperPrism.exe"
+$VenvPythonwPath = Join-Path $RootDir "backend\.venv\Scripts\pythonw.exe"
 $IconPath = Join-Path $RootDir "assets\paperprism.ico"
 $DesktopDir = [Environment]::GetFolderPath("Desktop")
 $ShortcutPath = Join-Path $DesktopDir "PaperPrism.lnk"
 
 $ResolvedMode = $Mode
+$LaunchKind = $null   # "Embeddable" | "PyInstallerExe" | "SourceVenv"
 $TargetExe = $null
+$TargetScript = $null
+$TargetWorkDir = $null
 
 if ($ResolvedMode -eq "Auto") {
-    if (Test-Path $LocalExe) {
-        $ResolvedMode = "Standalone"
+    if ((Test-Path $LocalEmbedPythonw) -and (Test-Path $LocalDesktopScript)) {
+        $LaunchKind = "Embeddable"
+        $TargetExe = $LocalEmbedPythonw
+        $TargetScript = $LocalDesktopScript
+        $TargetWorkDir = $RootDir
+    } elseif ((Test-Path $DistEmbedPythonw) -and (Test-Path $DistDesktopScript)) {
+        $LaunchKind = "Embeddable"
+        $TargetExe = $DistEmbedPythonw
+        $TargetScript = $DistDesktopScript
+        $TargetWorkDir = $DistDir
+    } elseif (Test-Path $LocalExe) {
+        $LaunchKind = "PyInstallerExe"
         $TargetExe = $LocalExe
+        $TargetWorkDir = $RootDir
     } elseif (Test-Path $DistExe) {
-        $ResolvedMode = "Standalone"
+        $LaunchKind = "PyInstallerExe"
         $TargetExe = $DistExe
+        $TargetWorkDir = $DistDir
     } else {
-        $ResolvedMode = "Source"
+        $LaunchKind = "SourceVenv"
+        $TargetExe = $VenvPythonwPath
+        $TargetScript = $LocalDesktopScript
+        $TargetWorkDir = $RootDir
     }
 } elseif ($ResolvedMode -eq "Standalone") {
-    if (Test-Path $LocalExe) {
+    if ((Test-Path $LocalEmbedPythonw) -and (Test-Path $LocalDesktopScript)) {
+        $LaunchKind = "Embeddable"
+        $TargetExe = $LocalEmbedPythonw
+        $TargetScript = $LocalDesktopScript
+        $TargetWorkDir = $RootDir
+    } elseif ((Test-Path $DistEmbedPythonw) -and (Test-Path $DistDesktopScript)) {
+        $LaunchKind = "Embeddable"
+        $TargetExe = $DistEmbedPythonw
+        $TargetScript = $DistDesktopScript
+        $TargetWorkDir = $DistDir
+    } elseif (Test-Path $LocalExe) {
+        $LaunchKind = "PyInstallerExe"
         $TargetExe = $LocalExe
+        $TargetWorkDir = $RootDir
     } elseif (Test-Path $DistExe) {
+        $LaunchKind = "PyInstallerExe"
         $TargetExe = $DistExe
+        $TargetWorkDir = $DistDir
     } else {
-        throw "未找到独立可执行文件 PaperPrism.exe（检查了 $LocalExe 与 $DistExe）。请先运行 .\scripts\build_release.ps1。"
+        throw "未找到独立运行时（runtime\pythonw.exe 或 PaperPrism.exe）。请先运行 .\scripts\build_installer.ps1。"
     }
+} else {
+    $LaunchKind = "SourceVenv"
+    $TargetExe = $VenvPythonwPath
+    $TargetScript = $LocalDesktopScript
+    $TargetWorkDir = $RootDir
 }
 
 $WshShell = New-Object -ComObject WScript.Shell
@@ -42,7 +83,24 @@ $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
 $Shortcut.Description = "PaperPrism — 多学科论文精读工作台"
 $Shortcut.WindowStyle = 1
 
-if ($ResolvedMode -eq "Standalone") {
+if ($LaunchKind -eq "Embeddable") {
+    $Shortcut.TargetPath = $TargetExe
+    $Shortcut.Arguments = "-B `"$TargetScript`""
+    $Shortcut.WorkingDirectory = $TargetWorkDir
+    $WorkDirIcon = Join-Path $TargetWorkDir "assets\paperprism.ico"
+    if (Test-Path $WorkDirIcon) {
+        $Shortcut.IconLocation = "$WorkDirIcon,0"
+    } elseif (Test-Path $IconPath) {
+        $Shortcut.IconLocation = "$IconPath,0"
+    }
+    $Shortcut.Save()
+
+    Write-Host "[PaperPrism] Desktop shortcut created (Signed Embeddable Python mode):" -ForegroundColor Green
+    Write-Host "  Shortcut : $ShortcutPath" -ForegroundColor White
+    Write-Host "  Target   : $TargetExe" -ForegroundColor Gray
+    Write-Host "  Args     : -B `"$TargetScript`"" -ForegroundColor Gray
+    Write-Host "  WorkDir  : $TargetWorkDir" -ForegroundColor Gray
+} elseif ($LaunchKind -eq "PyInstallerExe") {
     $ExeDir = Split-Path -Parent $TargetExe
     $Shortcut.TargetPath = $TargetExe
     $Shortcut.Arguments = ""
@@ -57,16 +115,16 @@ if ($ResolvedMode -eq "Standalone") {
     }
     $Shortcut.Save()
 
-    Write-Host "[PaperPrism] Desktop shortcut created (Standalone EXE mode):" -ForegroundColor Green
+    Write-Host "[PaperPrism] Desktop shortcut created (Legacy PyInstaller EXE mode):" -ForegroundColor Green
     Write-Host "  Shortcut : $ShortcutPath" -ForegroundColor White
     Write-Host "  Target   : $TargetExe" -ForegroundColor Gray
     Write-Host "  WorkDir  : $ExeDir" -ForegroundColor Gray
 } else {
-    if (-not (Test-Path $PythonwPath)) {
-        throw "未找到虚拟环境 pythonw.exe: $PythonwPath，请先初始化 backend\.venv 或运行 .\scripts\install_and_run.ps1。"
+    if (-not (Test-Path $TargetExe)) {
+        throw "未找到虚拟环境 pythonw.exe: $TargetExe，请先初始化 backend\.venv 或运行 .\scripts\install_and_run.ps1。"
     }
-    if (-not (Test-Path $DesktopScript)) {
-        throw "未找到桌面启动脚本: $DesktopScript。"
+    if (-not (Test-Path $TargetScript)) {
+        throw "未找到桌面启动脚本: $TargetScript。"
     }
     if (-not (Test-Path $IconPath)) {
         $GenScript = Join-Path $RootDir "backend\scripts\generate_icon.py"
@@ -77,9 +135,9 @@ if ($ResolvedMode -eq "Standalone") {
         }
     }
 
-    $Shortcut.TargetPath = $PythonwPath
-    $Shortcut.Arguments = "`"$DesktopScript`""
-    $Shortcut.WorkingDirectory = $RootDir
+    $Shortcut.TargetPath = $TargetExe
+    $Shortcut.Arguments = "-B `"$TargetScript`""
+    $Shortcut.WorkingDirectory = $TargetWorkDir
     if (Test-Path $IconPath) {
         $Shortcut.IconLocation = "$IconPath,0"
     }
@@ -87,7 +145,7 @@ if ($ResolvedMode -eq "Standalone") {
 
     Write-Host "[PaperPrism] Desktop shortcut created (Source venv mode):" -ForegroundColor Green
     Write-Host "  Shortcut : $ShortcutPath" -ForegroundColor White
-    Write-Host "  Target   : $PythonwPath" -ForegroundColor Gray
-    Write-Host "  Args     : `"$DesktopScript`"" -ForegroundColor Gray
+    Write-Host "  Target   : $TargetExe" -ForegroundColor Gray
+    Write-Host "  Args     : -B `"$TargetScript`"" -ForegroundColor Gray
     Write-Host "  Icon     : $IconPath" -ForegroundColor Gray
 }

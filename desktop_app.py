@@ -24,6 +24,8 @@ _INITIAL_APP_ROOT = (
     if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parent
 )
+if (_INITIAL_APP_ROOT / "standalone.flag").is_file():
+    sys.dont_write_bytecode = True
 if str(_INITIAL_APP_ROOT) not in sys.path:
     sys.path.insert(0, str(_INITIAL_APP_ROOT))
 

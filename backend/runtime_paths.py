@@ -8,6 +8,7 @@ from pathlib import Path
 APP_DIR_NAME = "PaperPrism"
 LEGACY_APP_DIR_NAME = "PaperLens"
 PORTABLE_FLAG_NAME = "portable.flag"
+STANDALONE_FLAG_NAME = "standalone.flag"
 PORTABLE_DATA_DIR_NAME = ".paperprism_user_data"
 
 _MIGRATION_LOCK = threading.Lock()
@@ -18,6 +19,16 @@ _BRAND_MIGRATION_CHECKED = False
 def is_frozen() -> bool:
     """Return True when running inside a PyInstaller frozen bundle."""
     return bool(getattr(sys, "frozen", False))
+
+
+def is_standalone_release() -> bool:
+    """Return True when running from a frozen PyInstaller bundle or standalone Embeddable Python release."""
+    if is_frozen():
+        return True
+    try:
+        return (Path(__file__).resolve().parent.parent / STANDALONE_FLAG_NAME).is_file()
+    except OSError:
+        return False
 
 
 def get_app_root() -> Path:
@@ -286,7 +297,7 @@ def migrate_legacy_dev_data_if_needed() -> bool:
       - NEVER overwrites an existing ``papers.db`` in the target user data dir.
     """
     global _MIGRATION_CHECKED
-    if is_frozen():
+    if is_standalone_release():
         return False
     if _get_explicit_env_data_dir() is not None:
         return False
@@ -364,7 +375,7 @@ def load_runtime_dotenv() -> list[Path]:
         ``backend/.env`` and ``<project_root>/.env`` for backward compatibility.
     """
     candidates: list[Path] = [get_user_data_dir() / ".env"]
-    if not is_frozen():
+    if not is_standalone_release():
         app_root = get_app_root()
         candidates.extend(
             [

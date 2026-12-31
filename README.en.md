@@ -13,7 +13,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&labelColor=334155)
 ![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-087EA4?style=flat-square&logo=react&logoColor=61DAFB&labelColor=334155)
 ![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white&labelColor=334155)
-![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
+![Packaging](https://img.shields.io/badge/Packaging-Inno%20Setup%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
 ![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-059669?style=flat-square&labelColor=334155)
 
 [简体中文](./README.md) · [English](./README.en.md) · [日本語](./README.ja.md)
@@ -96,14 +96,15 @@
 
 ## Quick Start
 
-### Option 1: Standalone Windows Desktop App (Recommended — No Python / Node Needed)
+### Option 1: Standard Windows Installer (Recommended — No Python / Node Needed)
 
-1. Download **`PaperPrism-v<version>-win64-standalone.zip`** from GitHub Releases (or build `dist\PaperPrism\` locally), extract it, and double-click **`PaperPrism.exe`**.
-2. Optionally create a Windows Desktop shortcut from the extracted folder:
+1. Download **`PaperPrism-v<version>-win64-setup.exe`** from GitHub Releases and follow the standard installer wizard (per-user install by default, no admin UAC prompt required). Launch directly from the Desktop or Start Menu shortcut.
+   - Powered by an **officially PSF-signed Embeddable Python runtime + WebView2**, launching via signed `pythonw.exe` to avoid antivirus heuristic scan delays commonly triggered by unsigned PyInstaller binaries.
+2. For a portable no-install setup, download **`PaperPrism-v<version>-win64-standalone.zip`**, extract it, and run `.\create_shortcut.ps1` to create a Desktop shortcut:
 
 ```powershell
-.\create_shortcut.ps1                  # Auto-detect (prefers PaperPrism.exe, falls back to source)
-.\create_shortcut.ps1 -Mode Standalone # Force dist\PaperPrism\PaperPrism.exe
+.\create_shortcut.ps1                  # Auto-detect (prefers signed runtime\pythonw.exe, falls back to source)
+.\create_shortcut.ps1 -Mode Standalone # Force bundled standalone runtime
 .\create_shortcut.ps1 -Mode Source     # Force backend\.venv\Scripts\pythonw.exe
 ```
 
@@ -185,8 +186,11 @@ PaperPrism/
 │   │   ├── components/         # PdfViewer, ArchGraph, PaperChatPanel, AnnotationPanel, SettingsModal, HomePage
 │   │   ├── lib/                # API client, settings & migration, Markdown/SVG/PNG exporters, domain profiles
 │   │   └── utils/              # PDF TextLayer selection repair & coordinate matching
+├── installer/
+│   └── paperprism.iss          # Inno Setup 6 standard Windows installer script (PSF-signed Embeddable Python)
 └── scripts/
-    ├── build_release.ps1       # Build PaperPrism.exe + privacy gate + smoke test + release ZIP
+    ├── build_installer.ps1     # Recommended: build signed Embeddable runtime + Windows Setup EXE + privacy & smoke checks
+    ├── build_release.ps1       # Legacy: PyInstaller packaging script
     ├── build_portable_source.ps1 # Build clean portable source archive
     ├── install_and_run.ps1     # One-click setup & launch for source bundle recipients
     └── privacy_gate.py         # Fail-closed git & release privacy verification gate
@@ -221,21 +225,18 @@ cd ..
 backend\.venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 
-### Packaging `PaperPrism.exe` & Release Verification
+### Building the Windows Installer & Release Verification
+
+Prerequisite: **Inno Setup 6** (`winget install JRSoftware.InnoSetup`).
 
 ```powershell
-# Option A: Full standalone Windows release ZIP + privacy gate + isolated smoke test
-powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1
+# Option A (Recommended): Build signed Embeddable runtime + Windows Setup EXE + portable ZIP + privacy & smoke checks
+powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -Version 1.4.0
 
-# Append -InstallPyInstaller if PyInstaller is not yet installed in backend\.venv
-powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1 -InstallPyInstaller
+# Skip frontend rebuild when frontend/dist is already up to date
+powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -Version 1.4.0 -SkipFrontendBuild
 
-# Option B: Direct local PaperPrism.exe rebuild & verification
-backend\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm paperprism.spec
-backend\.venv\Scripts\python.exe scripts\privacy_gate.py --mode release dist\PaperPrism
-backend\.venv\Scripts\python.exe scripts\privacy_gate.py --smoke-test dist\PaperPrism\PaperPrism.exe
-
-# Option C: Clean portable source bundle
+# Option B: Clean portable source bundle
 powershell -ExecutionPolicy Bypass -File scripts\build_portable_source.ps1
 ```
 

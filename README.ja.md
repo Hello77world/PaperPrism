@@ -13,7 +13,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&labelColor=334155)
 ![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-087EA4?style=flat-square&logo=react&logoColor=61DAFB&labelColor=334155)
 ![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white&labelColor=334155)
-![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
+![Packaging](https://img.shields.io/badge/Packaging-Inno%20Setup%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
 ![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-059669?style=flat-square&labelColor=334155)
 
 [简体中文](./README.md) · [English](./README.en.md) · [日本語](./README.ja.md)
@@ -96,14 +96,15 @@
 
 ## クイックスタート
 
-### 方法 1：Windows スタンドアロン版（推奨・Python / Node 不要）
+### 方法 1：Windows 標準インストーラー（推奨・Python / Node 不要）
 
-1. GitHub Releases から Windows スタンドアロン配布パッケージ **`PaperPrism-v<version>-win64-standalone.zip`** をダウンロード（またはローカルで `dist\PaperPrism\` をビルド）して展開し、**`PaperPrism.exe`** をダブルクリックして起動します。
-2. デスクトップにショートカットを作成する場合は、展開後のフォルダで次を実行します：
+1. GitHub Releases から **`PaperPrism-v<version>-win64-setup.exe`** をダウンロードし、ウィザードに従ってインストールします（デフォルトはユーザー単位インストールのため管理者権限不要）。インストール後はデスクトップまたはスタートメニューからワンクリックで起動できます。
+   - **Python Software Foundation 公式署名済みの Embeddable Python + WebView2** を採用しており、日常起動時は署名済み `pythonw.exe` を直接実行するため、未署名 PyInstaller バイナリ特有のウイルス対策ソフトによる起動遅延を大幅に低減します。
+2. インストール不要のポータブル版を利用したい場合は、**`PaperPrism-v<version>-win64-standalone.zip`** を展開し、`.\create_shortcut.ps1` でデスクトップショートカットを作成できます：
 
 ```powershell
-.\create_shortcut.ps1                  # 自動判定（PaperPrism.exe 優先、なければソース環境）
-.\create_shortcut.ps1 -Mode Standalone # dist\PaperPrism\PaperPrism.exe を強制指定
+.\create_shortcut.ps1                  # 自動判定（署名済み runtime\pythonw.exe 優先、なければソース環境）
+.\create_shortcut.ps1 -Mode Standalone # スタンドアロンランタイムを強制指定
 .\create_shortcut.ps1 -Mode Source     # backend\.venv\Scripts\pythonw.exe を強制指定
 ```
 
@@ -185,8 +186,11 @@ PaperPrism/
 │   │   ├── components/         # PdfViewer, ArchGraph, PaperChatPanel, AnnotationPanel, SettingsModal, HomePage 等
 │   │   ├── lib/                # API クライアント、設定＆移行、Markdown/SVG/PNG 出力、分野定義
 │   │   └── utils/              # PDF TextLayer 選択範囲補正・座標マッチング
+├── installer/
+│   └── paperprism.iss          # Inno Setup 6 標準 Windows インストーラースクリプト（PSF 署名済みランタイム）
 └── scripts/
-    ├── build_release.ps1       # PaperPrism.exe ビルド + プライバシーゲート + スモーク検証 + ZIP 生成
+    ├── build_installer.ps1     # 推奨：署名済み Embeddable ランタイム + Setup.exe ビルド + プライバシー／スモーク検証
+    ├── build_release.ps1       # 旧方式：PyInstaller パッケージングスクリプト
     ├── build_portable_source.ps1 # クリーンなポータブルソース配布パッケージ生成
     ├── install_and_run.ps1     # ソース配布版のワンクリック環境構築＆起動
     └── privacy_gate.py         # Fail-Closed プライバシー・データ漏洩防止ゲート
@@ -221,21 +225,18 @@ cd ..
 backend\.venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 
-### `PaperPrism.exe` のパッケージングと検証
+### Windows インストーラーのビルドと検証
+
+前提ツール：**Inno Setup 6**（`winget install JRSoftware.InnoSetup` で導入可能）。
 
 ```powershell
-# 方法 A：スタンドアロン ZIP 配布物のフルビルド + プライバシーゲート + 隔離スモークテスト
-powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1
+# 方法 A（推奨）：署名済み Embeddable ランタイム + Setup.exe + ポータブル ZIP + プライバシー＆スモーク検証
+powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -Version 1.4.0
 
-# PyInstaller 未導入の場合は -InstallPyInstaller を付与
-powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1 -InstallPyInstaller
+# frontend/dist が最新の場合はフロントビルドを省略可能
+powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -Version 1.4.0 -SkipFrontendBuild
 
-# 方法 B：ローカル PaperPrism.exe のみ高速再ビルド＆検証
-backend\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm paperprism.spec
-backend\.venv\Scripts\python.exe scripts\privacy_gate.py --mode release dist\PaperPrism
-backend\.venv\Scripts\python.exe scripts\privacy_gate.py --smoke-test dist\PaperPrism\PaperPrism.exe
-
-# 方法 C：軽量ポータブルソース版の生成
+# 方法 B：軽量ポータブルソース版の生成
 powershell -ExecutionPolicy Bypass -File scripts\build_portable_source.ps1
 ```
 

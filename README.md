@@ -13,7 +13,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&labelColor=334155)
 ![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-087EA4?style=flat-square&logo=react&logoColor=61DAFB&labelColor=334155)
 ![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMuPDF-009688?style=flat-square&logo=fastapi&logoColor=white&labelColor=334155)
-![Packaging](https://img.shields.io/badge/Packaging-PyInstaller%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
+![Packaging](https://img.shields.io/badge/Packaging-Inno%20Setup%20%2B%20WebView2-6366f1?style=flat-square&labelColor=334155)
 ![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%2B%20DPAPI-059669?style=flat-square&labelColor=334155)
 
 [简体中文](./README.md) · [English](./README.en.md) · [日本語](./README.ja.md)
@@ -96,14 +96,15 @@
 
 ## 快速开始
 
-### 方式 1：桌面独立版（Windows 10/11 推荐，免安装 Python / Node）
+### 方式 1：Windows 标准安装程序（推荐，免安装 Python / Node）
 
-1. 前往 GitHub Releases 下载 Windows 独立发行包 **`PaperPrism-v<version>-win64-standalone.zip`**（或本地构建 `dist\PaperPrism\`），解压后直接双击 **`PaperPrism.exe`** 启动。
-2. 如需在桌面生成快捷方式，在解压后的程序目录运行：
+1. 前往 GitHub Releases 下载 Windows 安装程序 **`PaperPrism-v<version>-win64-setup.exe`**，双击按向导完成安装（默认安装至当前用户目录，无需管理员权限），即可从桌面或开始菜单一键启动。
+   - 底层基于 **Python Software Foundation 官方数字签名的 Embeddable Python + WebView2**，日常启动直接调用官方签名 `pythonw.exe`，显著避免未签名 PyInstaller 打包文件被卡巴斯基 / Defender 等杀软反复深度扫描导致的启动转圈。
+2. 如需免安装便携版，也可下载 **`PaperPrism-v<version>-win64-standalone.zip`** 解压后运行 `.\create_shortcut.ps1` 生成桌面快捷方式：
 
 ```powershell
-.\create_shortcut.ps1                  # 自动识别（优先 PaperPrism.exe，其次源码环境）
-.\create_shortcut.ps1 -Mode Standalone # 强制指向 dist\PaperPrism\PaperPrism.exe
+.\create_shortcut.ps1                  # 自动识别（优先内置签名 runtime\pythonw.exe，其次源码环境）
+.\create_shortcut.ps1 -Mode Standalone # 强制指向独立运行时
 .\create_shortcut.ps1 -Mode Source     # 强制指向 backend\.venv\Scripts\pythonw.exe
 ```
 
@@ -188,8 +189,11 @@ PaperPrism/
 │   │   ├── components/         # PdfViewer、ArchGraph、PaperChatPanel、AnnotationPanel、SettingsModal、HomePage 等
 │   │   ├── lib/                # API 客户端、本地设置与迁移、Markdown/SVG/PNG 导出、学科配置
 │   │   └── utils/              # PDF TextLayer 精准选区修复与坐标匹配
+├── installer/
+│   └── paperprism.iss          # Inno Setup 6 标准安装程序脚本（PSF 签名嵌入式运行时）
 └── scripts/
-    ├── build_release.ps1       # 一键构建 PaperPrism.exe + 隐私门禁 + 隔离冒烟 + ZIP 发行包
+    ├── build_installer.ps1     # 推荐：一键构建签名嵌入式运行时 + Inno Setup 安装程序 + 隐私门禁与冒烟测试
+    ├── build_release.ps1       # 备用：PyInstaller 打包脚本
     ├── build_portable_source.ps1 # 构建纯净精简源码分发包
     ├── install_and_run.ps1     # 源码包一键环境初始化与启动
     └── privacy_gate.py         # Fail-Closed 仓库与发行产物隐私安全门禁
@@ -224,21 +228,18 @@ cd ..
 backend\.venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 
-### 打包 Windows 独立 `.exe` 与隐私验证
+### 打包 Windows 标准安装程序与隐私验证
+
+前置依赖：**Inno Setup 6**（可通过 `winget install JRSoftware.InnoSetup` 一键安装）。
 
 ```powershell
-# 方式 A：一键构建独立发行包 + 自动执行隐私门禁与隔离冒烟测试
-powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1
+# 方式 A（推荐）：一键构建官方签名嵌入式运行时 + Inno Setup 安装程序 + 便携 ZIP + 隐私门禁与隔离冒烟测试
+powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -Version 1.4.0
 
-# 若尚未安装 PyInstaller，可附加 -InstallPyInstaller
-powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1 -InstallPyInstaller
+# 仅前端无改动时可跳过 npm run build 加速打包
+powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -Version 1.4.0 -SkipFrontendBuild
 
-# 方式 B：仅快速重建本地 dist\PaperPrism\PaperPrism.exe
-backend\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm paperprism.spec
-backend\.venv\Scripts\python.exe scripts\privacy_gate.py --mode release dist\PaperPrism
-backend\.venv\Scripts\python.exe scripts\privacy_gate.py --smoke-test dist\PaperPrism\PaperPrism.exe
-
-# 方式 C：构建纯净精简源码分发包
+# 方式 B：构建纯净精简源码分发包
 powershell -ExecutionPolicy Bypass -File scripts\build_portable_source.ps1
 ```
 

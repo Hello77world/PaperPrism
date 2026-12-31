@@ -243,6 +243,12 @@ def _matches_any_glob(rel_posix: str, globs: Iterable[str]) -> bool:
     return any(fnmatch.fnmatch(rel_posix, g) for g in globs)
 
 
+def _is_third_party_site_package(rel_posix: str) -> bool:
+    """Return True only for upstream PyPI packages inside bundled runtime/Lib/site-packages/."""
+    lower = _normalize_rel_path(rel_posix).lower()
+    return lower.startswith("runtime/lib/site-packages/") or "/runtime/lib/site-packages/" in lower
+
+
 def _check_path_blacklist(rel_posix: str) -> list[Finding]:
     findings: list[Finding] = []
     norm = _normalize_rel_path(rel_posix)
@@ -252,15 +258,19 @@ def _check_path_blacklist(rel_posix: str) -> list[Finding]:
 
     lower_parts = [p.lower() for p in parts]
     filename_lower = lower_parts[-1]
+    in_third_party_pkg = _is_third_party_site_package(norm)
 
-    # 1. Forbidden directory segments
+    # 1. Forbidden directory segments (allow upstream Python module package named 'logs', e.g. opentelemetry/logs)
     for seg in lower_parts[:-1]:
         if seg in FORBIDDEN_DIR_SEGMENTS:
+            if in_third_party_pkg and seg == "logs":
+                continue
             findings.append(Finding("BLACKLIST_DIR", norm, f"Forbidden directory segment '{seg}'"))
             return findings
     if filename_lower in FORBIDDEN_DIR_SEGMENTS:
-        findings.append(Finding("BLACKLIST_DIR", norm, f"Forbidden path '{filename_lower}'"))
-        return findings
+        if not (in_third_party_pkg and filename_lower == "logs"):
+            findings.append(Finding("BLACKLIST_DIR", norm, f"Forbidden path '{filename_lower}'"))
+            return findings
 
     # 2. Forbidden nested subsequences (e.g. backend/data)
     for subseq in FORBIDDEN_PATH_SUBSEQUENCES:
@@ -317,6 +327,7 @@ def _scan_text_content(
 
     is_test_file = mode == "git" and _matches_any_glob(norm, TEST_KEY_WHITELIST_GLOBS)
     is_storage_key_whitelisted = _matches_any_glob(norm, STORAGE_KEY_NAME_WHITELIST_GLOBS)
+    in_third_party_pkg = mode == "release" and _is_third_party_site_package(norm)
 
     findings: list[Finding] = []
     # For single-line minified JS bundles, avoid scanning huge line splits redundantly
@@ -325,6 +336,9 @@ def _scan_text_content(
         if rule.allow_in_tests and is_test_file:
             continue
         if rule.allow_in_storage_key_whitelist and is_storage_key_whitelisted:
+            continue
+        # Third-party PyPI wheels may include generic home-path docstring examples or common first names
+        if in_third_party_pkg and rule.name in {"windows_user_path", "current_username_token"}:
             continue
 
         for line_no, line_text in enumerate(lines, start=1):
@@ -469,7 +483,18 @@ def _pick_free_port() -> int:
 
 def _locate_smoke_target(base_dir: Path) -> tuple[list[str], Path]:
     """Resolve command and release root directory for smoke testing."""
-    # 1. Direct PaperPrism.exe in dir or nested 1 level
+    # 1. Bundled Embeddable Python runtime (runtime/python.exe + desktop_app.py) in dir or nested 1 level
+    direct_runtime_py = base_dir / "runtime" / "python.exe"
+    direct_py = base_dir / "desktop_app.py"
+    if direct_runtime_py.is_file() and direct_py.is_file():
+        return [str(direct_runtime_py), "-B", str(direct_py)], base_dir
+    for child_runtime_py in base_dir.glob("*/runtime/python.exe"):
+        candidate_dir = child_runtime_py.parent.parent
+        candidate_entry = candidate_dir / "desktop_app.py"
+        if child_runtime_py.is_file() and candidate_entry.is_file():
+            return [str(child_runtime_py), "-B", str(candidate_entry)], candidate_dir
+
+    # 2. Direct PaperPrism.exe in dir or nested 1 level
     direct_exe = base_dir / "PaperPrism.exe"
     if direct_exe.is_file():
         return [str(direct_exe)], base_dir
@@ -477,8 +502,7 @@ def _locate_smoke_target(base_dir: Path) -> tuple[list[str], Path]:
         if child_exe.is_file():
             return [str(child_exe)], child_exe.parent
 
-    # 2. Source bundle desktop_app.py in dir or nested 1 level
-    direct_py = base_dir / "desktop_app.py"
+    # 3. Source bundle desktop_app.py in dir or nested 1 level
     if direct_py.is_file():
         return [sys.executable, "-B", str(direct_py)], base_dir
     for child_py in base_dir.glob("*/desktop_app.py"):
@@ -486,7 +510,7 @@ def _locate_smoke_target(base_dir: Path) -> tuple[list[str], Path]:
             return [sys.executable, "-B", str(child_py)], child_py.parent
 
     raise FileNotFoundError(
-        f"No PaperPrism.exe or desktop_app.py found under smoke-test target: {base_dir}"
+        f"No bundled runtime, PaperPrism.exe, or desktop_app.py found under smoke-test target: {base_dir}"
     )
 
 
