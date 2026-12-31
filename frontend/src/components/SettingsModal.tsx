@@ -25,6 +25,7 @@ import {
   Sparkles,
   StickyNote,
   Trash2,
+  Type,
   Wallet,
   X,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ import type {
 } from '../types';
 import { DOMAIN_PRESET_OPTIONS, getDomainProfile } from '../lib/domainProfiles';
 import {
+  ANALYSIS_TEXT_SIZE_OPTIONS,
   clearAllApiKeys,
   DEFAULT_GRAPH_SETTINGS,
   formatReasoningEffortLabel,
@@ -61,6 +63,7 @@ import {
   PROVIDER_PRESETS,
   REASONING_EFFORT_PRESETS,
   saveAllProviderProfiles,
+  type AnalysisTextSize,
   type ProviderProfile,
   type StoredLlmConfig,
 } from '../lib/settings';
@@ -99,6 +102,8 @@ interface SettingsModalProps {
   onChangeAutoAnalyzeMulti?: (next: boolean) => void;
   showPdfNoteIcons?: boolean;
   onChangeShowPdfNoteIcons?: (show: boolean) => void;
+  analysisTextSize?: AnalysisTextSize;
+  onChangeAnalysisTextSize?: (size: AnalysisTextSize) => void;
 }
 
 const PROVIDER_ORDER: LlmProvider[] = ['gemini', 'deepseek', 'openai_compatible'];
@@ -201,6 +206,8 @@ export function SettingsModal({
   onChangeAutoAnalyzeMulti,
   showPdfNoteIcons = true,
   onChangeShowPdfNoteIcons,
+  analysisTextSize = 'standard',
+  onChangeAnalysisTextSize,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [configDraft, setConfigDraft] = useState<StoredLlmConfig>(() => loadAllProviderProfiles());
@@ -800,6 +807,70 @@ export function SettingsModal({
               </div>
               <ThemeToggle mode={themeMode} onChange={onChangeTheme} showLabels />
             </div>
+
+            {/* 1b. Analysis Panel Typography Size & Line Height */}
+            {onChangeAnalysisTextSize && (
+              <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Type className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                        分析面板正文字号 / 行距
+                      </div>
+                      <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                        联动调整字号、行距与段落留白（不影响流程图与 PDF）
+                      </p>
+                    </div>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="分析面板正文字号与行距"
+                    className="inline-flex items-center rounded-xl border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-900 p-1 gap-1 shrink-0"
+                  >
+                    {ANALYSIS_TEXT_SIZE_OPTIONS.map((opt) => {
+                      const active = analysisTextSize === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          title={opt.description}
+                          onClick={() => onChangeAnalysisTextSize(opt.value)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex flex-col items-center leading-tight ${
+                            active
+                              ? 'bg-indigo-600 text-white shadow-sm'
+                              : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          <span
+                            className={`text-[9.5px] font-mono mt-0.5 ${
+                              active ? 'text-indigo-100' : 'text-ink-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {opt.spec}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live Typography Preview */}
+                <div className="rounded-lg border border-paper-200/80 dark:border-slate-700/70 bg-paper-50/75 dark:bg-slate-900/70 px-3.5 py-2.5 text-ink-800 dark:text-slate-200">
+                  <div className="pp-prose">
+                    <p className="pp-prose-para">
+                      预览示例：该模块在保持线性复杂度的前提下，通过多尺度门控融合显著提升了长序列建模的稳定性。
+                    </p>
+                    <p className="pp-prose-para">
+                      切换「紧凑 / 标准 / 舒适」可即时对比字号、行距与段落留白差异。
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 2. Current Paper Analysis Mode & Discipline Preset */}
             <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 divide-y divide-paper-100 dark:divide-slate-700/80">

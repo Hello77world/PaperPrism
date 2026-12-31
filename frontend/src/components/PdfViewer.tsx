@@ -19,12 +19,15 @@ import {
   Languages,
   Loader2,
   Maximize2,
+  Moon,
   Pencil,
+  PlusCircle,
   RefreshCw,
   Search,
   Sparkles,
   Square,
   StickyNote,
+  Sun,
   TextCursorInput,
   Trash2,
   X,
@@ -95,6 +98,9 @@ interface PdfViewerProps {
   onDeleteAnnotation?: (id: string) => Promise<void> | void;
   showNoteIcons?: boolean;
   onToggleNoteIcons?: (show: boolean) => void;
+  nightMode?: boolean;
+  onToggleNightMode?: (enabled: boolean) => void;
+  onAddTerm?: (term: string) => Promise<{ change_summary?: string; addedCount?: number } | void> | void;
   onSnipToChat?: (payload: { dataUrl: string; page: number }) => void;
   initialPage?: number;
   onCurrentPageChange?: (page: number) => void;
@@ -462,6 +468,7 @@ interface PdfPageCanvasProps {
   pageAnnotations: PaperAnnotation[];
   activeAnnotationId: string | null;
   showNoteIcons: boolean;
+  nightMode: boolean;
   onOpenAnnotationPopover: (
     annotation: PaperAnnotation,
     anchorPoint: { clientX: number; clientY: number }
@@ -495,6 +502,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   pageAnnotations,
   activeAnnotationId,
   showNoteIcons,
+  nightMode,
   onOpenAnnotationPopover,
   searchQuery,
   activeSearchHitIndexInPage,
@@ -810,12 +818,24 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     <div
       ref={(el) => registerPageEl(pageNumber, el)}
       data-page-number={pageNumber}
-      className="relative bg-white shadow-md shadow-ink-900/10 ring-1 ring-paper-300/80 rounded-sm shrink-0"
+      className={`relative shadow-md rounded-sm shrink-0 ring-1 transition-colors ${
+        nightMode
+          ? 'bg-[#1b1f27] shadow-black/35 ring-slate-700/85'
+          : 'bg-white shadow-ink-900/10 ring-paper-300/80'
+      }`}
       style={{ width: `${displaySize.width}px`, height: `${displaySize.height}px` }}
     >
       {shouldRender ? (
         <>
-          <canvas ref={canvasRef} className="block w-full h-full rounded-sm" />
+          <canvas
+            ref={canvasRef}
+            className="block w-full h-full rounded-sm transition-[filter] duration-200"
+            style={
+              nightMode
+                ? { filter: 'invert(0.88) hue-rotate(180deg) brightness(0.95) contrast(0.92)' }
+                : undefined
+            }
+          />
           <div
             ref={textLayerRef}
             style={
@@ -823,10 +843,18 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
                 ? { transform: `scale(${textLayerScaleRatio})`, transformOrigin: '0 0' }
                 : undefined
             }
-            className={`pdf-text-layer ${panMode ? 'pointer-events-none select-none' : ''}`}
+            className={`pdf-text-layer ${nightMode ? 'pdf-text-layer-night' : ''} ${
+              panMode ? 'pointer-events-none select-none' : ''
+            }`}
           />
           {!hasPainted && !renderError && (
-            <div className="pointer-events-none absolute inset-0 z-[6] flex items-center justify-center gap-1.5 text-[11px] font-mono text-ink-400 bg-white/80">
+            <div
+              className={`pointer-events-none absolute inset-0 z-[6] flex items-center justify-center gap-1.5 text-[11px] font-mono ${
+                nightMode
+                  ? 'text-slate-400 bg-[#1b1f27]/85'
+                  : 'text-ink-400 bg-white/80'
+              }`}
+            >
               <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
               <span>正在渲染第 {pageNumber} 页...</span>
             </div>
@@ -930,6 +958,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
                       width: `${Math.max(0.005, Math.min(1, r.width)) * 100}%`,
                       height: `${Math.max(0.0055, Math.min(1, r.height)) * 100}%`,
                       backgroundColor: isActive ? style.fillActive : style.fillIdle,
+                      mixBlendMode: nightMode ? 'screen' : 'multiply',
                     }}
                     title={ann.note.trim() ? ann.note.trim() : ann.quote || '已保存高亮'}
                     className={`pdf-annotation-rect absolute rounded-[2px] transition-colors ${
@@ -1325,6 +1354,9 @@ export function PdfViewer({
   onDeleteAnnotation,
   showNoteIcons: controlledShowNoteIcons,
   onToggleNoteIcons,
+  nightMode: controlledNightMode,
+  onToggleNightMode,
+  onAddTerm,
   onSnipToChat,
   initialPage,
   onCurrentPageChange,
@@ -1354,6 +1386,16 @@ export function PdfViewer({
     }
     onToggleNoteIcons?.(next);
   }, [controlledShowNoteIcons, effectiveShowNoteIcons, onToggleNoteIcons]);
+
+  const [internalNightMode, setInternalNightMode] = useState(false);
+  const effectiveNightMode = controlledNightMode ?? internalNightMode;
+  const handleToggleNightMode = useCallback(() => {
+    const next = !effectiveNightMode;
+    if (controlledNightMode === undefined) {
+      setInternalNightMode(next);
+    }
+    onToggleNightMode?.(next);
+  }, [controlledNightMode, effectiveNightMode, onToggleNightMode]);
 
   const [snipMode, setSnipMode] = useState(false);
   const [snipDraft, setSnipDraft] = useState<SnipDraftBox | null>(null);
@@ -1391,10 +1433,17 @@ export function PdfViewer({
     mode: ExplainSelectionMode;
     selectedText: string;
     page: number | null;
+    rects: AnnotationRect[];
     loading: boolean;
     answer: string;
     error: ErrorDiagnostic | null;
     copied: boolean;
+    savingNote: boolean;
+    savedNote: boolean;
+    saveNoteError: string | null;
+    addingTerm: boolean;
+    addedTerm: boolean;
+    addTermError: string | null;
   } | null>(null);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -1603,7 +1652,12 @@ export function PdfViewer({
   }, [pdfUrl]);
 
   const runSelectionExplain = useCallback(
-    async (selectedText: string, page: number | null, mode: ExplainSelectionMode) => {
+    async (
+      selectedText: string,
+      page: number | null,
+      mode: ExplainSelectionMode,
+      rects: AnnotationRect[] = []
+    ) => {
       const trimmed = selectedText.trim();
       if (trimmed.length < 2 || !paperId || !llmSettings) return;
 
@@ -1617,10 +1671,17 @@ export function PdfViewer({
         mode,
         selectedText: trimmed,
         page,
+        rects,
         loading: true,
         answer: '',
         error: null,
         copied: false,
+        savingNote: false,
+        savedNote: false,
+        saveNoteError: null,
+        addingTerm: false,
+        addedTerm: false,
+        addTermError: null,
       });
 
       try {
@@ -2766,6 +2827,30 @@ export function PdfViewer({
             </button>
           )}
 
+          {/* Toggle PDF Night Reading / Soft Invert Filter */}
+          <button
+            type="button"
+            onClick={handleToggleNightMode}
+            className={`p-1 rounded transition-colors ${
+              effectiveNightMode
+                ? 'bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300'
+                : 'text-ink-500 dark:text-slate-400 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-800 dark:hover:text-slate-200'
+            }`}
+            title={
+              effectiveNightMode
+                ? '关闭 PDF 夜读反色滤镜（恢复原纸白底）'
+                : '开启 PDF 夜读反色 / 护眼滤镜（不影响高亮、选词与页边笔记图标）'
+            }
+            aria-label={effectiveNightMode ? '关闭 PDF 夜读反色' : '开启 PDF 夜读反色'}
+            aria-pressed={effectiveNightMode}
+          >
+            {effectiveNightMode ? (
+              <Sun className="w-3.5 h-3.5" />
+            ) : (
+              <Moon className="w-3.5 h-3.5" />
+            )}
+          </button>
+
           {/* Toggle PDF Outer-Margin Note Icons */}
           <button
             type="button"
@@ -3084,6 +3169,7 @@ export function PdfViewer({
                 pageAnnotations={annotationsByPage.get(pageNum) ?? EMPTY_ANNOTATIONS}
                 activeAnnotationId={activeAnnotationId}
                 showNoteIcons={effectiveShowNoteIcons}
+                nightMode={effectiveNightMode}
                 onOpenAnnotationPopover={openAnnotationPopover}
                 searchQuery={searchOpen ? searchQuery : ''}
                 activeSearchHitIndexInPage={
@@ -3421,7 +3507,12 @@ export function PdfViewer({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() =>
-                    void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'explain')
+                    void runSelectionExplain(
+                      selectionMenu.text,
+                      selectionMenu.page,
+                      'explain',
+                      selectionMenu.rects
+                    )
                   }
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors whitespace-nowrap"
                 >
@@ -3432,7 +3523,12 @@ export function PdfViewer({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() =>
-                    void runSelectionExplain(selectionMenu.text, selectionMenu.page, 'translate')
+                    void runSelectionExplain(
+                      selectionMenu.text,
+                      selectionMenu.page,
+                      'translate',
+                      selectionMenu.rects
+                    )
                   }
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition-colors whitespace-nowrap"
                 >
@@ -3637,7 +3733,8 @@ export function PdfViewer({
                   void runSelectionExplain(
                     explainCard.selectedText,
                     explainCard.page,
-                    explainCard.mode === 'explain' ? 'translate' : 'explain'
+                    explainCard.mode === 'explain' ? 'translate' : 'explain',
+                    explainCard.rects
                   )
                 }
                 className="px-2 py-0.5 rounded-md border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-[10.5px] font-medium text-ink-700 dark:text-slate-300 disabled:opacity-45 transition-colors"
@@ -3739,7 +3836,8 @@ export function PdfViewer({
                       void runSelectionExplain(
                         explainCard.selectedText,
                         explainCard.page,
-                        explainCard.mode
+                        explainCard.mode,
+                        explainCard.rects
                       )
                     }
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-700 dark:text-slate-200 text-[11px] font-medium"
@@ -3753,6 +3851,153 @@ export function PdfViewer({
               <RichMathMarkdown content={explainCard.answer} />
             )}
           </div>
+
+          {/* Quick Close-Loop Action Footer: Save as Annotation / Add to Glossary */}
+          {!explainCard.loading && (onCreateAnnotation || onAddTerm) && (
+            <div className="shrink-0 px-3.5 py-2 border-t border-paper-200 dark:border-slate-800 bg-paper-50/85 dark:bg-slate-900/95 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {onCreateAnnotation && explainCard.answer && !explainCard.error && (
+                    <button
+                      type="button"
+                      disabled={explainCard.savingNote}
+                      onClick={async () => {
+                        const snapshot = explainCard;
+                        setExplainCard((prev) =>
+                          prev
+                            ? { ...prev, savingNote: true, saveNoteError: null }
+                            : null
+                        );
+                        try {
+                          await onCreateAnnotation({
+                            page: Math.max(1, snapshot.page ?? currentPage),
+                            quote: snapshot.selectedText,
+                            note: snapshot.answer.trim(),
+                            color: annotationColor,
+                            kind: snapshot.rects.length > 0 ? 'highlight' : 'note',
+                            rects: snapshot.rects,
+                          });
+                          setExplainCard((prev) =>
+                            prev && prev.selectedText === snapshot.selectedText
+                              ? { ...prev, savingNote: false, savedNote: true, saveNoteError: null }
+                              : prev
+                          );
+                        } catch (err) {
+                          const diag = normalizeErrorDiagnostic(err, {
+                            defaultTitle: '存为批注失败',
+                          });
+                          setExplainCard((prev) =>
+                            prev && prev.selectedText === snapshot.selectedText
+                              ? {
+                                  ...prev,
+                                  savingNote: false,
+                                  saveNoteError: diag.message || diag.title,
+                                }
+                              : prev
+                          );
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                        explainCard.savedNote
+                          ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-white dark:bg-slate-800 border-paper-300 dark:border-slate-700 text-ink-800 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-500/15 hover:border-amber-300 dark:hover:border-amber-500/40 hover:text-amber-800 dark:hover:text-amber-200'
+                      }`}
+                      title={`将划词原文与当前${explainCard.mode === 'translate' ? '翻译' : '解释'}存为第 ${explainCard.page ?? currentPage} 页批注`}
+                    >
+                      {explainCard.savingNote ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>保存中…</span>
+                        </>
+                      ) : explainCard.savedNote ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>已存批注</span>
+                        </>
+                      ) : (
+                        <>
+                          <StickyNote className="w-3 h-3" />
+                          <span>存为批注</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {onAddTerm && explainCard.selectedText.trim() && (
+                    <button
+                      type="button"
+                      disabled={explainCard.addingTerm}
+                      onClick={async () => {
+                        const snapshotText = explainCard.selectedText.trim();
+                        setExplainCard((prev) =>
+                          prev
+                            ? { ...prev, addingTerm: true, addTermError: null }
+                            : null
+                        );
+                        try {
+                          await onAddTerm(snapshotText.slice(0, 120));
+                          setExplainCard((prev) =>
+                            prev && prev.selectedText.trim() === snapshotText
+                              ? { ...prev, addingTerm: false, addedTerm: true, addTermError: null }
+                              : prev
+                          );
+                        } catch (err) {
+                          const diag = normalizeErrorDiagnostic(err, {
+                            defaultTitle: '加入术语失败',
+                          });
+                          setExplainCard((prev) =>
+                            prev && prev.selectedText.trim() === snapshotText
+                              ? {
+                                  ...prev,
+                                  addingTerm: false,
+                                  addTermError: diag.message || diag.title,
+                                }
+                              : prev
+                          );
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                        explainCard.addedTerm
+                          ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-white dark:bg-slate-800 border-paper-300 dark:border-slate-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 hover:border-indigo-300 dark:hover:border-indigo-500/45'
+                      }`}
+                      title={
+                        explainCard.selectedText.trim().length > 120
+                          ? '将截取前 120 个字符加入术语与符号抽屉（建议选中核心术语词组）'
+                          : '将该词条通过 AI 补漏加入右侧术语与符号抽屉'
+                      }
+                    >
+                      {explainCard.addingTerm ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>加入中…</span>
+                        </>
+                      ) : explainCard.addedTerm ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>已加术语</span>
+                        </>
+                      ) : (
+                        <>
+                          <PlusCircle className="w-3 h-3" />
+                          <span>加入术语</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+                <span className="text-[10px] font-mono text-ink-400 dark:text-slate-500 shrink-0">
+                  {explainCard.page ? `P.${explainCard.page}` : `P.${currentPage}`}
+                </span>
+              </div>
+
+              {(explainCard.saveNoteError || explainCard.addTermError) && (
+                <p className="text-[10.5px] text-rose-600 dark:text-rose-400 leading-snug break-words">
+                  {explainCard.saveNoteError || explainCard.addTermError}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

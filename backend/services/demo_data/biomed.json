@@ -1,0 +1,868 @@
+{
+  "registry": {
+    "id": "demo-biomed-v1",
+    "title": "Targeted Anti-IL-23R Antibody (Zelizumab) in Moderate-to-Severe Ulcerative Colitis (RELIEF-UC)",
+    "domain": "biomed",
+    "domain_label": "生物医药 / 临床",
+    "summary": "480 例多中心双盲 III 期临床 RCT 试验：含随机分组流程图、分层 CMH 显著性与安全性对照表。",
+    "badge": "临床 RCT · 实验流程",
+    "filename": "RELIEF_UC_Zelizumab_Phase3_RCT_Demo.pdf",
+    "arxiv_id": null,
+    "source_type": "demo",
+    "source_id": "demo-biomed-v1",
+    "source_url": null,
+    "required_snippets": [
+      "moderate-to-severe ulcerative colitis",
+      "1:1:1 ratio to receive intravenous Zelizumab",
+      "Modified Mayo Score (MMS)",
+      "Cochran-Mantel-Haenszel (CMH)",
+      "Zelizumab 400 mg (n=160)",
+      "fecal microbiome alpha-diversity signature"
+    ]
+  },
+  "pdf": {
+    "colors": {
+      "dark": [
+        0.1,
+        0.12,
+        0.18
+      ],
+      "muted": [
+        0.35,
+        0.38,
+        0.45
+      ]
+    },
+    "x0": 50.0,
+    "x1": 562.0,
+    "diagram": {
+      "height": 128.0,
+      "pad_bottom": 6.0,
+      "frame_color": [
+        0.8,
+        0.88,
+        0.85
+      ],
+      "frame_fill": [
+        0.97,
+        1.0,
+        0.99
+      ],
+      "frame_width": 0.9,
+      "label_fontsize": 7.8,
+      "label_color": [
+        0.12,
+        0.16,
+        0.2
+      ],
+      "overflow_label": "Biomed diagram box overflowed",
+      "boxes": [
+        {
+          "rect": [
+            62.0,
+            38.0,
+            152.0,
+            88.0
+          ],
+          "fill": [
+            0.89,
+            0.97,
+            0.94
+          ],
+          "border": [
+            0.09,
+            0.52,
+            0.4
+          ],
+          "label": "Screen & Enroll\nUC Patients (n=480)"
+        },
+        {
+          "rect": [
+            172.0,
+            14.0,
+            282.0,
+            56.0
+          ],
+          "fill": [
+            0.91,
+            0.95,
+            1.0
+          ],
+          "border": [
+            0.18,
+            0.42,
+            0.78
+          ],
+          "label": "Zelizumab 400mg\nIV Wk 0,4,8 (n=160)"
+        },
+        {
+          "rect": [
+            172.0,
+            70.0,
+            282.0,
+            112.0
+          ],
+          "fill": [
+            0.96,
+            0.96,
+            0.98
+          ],
+          "border": [
+            0.42,
+            0.45,
+            0.52
+          ],
+          "label": "Zelizumab 200mg /\nPlacebo (n=160 ea)"
+        },
+        {
+          "rect": [
+            306.0,
+            38.0,
+            418.0,
+            88.0
+          ],
+          "fill": [
+            0.99,
+            0.95,
+            0.87
+          ],
+          "border": [
+            0.74,
+            0.45,
+            0.1
+          ],
+          "label": "Week 12 Blinded\nEndoscopy & MMS"
+        },
+        {
+          "rect": [
+            440.0,
+            38.0,
+            550.0,
+            88.0
+          ],
+          "fill": [
+            0.95,
+            0.91,
+            0.99
+          ],
+          "border": [
+            0.45,
+            0.25,
+            0.76
+          ],
+          "label": "CMH ITT Analysis\n& 40-Wk Maint."
+        }
+      ],
+      "arrow_color": [
+        0.25,
+        0.38,
+        0.42
+      ],
+      "segments": [
+        [
+          [
+            152.0,
+            55.0
+          ],
+          [
+            172.0,
+            35.0
+          ]
+        ],
+        [
+          [
+            152.0,
+            72.0
+          ],
+          [
+            172.0,
+            91.0
+          ]
+        ],
+        [
+          [
+            282.0,
+            35.0
+          ],
+          [
+            306.0,
+            55.0
+          ]
+        ],
+        [
+          [
+            282.0,
+            91.0
+          ],
+          [
+            306.0,
+            72.0
+          ]
+        ],
+        [
+          [
+            418.0,
+            63.0
+          ],
+          [
+            440.0,
+            63.0
+          ]
+        ]
+      ]
+    },
+    "pages": [
+      {
+        "width": 612.0,
+        "height": 792.0,
+        "start_y": 34.0,
+        "items": [
+          {
+            "type": "textbox",
+            "text": "Targeted Anti-IL-23R Antibody (Zelizumab) in Moderate-to-Severe Ulcerative Colitis: A Phase III Randomized Double-Blind Placebo-Controlled Trial (RELIEF-UC)",
+            "fontsize": 13.5,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0,
+            "align": "center"
+          },
+          {
+            "type": "textbox",
+            "text": "Elena Rostova, Kenji Takahashi, Hao Lin  |  RELIEF-UC Multicenter Trial Group  |  NCT06148290",
+            "fontsize": 8.8,
+            "fontname": "helv",
+            "color": "muted",
+            "pad_bottom": 10.0,
+            "align": "center"
+          },
+          {
+            "type": "textbox",
+            "text": "Abstract",
+            "fontsize": 10.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "Background: Many patients with moderate-to-severe ulcerative colitis (UC) fail anti-TNF therapy or experience secondary loss of response. Zelizumab is a humanized IgG1 monoclonal antibody selectively blocking the IL-23 receptor (IL-23R) alpha-chain to suppress pathogenic Th17 mucosal inflammation without impairing IL-12 host defense. Methods: In this multicenter, double-blind, placebo-controlled Phase III trial, 480 adults with Modified Mayo Score (MMS) 5-9 were randomized 1:1:1 to intravenous Zelizumab 400 mg, Zelizumab 200 mg, or matched placebo at Weeks 0, 4, and 8. Results: At Week 12, clinical remission was achieved in 38.1% (61/160) of the 400 mg arm and 29.4% (47/160) of the 200 mg arm versus 11.9% (19/160) with placebo (adjusted difference +26.2%, 95% CI 17.4-35.0, p < 0.001).",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "1 Introduction",
+            "fontsize": 10.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "Ulcerative colitis causes relapsing colonic mucosal ulceration, steroid dependence, and elevated colectomy risk. While p40-targeted biologics neutralize both IL-12 and IL-23, selective IL-23R blockade directly interrupts downstream STAT3 phosphorylation in mucosal Th17 and ILC3 cells while preserving systemic Th1 immunity. RELIEF-UC rigorously evaluates induction efficacy, mucosal healing, and dose-response safety across 64 international clinical centers.",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "2 Study Design and Patients & Methods",
+            "fontsize": 10.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 5.0
+          },
+          {
+            "type": "diagram"
+          },
+          {
+            "type": "textbox",
+            "text": "Figure 1: RELIEF-UC Phase III randomized double-blind experimental protocol. Stratified 1:1:1 allocation across biologic-naive and anti-TNF-refractory strata followed by blinded central endoscopic adjudication at Week 12.",
+            "fontsize": 8.2,
+            "fontname": "helv",
+            "color": "muted",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "2.1 Patient Eligibility and Stratified Randomization",
+            "fontsize": 9.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "Eligible patients (aged 18-75 years) had confirmed moderate-to-severe ulcerative colitis for >= 3 months with central-read endoscopic subscore >= 2 and total MMS 5-9. Participants (n = 480) were randomly assigned in a 1:1:1 ratio to receive intravenous Zelizumab 400 mg, Zelizumab 200 mg, or placebo, stratified by prior anti-TNF failure (46.5% refractory) and baseline corticosteroid use.",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 8.0
+          },
+          {
+            "type": "textbox",
+            "text": "2.2 Dosing Regimen and Biomarker Sampling",
+            "fontsize": 9.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "Induction doses were administered intravenously at Weeks 0, 4, and 8 over 60 minutes. Week-12 responders entered a 40-week subcutaneous maintenance extension (200 mg Q8W vs placebo). Fecal calprotectin (fCal) and serum high-sensitivity C-reactive protein (hs-CRP) were assayed centrally at Baseline, Week 4, and Week 12.",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 4.0
+          }
+        ]
+      },
+      {
+        "width": 612.0,
+        "height": 792.0,
+        "start_y": 38.0,
+        "items": [
+          {
+            "type": "textbox",
+            "text": "2.3 Clinical Endpoints and Statistical Analysis Plan",
+            "fontsize": 10.2,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "The primary endpoint was clinical remission at Week 12, defined by Modified Mayo Score (MMS) stool frequency <= 1, rectal bleeding = 0, and centrally read endoscopic subscore <= 1. Key secondary endpoints were Endoscopic Improvement (endoscopic subscore <= 1) and Histologic-Endoscopic Mucosal Remission (HEMR, Geboes <= 2B.0). Primary inference used the Intention-to-Treat (ITT) population with stratified Cochran-Mantel-Haenszel (CMH) testing and non-responder imputation (NRI) for missing Week-12 assessments, preserving two-sided alpha = 0.05 via hierarchical gatekeeping.",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 10.0
+          },
+          {
+            "type": "textbox",
+            "text": "3 Clinical Results and Safety Evaluation",
+            "fontsize": 11.0,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "All 480 randomized participants received at least one dose (94.2% completed Week-12 endoscopy). Both Zelizumab doses significantly outperformed placebo on clinical remission, endoscopic improvement, and HEMR. In the anti-TNF-refractory subgroup (n = 223), Zelizumab 400 mg achieved 31.1% remission vs 6.8% on placebo (OR = 6.18, 95% CI 2.42-15.79, p < 0.001). Median fCal dropped by 76.4% in the 400 mg arm vs 14.8% in placebo (p < 0.001).",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "Table 1: Primary and Key Secondary Efficacy Endpoints at Week 12 (ITT Population, NRI, stratified CMH test).",
+            "fontsize": 8.5,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Treatment Arm              | Clinical Remission | Endoscopic Impr. | HEMR (Mucosal) | CMH p-value\n---------------------------------------------------------------------------------------------------\nPlacebo (n=160)            |   11.9% (19/160)   |   18.8% (30/160) |   8.1% (13/160)|     --\nZelizumab 200 mg (n=160)   |   29.4% (47/160)   |   40.6% (65/160) |  22.5% (36/160)|  p < 0.001\nZelizumab 400 mg (n=160)   |   38.1% (61/160)   |   49.4% (79/160) |  30.6% (49/160)|  p < 0.001",
+            "fontsize": 7.7,
+            "fontname": "cour",
+            "color": "dark",
+            "pad_bottom": 11.0
+          },
+          {
+            "type": "textbox",
+            "text": "Table 2: Adverse Events and Subgroup Sensitivity Outcomes through Week 12 (Safety Population, n=480).",
+            "fontsize": 8.5,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Safety / Subgroup Metric                 | Placebo (n=160) | Zelizumab 200mg | Zelizumab 400mg\n-----------------------------------------------------------------------------------------------\nAny Treatment-Emergent AE (TEAE)         |      46.9%      |      44.4%      |      45.6%\nSerious Adverse Events (SAE)             |       5.6%      |       3.1%      |       3.8%\nSerious Infections / Opportunistic Inf.  |       1.3%      |       0.6%      |       1.3%\nAnti-TNF-Refractory Clinical Remission   |       6.8%      |      21.6%      |      31.1%",
+            "fontsize": 7.7,
+            "fontname": "cour",
+            "color": "dark",
+            "pad_bottom": 12.0
+          },
+          {
+            "type": "textbox",
+            "text": "4 Discussion, Limitations, and Exploratory Hypotheses",
+            "fontsize": 11.0,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Safety profiles were comparable across arms with no tuberculosis reactivation or malignancy signals during 12-week induction. Limitations include the 12-week primary window and exclusion of pediatric or acute severe colitis cohorts. Exploratory Note: Based on prior literature, we speculate that baseline fecal microbiome alpha-diversity signature may prospectively stratify 52-week sustained responders, though shotgun metagenomic sequencing was not collected in RELIEF-UC and remains an untested hypothesis for Phase IV studies.",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 10.0
+          },
+          {
+            "type": "textbox",
+            "text": "5 Conclusion",
+            "fontsize": 11.0,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Selective IL-23R inhibition with Zelizumab (400 mg and 200 mg) produced clinically meaningful, statistically robust improvements in clinical remission and histologic-endoscopic mucosal healing in moderate-to-severe UC with favorable short-term tolerability.",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 6.0
+          }
+        ]
+      }
+    ],
+    "metadata": {
+      "title": "Targeted Anti-IL-23R Antibody (Zelizumab) in Moderate-to-Severe Ulcerative Colitis: A Phase III Randomized Double-Blind Placebo-Controlled Trial (RELIEF-UC)",
+      "author": "Elena Rostova, Kenji Takahashi, Hao Lin",
+      "subject_prefix": "PaperPrism Biomed Demo"
+    }
+  },
+  "analysis": {
+    "anchor_needles": {
+      "a_abs": [
+        "moderate-to-severe ulcerative colitis"
+      ],
+      "a_fig1": [
+        "Figure 1: RELIEF-UC Phase III"
+      ],
+      "a_elig": [
+        "1:1:1 ratio to receive intravenous Zelizumab"
+      ],
+      "a_dose": [
+        "Fecal calprotectin (fCal)"
+      ],
+      "a_stat": [
+        "Cochran-Mantel-Haenszel (CMH)"
+      ],
+      "a_res": [
+        "anti-TNF-refractory subgroup"
+      ],
+      "a_tab1": [
+        "Zelizumab 400 mg (n=160)"
+      ],
+      "a_tab2": [
+        "Serious Adverse Events (SAE)"
+      ],
+      "a_disc": [
+        "fecal microbiome alpha-diversity signature"
+      ]
+    },
+    "paper_meta": {
+      "title": "Targeted Anti-IL-23R Antibody (Zelizumab) in Moderate-to-Severe Ulcerative Colitis: A Phase III Randomized Double-Blind Placebo-Controlled Trial (RELIEF-UC)",
+      "authors": [
+        "Elena Rostova",
+        "Kenji Takahashi",
+        "Hao Lin"
+      ],
+      "arxiv_id": null,
+      "paper_type": "clinical_study",
+      "domain": "biomed",
+      "domain_preset": "auto",
+      "source_type": "demo",
+      "source_id": "demo-biomed-v1",
+      "source_url": null,
+      "one_line_summary": "在 480 例中重度溃疡性结肠炎（UC）多中心双盲 III 期 RCT 中，选择性抗 IL-23R 单抗 Zelizumab 400 mg 第 12 周临床缓解率达 38.1%（安慰剂 11.9%，p < 0.001），并显著提升组织学-内镜黏膜愈合且安全性与安慰剂相当。",
+      "core_problem": "大量中重度溃疡性结肠炎患者对抗 TNF 生物制剂原发无效或继发失应答，而传统抗 p40 抗体同时阻断 IL-12 与 IL-23 可能削弱宿主 Th1 免疫防御。",
+      "core_method": "开展 64 中心、双盲安慰剂对照 III 期随机试验（n=480），按抗 TNF 治疗史分层 1:1:1 分配至 Zelizumab 400 mg / 200 mg / 安慰剂组，结合中央盲法内镜判读与分层 CMH 意向治疗（ITT/NRI）检验评估疗效与安全终点。"
+    },
+    "architecture_graph": {
+      "diagram_title": "RELIEF-UC III 期双盲临床随机试验方案与统计核验流程",
+      "diagram_mode": "experimental_protocol",
+      "nodes": [
+        {
+          "id": "n_enroll",
+          "label": "中重度 UC 患者入组",
+          "diff_tag": "io",
+          "group": "入组与分层随机化",
+          "param_state": "none",
+          "in_shape": "MMS 5-9",
+          "out_shape": "n=480",
+          "formula_ref": "Sec. 2.1",
+          "summary": "多中心筛选确诊 ≥3 个月、中央盲法内镜评分 ≥2 的中重度 UC 成人患者。",
+          "details": "共纳入 64 家临床中心 480 例成人患者（其中 46.5% 为抗 TNF 经治失败人群），排除急性重症结肠炎与儿童队列。",
+          "quote": "Eligible patients (aged 18-75 years) had confirmed moderate-to-severe ulcerative colitis",
+          "anchor_keys": [
+            "a_elig",
+            "a_fig1"
+          ]
+        },
+        {
+          "id": "n_rand",
+          "label": "分层 1:1:1 双盲随机",
+          "diff_tag": "backbone",
+          "group": "入组与分层随机化",
+          "param_state": "none",
+          "in_shape": "n=480",
+          "out_shape": "n=160/组",
+          "formula_ref": "Fig. 1",
+          "summary": "按既往抗 TNF 失败史及基线激素使用分层，随机均分至三个治疗臂。",
+          "details": "采用双盲安慰剂对照设计确保组间基线均衡，降低抗 TNF 难治人群比例失衡带来的混杂偏倚。",
+          "quote": "randomly assigned in a 1:1:1 ratio to receive intravenous Zelizumab 400 mg, Zelizumab 200 mg, or placebo",
+          "anchor_keys": [
+            "a_elig",
+            "a_fig1"
+          ]
+        },
+        {
+          "id": "n_zel400",
+          "label": "Zelizumab 400mg 诱导",
+          "diff_tag": "proposed",
+          "group": "双盲诱导与生物标志物",
+          "param_state": "none",
+          "in_shape": "n=160",
+          "out_shape": "Wk 0/4/8 IV",
+          "formula_ref": "Sec. 2.2",
+          "summary": "高剂量核心干预：特异性阻断 IL-23R α 链抑制 Th17/STAT3 黏膜炎症。",
+          "details": "第 0、4、8 周静脉滴注 400 mg，选择性靶向 IL-23R 而不干扰 IL-12 介导的系统性 Th1 抗感染免疫。",
+          "quote": "selectively blocking the IL-23 receptor (IL-23R) alpha-chain to suppress pathogenic Th17",
+          "anchor_keys": [
+            "a_abs",
+            "a_dose"
+          ]
+        },
+        {
+          "id": "n_zel200",
+          "label": "Zelizumab 200mg 剂量组",
+          "diff_tag": "modified",
+          "group": "双盲诱导与生物标志物",
+          "param_state": "none",
+          "in_shape": "n=160",
+          "out_shape": "Wk 0/4/8 IV",
+          "formula_ref": "Sec. 2.2",
+          "summary": "中剂量探索臂：评估剂量-效应关系及后续 40 周皮下维持方案衔接。",
+          "details": "同周期静脉给药 200 mg，用以验证疗效是否呈剂量依赖性（29.4% vs 38.1% 临床缓解率）。",
+          "quote": "Zelizumab 200 mg (n=160) | 29.4% (47/160)",
+          "anchor_keys": [
+            "a_elig",
+            "a_tab1"
+          ]
+        },
+        {
+          "id": "n_placebo",
+          "label": "匹配安慰剂对照组",
+          "diff_tag": "backbone",
+          "group": "双盲诱导与生物标志物",
+          "param_state": "none",
+          "in_shape": "n=160",
+          "out_shape": "Wk 0/4/8 IV",
+          "formula_ref": "Fig. 1",
+          "summary": "标准双盲阴性对照，建立自然波动与安慰剂应答基线（11.9%）。",
+          "details": "同体积同频次静脉安慰剂输注，同时执行一致的中央实验室 fCal 与 hs-CRP 炎症标志物采集。",
+          "quote": "Placebo (n=160) | 11.9% (19/160)",
+          "anchor_keys": [
+            "a_elig",
+            "a_dose"
+          ]
+        },
+        {
+          "id": "n_endo",
+          "label": "W12 中央盲法内镜判读",
+          "diff_tag": "backbone",
+          "group": "终点判读与统计检验",
+          "param_state": "none",
+          "in_shape": "94.2% 完成",
+          "out_shape": "MMS + HEMR",
+          "formula_ref": "Sec. 2.3",
+          "summary": "独立中央阅片评估改良 Mayo 评分、内镜改善及组织学黏膜愈合。",
+          "details": "同步测定第 4/12 周粪钙卫蛋白（fCal）与超敏 CRP，消除单中心研究者主观评分偏差。",
+          "quote": "centrally read endoscopic subscore <= 1",
+          "anchor_keys": [
+            "a_stat",
+            "a_res"
+          ]
+        },
+        {
+          "id": "n_cmh",
+          "label": "分层 CMH 检验 (ITT/NRI)",
+          "diff_tag": "loss",
+          "group": "终点判读与统计检验",
+          "param_state": "none",
+          "in_shape": "ITT n=480",
+          "out_shape": "α=0.05 门控",
+          "formula_ref": "Sec. 2.3",
+          "summary": "严格意向治疗分析与无应答填补（NRI），分层控制 I 类错误。",
+          "details": "通过分层 Cochran-Mantel-Haenszel 检验与层级门控策略依次检验主终点及次要终点（p < 0.001）。",
+          "quote": "Intention-to-Treat (ITT) population with stratified Cochran-Mantel-Haenszel (CMH) testing",
+          "anchor_keys": [
+            "a_stat"
+          ]
+        },
+        {
+          "id": "n_outcome",
+          "label": "临床缓解与安全终点",
+          "diff_tag": "io",
+          "group": "终点判读与统计检验",
+          "param_state": "none",
+          "in_shape": "Table 1-2",
+          "out_shape": "38.1% vs 11.9%",
+          "formula_ref": "Table 1",
+          "summary": "400mg 组临床缓解 +26.2%、HEMR 30.6%，严重不良事件与安慰剂相近。",
+          "details": "全人群与抗 TNF 难治亚组均显著获益（OR=6.18），且 TEAE（45.6% vs 46.9%）与严重感染（1.3% vs 1.3%）无升高信号。",
+          "quote": "Zelizumab 400 mg (n=160) | 38.1% (61/160) | 49.4% (79/160) | 30.6% (49/160) | p < 0.001",
+          "anchor_keys": [
+            "a_tab1",
+            "a_tab2"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "n_enroll",
+          "target": "n_rand",
+          "kind": "flow",
+          "label": "分层入组"
+        },
+        {
+          "id": "e2",
+          "source": "n_rand",
+          "target": "n_zel400",
+          "kind": "flow",
+          "label": "400mg"
+        },
+        {
+          "id": "e3",
+          "source": "n_rand",
+          "target": "n_zel200",
+          "kind": "flow",
+          "label": "200mg"
+        },
+        {
+          "id": "e4",
+          "source": "n_rand",
+          "target": "n_placebo",
+          "kind": "flow",
+          "label": "安慰剂"
+        },
+        {
+          "id": "e5",
+          "source": "n_zel400",
+          "target": "n_endo",
+          "kind": "flow",
+          "label": "W12 评估"
+        },
+        {
+          "id": "e6",
+          "source": "n_zel200",
+          "target": "n_endo",
+          "kind": "flow",
+          "label": "W12 评估"
+        },
+        {
+          "id": "e7",
+          "source": "n_placebo",
+          "target": "n_endo",
+          "kind": "flow",
+          "label": "盲法对照"
+        },
+        {
+          "id": "e8",
+          "source": "n_endo",
+          "target": "n_cmh",
+          "kind": "loss",
+          "label": "NRI 统计"
+        },
+        {
+          "id": "e9",
+          "source": "n_cmh",
+          "target": "n_outcome",
+          "kind": "flow",
+          "label": "主次终点"
+        }
+      ]
+    },
+    "innovations": [
+      {
+        "id": "inn_bio_1",
+        "title": "选择性抗 IL-23R 单抗 Zelizumab 显著提升第 12 周临床缓解与黏膜愈合",
+        "claim": "Zelizumab 400 mg 与 200 mg 诱导治疗 12 周可显著提高中重度 UC 患者临床缓解率（38.1%/29.4% vs 11.9%）及组织学-内镜黏膜缓解（HEMR 30.6% vs 8.1%）。",
+        "diff_from_baseline": "相比传统抗 p40 单抗同时阻断 IL-12/IL-23，Zelizumab 选择性靶向 IL-23R α 链抑制 Th17 炎症通路并保留 Th1 宿主免疫。",
+        "related_node_ids": [
+          "n_zel400",
+          "n_zel200",
+          "n_outcome"
+        ],
+        "ablation_evidence": "Table 1（n=480 ITT/NRI 分层 CMH 检验）：400 mg 较安慰剂校正差值 +26.2%（95% CI 17.4-35.0，p<0.001），内镜改善 49.4% vs 18.8%（p<0.001），中位 fCal 降幅 76.4% vs 14.8%（p<0.001）。",
+        "limitations_or_cost": "当前报告聚焦 12 周诱导期主终点，40 周维持期长期持久性与免疫原性数据尚未完全披露。",
+        "status": "verified",
+        "category": null,
+        "verification_reason": "具备 64 中心双盲安慰剂对照设计、n=480 充分样本量、中央盲法内镜判读及 ITT/NRI 分层 CMH 显著性检验（p<0.001），证据等级充分。",
+        "quote": "Zelizumab 400 mg (n=160) | 38.1% (61/160) | 49.4% (79/160) | 30.6% (49/160) | p < 0.001",
+        "claim_anchor_keys": [
+          "a_abs",
+          "a_res"
+        ],
+        "ablation_anchor_keys": [
+          "a_tab1"
+        ]
+      },
+      {
+        "id": "inn_bio_2",
+        "title": "在抗 TNF 经治失败难治亚组中保持显著临床获益",
+        "claim": "在既往抗 TNF 治疗失败的难治性 UC 亚组（n=223）中，Zelizumab 400 mg 仍实现 31.1% 临床缓解率，大幅领先安慰剂（6.8%）。",
+        "diff_from_baseline": "克服了抗 TNF 失应答患者换用同类制剂缓解率低的临床瓶颈。",
+        "related_node_ids": [
+          "n_rand",
+          "n_zel400",
+          "n_outcome"
+        ],
+        "ablation_evidence": "Section 3 与 Table 2 亚组分析显示：400 mg 组 vs 安慰剂组 OR = 6.18（95% CI 2.42–15.79，p < 0.001），200 mg 组达 21.6%。",
+        "limitations_or_cost": "亚组样本量相对全人群更小（置信区间较宽），且未与上市 JAK 抑制剂或抗 p19 单抗进行头对头对照。",
+        "status": "verified",
+        "category": null,
+        "verification_reason": "试验入组前即按抗 TNF 失败史预设分层随机（n=223），Table 2 与正文给出了明确的比值比 OR=6.18、95% CI 及 p<0.001 统计验证。",
+        "quote": "OR = 6.18, 95% CI 2.42-15.79, p < 0.001",
+        "claim_anchor_keys": [
+          "a_res"
+        ],
+        "ablation_anchor_keys": [
+          "a_tab2"
+        ]
+      },
+      {
+        "id": "inn_bio_3",
+        "title": "12 周诱导期安全性与严重感染发生率与安慰剂相当",
+        "claim": "选择性阻断 IL-23R 未增加治疗期间不良事件、严重不良事件或严重机会性感染风险。",
+        "diff_from_baseline": "相比广谱免疫抑制剂或 JAK 抑制剂，短期感染与严重不良反应风险更低。",
+        "related_node_ids": [
+          "n_placebo",
+          "n_outcome"
+        ],
+        "ablation_evidence": "Table 2 安全性人群（n=480）：TEAE 为 45.6%（400mg）/ 44.4%（200mg）vs 46.9%（安慰剂）；SAE 为 3.8% / 3.1% vs 5.6%；严重感染 1.3% / 0.6% vs 1.3%，无结核复发或恶性肿瘤。",
+        "limitations_or_cost": "12 周随访窗口偏短，罕见延迟不良事件（如长期肿瘤风险）需依赖 52 周及更长随访确认。",
+        "status": "verified",
+        "category": null,
+        "verification_reason": "Table 2 给出了全安全性人群（n=480）三臂并行不良事件、SAE 与严重感染发生率的完整定量对照数据。",
+        "quote": "Serious Adverse Events (SAE) | 5.6% | 3.1% | 3.8%",
+        "claim_anchor_keys": [
+          "a_disc"
+        ],
+        "ablation_anchor_keys": [
+          "a_tab2"
+        ]
+      },
+      {
+        "id": "inn_bio_4",
+        "title": "基线肠道菌群 α 多样性特征预测 52 周持久应答的生物标志物假设",
+        "claim": "作者在讨论部分推测，基线粪便菌群 α 多样性特征可用于前瞻性筛选 52 周持续临床缓解患者。",
+        "diff_from_baseline": "拟在现有 fCal/hs-CRP 炎症标志物外引入宏基因组菌群分层策略。",
+        "related_node_ids": [
+          "n_endo"
+        ],
+        "ablation_evidence": "原文明确说明 RELIEF-UC 并未采集鸟枪法宏基因组测序样本，该猜想未在本试验中检验，留待 IV 期研究验证。",
+        "limitations_or_cost": "缺乏队列验证数据时不可用于临床伴随诊断或用药筛选。",
+        "status": "unverified",
+        "category": null,
+        "verification_reason": "原文在 Section 4 讨论中明确承认未采集宏基因组菌群数据，属于缺乏实证样本与统计检验的探索性猜想。",
+        "quote": "shotgun metagenomic sequencing was not collected in RELIEF-UC and remains an untested hypothesis",
+        "claim_anchor_keys": [
+          "a_disc"
+        ],
+        "ablation_anchor_keys": []
+      }
+    ],
+    "glossary_and_symbols": [
+      {
+        "id": "bio_term_1",
+        "term": "Zelizumab",
+        "kind": "paper_term",
+        "plain_meaning": "选择性靶向 IL-23 受体（IL-23R）α 链的人源化 IgG1 单克隆抗体药物。",
+        "context_meaning": "本 III 期 RCT 核心试验药物（400 mg 与 200 mg 两个诱导剂量组），用于抑制黏膜 Th17 炎症。",
+        "quote": "Zelizumab is a humanized IgG1 monoclonal antibody selectively blocking the IL-23 receptor",
+        "first_anchor_key": "a_abs"
+      },
+      {
+        "id": "bio_term_2",
+        "term": "Modified Mayo Score (MMS)",
+        "kind": "paper_term",
+        "plain_meaning": "改良 Mayo 评分：综合排便频率、直肠出血与内镜表现的溃疡性结肠炎活动度标准评分（0–9 分）。",
+        "context_meaning": "本研究入组标准（5–9 分）与第 12 周主要临床缓解终点的核心判定尺标。",
+        "quote": "480 adults with Modified Mayo Score (MMS) 5-9",
+        "first_anchor_key": "a_abs"
+      },
+      {
+        "id": "bio_term_3",
+        "term": "HEMR",
+        "kind": "paper_term",
+        "plain_meaning": "组织学-内镜黏膜缓解（Histologic-Endoscopic Mucosal Remission），要求镜下与病理切片同时达标。",
+        "context_meaning": "比单纯症状缓解更严格的深度黏膜愈合次要终点（Geboes ≤ 2B.0），400mg 组达 30.6% vs 安慰剂 8.1%。",
+        "quote": "Histologic-Endoscopic Mucosal Remission (HEMR, Geboes <= 2B.0)",
+        "first_anchor_key": "a_stat"
+      },
+      {
+        "id": "bio_term_4",
+        "term": "Intention-to-Treat (ITT) / NRI",
+        "kind": "paper_term",
+        "plain_meaning": "意向治疗分析与无应答填补：所有随机化受试者均纳入原分组统计，缺失随访者保守计为未缓解。",
+        "context_meaning": "防止脱落偏倚的 III 期注册临床金标准统计策略。",
+        "quote": "Intention-to-Treat (ITT) population with stratified Cochran-Mantel-Haenszel (CMH) testing and non-responder imputation (NRI)",
+        "first_anchor_key": "a_stat"
+      },
+      {
+        "id": "bio_sym_1",
+        "term": "IL-23R",
+        "kind": "symbol",
+        "plain_meaning": "白细胞介素-23 受体（Interleukin-23 Receptor）。",
+        "context_meaning": "Zelizumab 精准阻断的靶点蛋白，下游调控 STAT3 磷酸化与 Th17/ILC3 促炎反应。",
+        "quote": "blocking the IL-23 receptor (IL-23R) alpha-chain",
+        "first_anchor_key": "a_abs"
+      },
+      {
+        "id": "bio_sym_2",
+        "term": "fCal",
+        "kind": "symbol",
+        "plain_meaning": "粪钙卫蛋白（Fecal Calprotectin），反映肠道中性粒细胞浸润程度的无创炎症标志物。",
+        "context_meaning": "中央实验室动态监测指标，400 mg 组第 12 周中位 fCal 下降 76.4%（安慰剂仅 14.8%）。",
+        "quote": "Fecal calprotectin (fCal) and serum high-sensitivity C-reactive protein (hs-CRP)",
+        "first_anchor_key": "a_dose"
+      },
+      {
+        "id": "bio_sym_3",
+        "term": "OR (95% CI)",
+        "kind": "symbol",
+        "plain_meaning": "比值比（Odds Ratio）及其 95% 置信区间，衡量治疗组相对于对照组达到临床终点的胜算倍数。",
+        "context_meaning": "抗 TNF 难治亚组中 400 mg 组相对安慰剂的 OR = 6.18（95% CI 2.42–15.79），证实显著疗效优势。",
+        "quote": "OR = 6.18, 95% CI 2.42-15.79, p < 0.001",
+        "first_anchor_key": "a_res"
+      },
+      {
+        "id": "bio_sym_4",
+        "term": "CMH",
+        "kind": "symbol",
+        "plain_meaning": "Cochran-Mantel-Haenszel 分层卡方检验。",
+        "context_meaning": "在控制抗 TNF 经治史与激素使用分层因素后，比较各剂量组与安慰剂组缓解率差异的主统计检验方法。",
+        "quote": "stratified Cochran-Mantel-Haenszel (CMH) testing",
+        "first_anchor_key": "a_stat"
+      }
+    ],
+    "usage_stats": {
+      "provider": "demo",
+      "model": "built-in-demo",
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "reasoning_tokens": 0,
+      "cached_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": null,
+      "estimated_cost_usd": null,
+      "pricing_note": "内置示例数据（未消耗真实 API 额度）",
+      "duration_sec": 0.0,
+      "requested_reasoning_effort": "medium",
+      "actual_reasoning_effort": "medium",
+      "reasoning_fallback_reason": null
+    }
+  }
+}

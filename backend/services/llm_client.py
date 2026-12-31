@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 import httpx
 from openai import AsyncOpenAI
@@ -1128,6 +1128,110 @@ def create_openai_client(config: LLMConfig) -> AsyncOpenAI:
     )
 
 
+def _extract_reasoning_text(obj: Any) -> str:
+    """Extract reasoning/thinking text from an OpenAI-compatible delta or message object."""
+    if obj is None:
+        return ""
+    if isinstance(obj, dict):
+        val = obj.get("reasoning_content") or obj.get("reasoning") or ""
+        return str(val) if val else ""
+    val = getattr(obj, "reasoning_content", None) or getattr(obj, "reasoning", None)
+    if val:
+        return str(val)
+    extra = getattr(obj, "model_extra", None)
+    if isinstance(extra, dict):
+        extra_val = extra.get("reasoning_content") or extra.get("reasoning")
+        if extra_val:
+            return str(extra_val)
+    return ""
+
+
+def _build_chat_messages(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    images_b64: list[tuple[str, str]] | None,
+    use_vision: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    has_vision_payload = bool(use_vision and images_b64)
+    text_only_messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    if not has_vision_payload:
+        return text_only_messages, text_only_messages, False
+    parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+    for label, img_data in images_b64 or []:
+        image_url = img_data if img_data.startswith("data:") else f"data:image/png;base64,{img_data}"
+        parts.append({"type": "text", "text": f"[视觉参考图: {label}]"})
+        parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": image_url},
+            }
+        )
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": parts},
+    ]
+    return messages, text_only_messages, True
+
+
+def _is_reasoner_model(model: str) -> bool:
+    low = (model or "").strip().lower()
+    return "reasoner" in low or "r1" in low
+
+
+def _resolve_effective_max_tokens(config: LLMConfig, max_tokens: int | None) -> int | None:
+    """Resolve a safe output max_tokens cap that avoids truncating thinking/reasoning models."""
+    if max_tokens is None or int(max_tokens) <= 0:
+        return None
+    cap = int(max_tokens)
+    model_low = (config.model or "").strip().lower()
+    if _is_reasoner_model(model_low):
+        return None
+    effort_low = (config.reasoning_effort or "").strip().lower()
+    if effort_low in ("high", "xhigh", "max"):
+        return None
+    # Gemini 2.5+/3.x thinking models share max_tokens with internal thinking tokens unless thinking is off.
+    if (
+        config.provider == "gemini"
+        and effort_low not in ("off", "none")
+        and any(tok in model_low for tok in ("2.5", "3.", "thinking", "pro"))
+    ):
+        return cap + 1536
+    return cap
+
+
+def build_lightweight_llm_config(config: LLMConfig) -> LLMConfig:
+    """Converge heavy reasoning effort on lightweight auxiliary tasks without switching the user's chosen model."""
+    model_low = (config.model or "").strip().lower()
+    if _is_reasoner_model(model_low):
+        return config
+    effort_low = (config.reasoning_effort or "").strip().lower()
+    if effort_low in ("medium", "high", "xhigh", "max"):
+        return LLMConfig(
+            provider=config.provider,
+            api_key=config.api_key,
+            base_url=config.base_url,
+            model=config.model,
+            use_vision=config.use_vision,
+            reasoning_effort="low",
+        )
+    # Gemini 2.5 models enable dynamic thinking by default; lowering to "low" for trivial auxiliary JSON tasks
+    # cuts unnecessary reasoning tokens while preserving quality (and safely falls back on 400 if unsupported).
+    if config.provider == "gemini" and config.reasoning_effort is None and "2.5" in model_low:
+        return LLMConfig(
+            provider=config.provider,
+            api_key=config.api_key,
+            base_url=config.base_url,
+            model=config.model,
+            use_vision=config.use_vision,
+            reasoning_effort="low",
+        )
+    return config
+
+
 class UnifiedLLMClient:
     """Unified OpenAI-compatible async streaming client supporting DeepSeek, Gemini, GLM, and custom endpoints."""
 
@@ -1139,33 +1243,18 @@ class UnifiedLLMClient:
         user_prompt: str,
         images_b64: list[tuple[str, str]] | None = None,
         temperature: float = 0.2,
+        max_tokens: int | None = None,
         progress_cb: Callable[[int, int], Any] | None = None,
         cancel_check: Callable[[], Awaitable[bool] | bool] | None = None,
     ) -> tuple[dict[str, Any], TokenUsage]:
         client = create_openai_client(config)
         try:
-            has_vision_payload = bool(config.use_vision and images_b64)
-            text_only_messages: list[dict[str, Any]] = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ]
-            if has_vision_payload:
-                parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-                for label, img_data in images_b64 or []:
-                    image_url = img_data if img_data.startswith("data:") else f"data:image/png;base64,{img_data}"
-                    parts.append({"type": "text", "text": f"[视觉参考图: {label}]"})
-                    parts.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": image_url},
-                        }
-                    )
-                messages: list[dict[str, Any]] = [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": parts},
-                ]
-            else:
-                messages = text_only_messages
+            messages, text_only_messages, has_vision_payload = _build_chat_messages(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                images_b64=images_b64,
+                use_vision=config.use_vision,
+            )
 
             base_kwargs: dict[str, Any] = {
                 "model": config.model,
@@ -1174,10 +1263,14 @@ class UnifiedLLMClient:
                 "stream_options": {"include_usage": True},
             }
 
-            is_reasoner = "reasoner" in config.model.lower()
+            is_reasoner = _is_reasoner_model(config.model)
             if not is_reasoner:
                 base_kwargs["temperature"] = temperature
                 base_kwargs["response_format"] = {"type": "json_object"}
+
+            eff_max_tokens = _resolve_effective_max_tokens(config, max_tokens)
+            if eff_max_tokens is not None:
+                base_kwargs["max_tokens"] = eff_max_tokens
 
             candidates = _build_thinking_candidates(config)
             resp, chosen, vision_fallback_reason = await self._create_with_fallback(
@@ -1214,6 +1307,112 @@ class UnifiedLLMClient:
         finally:
             await client.close()
 
+    async def stream_text_with_usage(
+        self,
+        *,
+        config: LLMConfig,
+        system_prompt: str,
+        user_prompt: str,
+        images_b64: list[tuple[str, str]] | None = None,
+        temperature: float = 0.25,
+        max_tokens: int | None = None,
+        cancel_check: Callable[[], Awaitable[bool] | bool] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream free-form Markdown/text deltas and optional reasoning deltas, ending with a usage event."""
+        client = create_openai_client(config)
+        resp: Any = None
+        try:
+            messages, text_only_messages, has_vision_payload = _build_chat_messages(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                images_b64=images_b64,
+                use_vision=config.use_vision,
+            )
+
+            base_kwargs: dict[str, Any] = {
+                "model": config.model,
+                "messages": messages,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+
+            is_reasoner = _is_reasoner_model(config.model)
+            if not is_reasoner:
+                base_kwargs["temperature"] = temperature
+
+            eff_max_tokens = _resolve_effective_max_tokens(config, max_tokens)
+            if eff_max_tokens is not None:
+                base_kwargs["max_tokens"] = eff_max_tokens
+
+            candidates = _build_thinking_candidates(config)
+            resp, chosen, vision_fallback_reason = await self._create_with_fallback(
+                client,
+                config,
+                base_kwargs,
+                candidates,
+                text_only_messages=text_only_messages if has_vision_payload else None,
+            )
+
+            final_usage = TokenUsage()
+            if not hasattr(resp, "__aiter__"):
+                if await _is_cancelled(cancel_check):
+                    raise AnalysisCancelledError("客户端已取消追问")
+                final_usage = _extract_usage_from_response(resp)
+                choices = getattr(resp, "choices", None)
+                if choices:
+                    msg = getattr(choices[0], "message", None)
+                    r_txt = _extract_reasoning_text(msg)
+                    if r_txt:
+                        yield {"type": "reasoning", "text": r_txt}
+                    c_txt = getattr(msg, "content", None) or ""
+                    if c_txt:
+                        yield {"type": "delta", "text": str(c_txt)}
+            else:
+                async for chunk in resp:
+                    if await _is_cancelled(cancel_check):
+                        raise AnalysisCancelledError("客户端已取消追问")
+
+                    chunk_usage = getattr(chunk, "usage", None)
+                    if chunk_usage is not None:
+                        final_usage = _extract_usage_from_obj(chunk_usage)
+
+                    choices = getattr(chunk, "choices", None)
+                    if choices:
+                        delta = getattr(choices[0], "delta", None)
+                        if delta is not None:
+                            r_txt = _extract_reasoning_text(delta)
+                            if r_txt:
+                                yield {"type": "reasoning", "text": r_txt}
+                            c_txt = getattr(delta, "content", None) or ""
+                            if c_txt:
+                                yield {"type": "delta", "text": str(c_txt)}
+
+            final_usage.requested_reasoning_effort = config.reasoning_effort or "model_default"
+            final_usage.actual_reasoning_effort = chosen.actual_effort
+            final_usage.reasoning_fallback_reason = chosen.fallback_reason
+            final_usage.vision_fallback_reason = vision_fallback_reason
+            yield {"type": "done", "usage": final_usage}
+        except (LLMCallError, AnalysisCancelledError):
+            raise
+        except Exception as exc:
+            detail = _scrub_secret(str(exc), config.api_key)
+            status_code = getattr(exc, "status_code", None)
+            raise LLMCallError(
+                f"调用 {config.provider} ({config.model}) 失败: {detail}",
+                status_code=status_code,
+            ) from exc
+        finally:
+            if resp is not None:
+                close_fn = getattr(resp, "close", None) or getattr(resp, "aclose", None)
+                if callable(close_fn):
+                    try:
+                        maybe_close = close_fn()
+                        if inspect.isawaitable(maybe_close):
+                            await maybe_close
+                    except Exception:
+                        pass
+            await client.close()
+
     async def complete_json(
         self,
         *,
@@ -1222,6 +1421,7 @@ class UnifiedLLMClient:
         user_prompt: str,
         images_b64: list[tuple[str, str]] | None = None,
         temperature: float = 0.2,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         parsed, _usage = await self.complete_json_with_usage(
             config=config,
@@ -1229,6 +1429,7 @@ class UnifiedLLMClient:
             user_prompt=user_prompt,
             images_b64=images_b64,
             temperature=temperature,
+            max_tokens=max_tokens,
         )
         return parsed
 
@@ -1307,6 +1508,19 @@ class UnifiedLLMClient:
                         attempt_kwargs.pop("temperature", None)
                         working_base.pop("temperature", None)
                         continue
+                    # Strip max_tokens if provider explicitly rejects it (e.g. endpoints requiring max_completion_tokens)
+                    if "max_tokens" in attempt_kwargs and (
+                        "max_tokens" in msg or "max_completion_tokens" in msg
+                    ):
+                        logger.warning(
+                            "LLM max_tokens fallback (%s / %s): %s",
+                            config.provider,
+                            config.model,
+                            safe_summary,
+                        )
+                        attempt_kwargs.pop("max_tokens", None)
+                        working_base.pop("max_tokens", None)
+                        continue
                     # If there is another thinking candidate, log and advance to it
                     if idx + 1 < len(candidates):
                         logger.warning(
@@ -1327,6 +1541,10 @@ class UnifiedLLMClient:
                     if "response_format" in attempt_kwargs:
                         attempt_kwargs.pop("response_format", None)
                         working_base.pop("response_format", None)
+                        continue
+                    if "max_tokens" in attempt_kwargs:
+                        attempt_kwargs.pop("max_tokens", None)
+                        working_base.pop("max_tokens", None)
                         continue
                     if vision_active:
                         logger.warning(
@@ -1378,9 +1596,9 @@ class UnifiedLLMClient:
                 if choices:
                     delta = getattr(choices[0], "delta", None)
                     if delta is not None:
-                        r_txt = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
+                        r_txt = _extract_reasoning_text(delta)
                         if r_txt:
-                            reasoning_chars += len(str(r_txt))
+                            reasoning_chars += len(r_txt)
                         c_txt = getattr(delta, "content", None) or ""
                         if c_txt:
                             c_str = str(c_txt)

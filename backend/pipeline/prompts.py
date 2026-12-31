@@ -120,7 +120,12 @@ def build_stage1_user_prompt(
         else ""
     )
 
-    return f"""{lang_hint}
+    return f"""以下是带区块编号的论文文本：
+---
+{paper_context}
+---
+
+{lang_hint}
 {survey_hint}
 请输出如下 JSON Schema（严格保持字段名一致）：
 {{
@@ -148,10 +153,6 @@ def build_stage1_user_prompt(
   ]
 }}
 {hint_block}
-以下是带区块编号的论文文本：
----
-{paper_context}
----
 """
 
 
@@ -276,7 +277,12 @@ def build_stage2_user_prompt(
     )
 
     if is_survey_paper_type(resolved_paper_type):
-        return f"""{lang_hint}
+        return f"""以下是带区块编号的综述论文文本（顶部附完整章节大纲）：
+---
+{paper_context}
+---
+
+{lang_hint}
 {vision_note}
 
 已知 Stage 1 综述论文元信息：
@@ -361,17 +367,17 @@ def build_stage2_user_prompt(
     "结合本综述具体开放挑战/应用场景的深度问题 3？"
   ]
 }}
-
-以下是带区块编号的综述论文文本（顶部附完整章节大纲）：
----
-{paper_context}
----
 """
 
     diagram_mode_choices = " | ".join(profile.preferred_diagram_modes)
     shape_hint = "(B, L, d) 或 N/A" if resolved_domain == "ai_cs" else "原文明确规模/参数 或 N/A"
 
-    return f"""{lang_hint}
+    return f"""以下是带区块编号的论文文本：
+---
+{paper_context}
+---
+
+{lang_hint}
 {vision_note}
 
 已知 Stage 1 论文元信息：
@@ -434,11 +440,6 @@ def build_stage2_user_prompt(
     "结合本文具体局限性/适用边界/核心假设的深度追问 3？"
   ]
 }}
-
-以下是带区块编号的论文文本：
----
-{paper_context}
----
 """
 
 
@@ -509,16 +510,16 @@ def build_graph_edit_user_prompt(
     profile = get_domain_profile(domain)
     return f"""【学科领域】{profile.name_zh} ({profile.id})
 
-【用户修改指令】
-{instruction}
-
-【当前 architecture_graph JSON】
-{json.dumps(current_graph, ensure_ascii=False)}
-
 【论文精简上下文（用于核对细节与真实 anchor_ids）】
 ---
 {paper_context}
 ---
+
+【当前 architecture_graph JSON】
+{json.dumps(current_graph, ensure_ascii=False)}
+
+【用户修改指令】
+{instruction}
 
 请输出修订后的完整合法 JSON：`{{"architecture_graph": {{...}}}}`。
 """
@@ -601,8 +602,9 @@ def build_paper_chat_system_prompt(
         )
     elif coverage_mode == "stratified_full_pages":
         coverage_rule = (
-            "你已收到本篇超长文档的完整章节大纲、与当前问题最相关的完整原文段落，以及覆盖第 1 页至末页的全页均衡正文。"
-            "请通览全文结构与各页证据作答；若某细节属于折叠段落而未完整展开，请如实说明。"
+            "你已收到本篇超长文档的完整章节大纲、核心骨架（摘要、关键公式、图表与结论及全页代表区块），"
+            "并在文末附带与用户当前提问关键词最相关的原文完整页段。"
+            "请结合全文骨架与相关页段证据作答；若某细节属于折叠段落而未完整展开，请如实说明。"
         )
     else:
         coverage_rule = (
@@ -646,22 +648,30 @@ def build_paper_chat_user_prompt(
     graph_summary: str = "",
     glossary_summary: str = "",
     coverage_note: str = "",
+    relevant_context: str = "",
+    attached_images_note: str = "",
 ) -> str:
     body_text = full_paper_context or retrieved_context or "（暂无可提取文本区块）"
     graph_block = f"\n【核心结构/流程图概览】\n{graph_summary}\n" if graph_summary.strip() else ""
     glossary_block = f"\n【关键术语与符号表】\n{glossary_summary}\n" if glossary_summary.strip() else ""
     cov_block = f"（{coverage_note}）" if coverage_note.strip() else ""
+    relevant_block = (
+        f"\n【与当前提问最相关的原文补充页段】\n---\n{relevant_context.strip()}\n---\n"
+        if relevant_context.strip()
+        else ""
+    )
+    attachment_block = f"\n【本轮附带图片说明】\n{attached_images_note.strip()}\n" if attached_images_note.strip() else ""
     return f"""【论文标题】{paper_title}
 【核心摘要】{paper_summary or '（尚未完成完整结构化解析，请直接依据下方论文正文回答）'}
 【核心创新点与证据摘要】
 {innovations_summary or '无'}{graph_block}{glossary_block}
-【最近对话历史】
-{history_lines or '（首轮提问）'}
-
 【论文完整正文（按页码顺序排列，格式为 [BLOCK_ID|p.页码]）{cov_block}】
 ---
 {body_text}
 ---
+
+【最近对话历史】
+{history_lines or '（首轮提问）'}{relevant_block}{attachment_block}
 
 【用户当前提问】
 {question}
@@ -714,11 +724,11 @@ def build_suggested_questions_user_prompt(
 【核心创新点与证据摘要】
 {innovations_summary or '无'}
 【关键术语与符号】
-{glossary_summary or '无'}{avoid_block}
+{glossary_summary or '无'}
 【论文正文参考】
 ---
 {paper_context or '（暂无可提取文本区块）'}
----
+---{avoid_block}
 
 请仅输出合法 JSON：`{{"suggested_questions": ["...", "...", "...", "..."]}}`。
 """
@@ -771,16 +781,16 @@ def build_revise_flow_graph_user_prompt(
     return f"""{lang_hint}
 【学科领域】{profile.name_zh} ({profile.id})
 
-【用户纠错反馈】
-{instruction}
-
-【当前 architecture_graph JSON】
-{json.dumps(current_graph, ensure_ascii=False)}
-
 【论文原文上下文（用于核对事实与真实 anchor_ids）】
 ---
 {paper_context}
 ---
+
+【当前 architecture_graph JSON】
+{json.dumps(current_graph, ensure_ascii=False)}
+
+【用户纠错反馈】
+{instruction}
 
 请仅输出合法 JSON：`{{"change_summary": "...", "architecture_graph": {{...}}}}`。
 """
@@ -887,16 +897,16 @@ def build_revise_terms_user_prompt(
 【学科领域】{profile.name_zh} ({profile.id})
 【操作模式】{"增量补漏（仅输出新增条目）" if mode == "supplement" else "局部纠错与补全（输出修订后的完整术语表）"}
 
-【用户反馈/指令】
-{instr_text}
-{terms_req_block}
-【当前已有 glossary_and_symbols（共 {len(existing_compact)} 条）】
-{json.dumps(existing_compact, ensure_ascii=False)}
-{hint_block}
 【论文原文上下文】
 ---
 {paper_context}
 ---
+
+【当前已有 glossary_and_symbols（共 {len(existing_compact)} 条）】
+{json.dumps(existing_compact, ensure_ascii=False)}
+{hint_block}{terms_req_block}
+【用户反馈/指令】
+{instr_text}
 
 请仅输出合法 JSON：`{out_hint}`。
 """
@@ -977,8 +987,10 @@ def build_revise_innovations_user_prompt(
     return f"""{lang_hint}
 【学科领域】{profile.name_zh} ({profile.id})
 
-【用户纠错反馈】
-{instruction}
+【论文原文上下文】
+---
+{paper_context}
+---
 
 【当前图谱节点 ID 列表（供 related_node_ids 引用）】
 {json.dumps(graph_nodes_summary, ensure_ascii=False)}
@@ -986,10 +998,8 @@ def build_revise_innovations_user_prompt(
 【当前 innovations JSON】
 {json.dumps(current_innovations, ensure_ascii=False)}
 
-【论文原文上下文】
----
-{paper_context}
----
+【用户纠错反馈】
+{instruction}
 
 请仅输出合法 JSON：`{{"change_summary": "...", "innovations": [...]}}`。
 """
@@ -1040,8 +1050,10 @@ def build_revise_summary_user_prompt(
     return f"""{lang_hint}
 【学科领域】{profile.name_zh} ({profile.id})
 
-【用户纠错反馈】
-{instruction}
+【论文原文上下文】
+---
+{paper_context}
+---
 
 【当前 paper_meta JSON】
 {json.dumps(current_meta, ensure_ascii=False)}
@@ -1049,10 +1061,8 @@ def build_revise_summary_user_prompt(
 【当前论文 tags】
 {json.dumps(current_tags, ensure_ascii=False)}
 
-【论文原文上下文】
----
-{paper_context}
----
+【用户纠错反馈】
+{instruction}
 
 请仅输出合法 JSON：`{{"change_summary": "...", "paper_meta": {{...}}, "tags": null 或 [...]}}`。
 """
@@ -1110,16 +1120,16 @@ def build_revise_survey_overview_user_prompt(
     return f"""{lang_hint}
 【学科领域】{profile.name_zh} ({profile.id})
 
-【用户纠错/补充反馈】
-{instruction}
-
-【当前 survey_overview JSON】
-{current_str}
-
 【论文原文上下文】
 ---
 {paper_context}
 ---
+
+【当前 survey_overview JSON】
+{current_str}
+
+【用户纠错/补充反馈】
+{instruction}
 
 请仅输出合法 JSON：`{{"change_summary": "...", "survey_overview": {{...}}}}`。
 """
@@ -1189,19 +1199,19 @@ def build_revise_auto_user_prompt(
     return f"""{lang_hint}
 【学科领域】{profile.name_zh} ({profile.id})
 
-【用户纠错反馈】
-{instruction}
-{terms_req}
+【论文原文上下文】
+---
+{paper_context}
+---
+
 【当前论文解析 JSON】
 {json.dumps(compact_analysis, ensure_ascii=False)}
 
 【当前论文 tags】
 {json.dumps(current_tags, ensure_ascii=False)}
-{hint_block}
-【论文原文上下文】
----
-{paper_context}
----
+{hint_block}{terms_req}
+【用户纠错反馈】
+{instruction}
 
 请仅输出合法 JSON（未修改的模块填 null）。
 """

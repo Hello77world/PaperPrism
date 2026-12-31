@@ -31,6 +31,8 @@ import type {
   PartialPaperAnalysis,
   RevisePaperRequest,
   RevisePaperResponse,
+  SearchResponse,
+  SearchScope,
   SuggestedQuestionsResponse,
   UndoRevisionResponse,
 } from '../types';
@@ -264,6 +266,24 @@ export async function listPapers(): Promise<PaperListItem[]> {
     throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '获取历史论文失败'));
   }
   return (await res.json()) as PaperListItem[];
+}
+
+export async function searchLibrary(
+  query: string,
+  scope: SearchScope = 'all',
+  limit = 30,
+  signal?: AbortSignal
+): Promise<SearchResponse> {
+  const params = new URLSearchParams({
+    q: query,
+    scope,
+    limit: String(limit),
+  });
+  const res = await safeFetch(`/api/search?${params.toString()}`, { signal });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '跨论文全局搜索失败'));
+  }
+  return (await res.json()) as SearchResponse;
 }
 
 export async function uploadPaper(
@@ -625,6 +645,7 @@ export async function chatWithPaper(
       question: payload.question,
       history: payload.history,
       session_id: payload.session_id ?? null,
+      ignore_session_history: Boolean(payload.ignore_session_history),
       use_vision: payload.use_vision ?? isEffectiveVisionEnabled(settings),
       images: payload.images ?? [],
     }),
@@ -634,6 +655,145 @@ export async function chatWithPaper(
     throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '论文追问请求失败'));
   }
   return (await res.json()) as PaperChatResponse;
+}
+
+export interface ChatStreamCallbacks {
+  onDelta?: (text: string) => void;
+  onReasoning?: (text: string) => void;
+  onDone?: (response: PaperChatResponse) => void;
+  onError?: (diagnostic: ErrorDiagnostic) => void;
+}
+
+export async function chatWithPaperStream(
+  paperId: string,
+  payload: PaperChatRequest,
+  settings: LlmSettings,
+  callbacks: ChatStreamCallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/chat/stream`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...buildLlmHeaders(settings),
+    },
+    body: JSON.stringify({
+      question: payload.question,
+      history: payload.history,
+      session_id: payload.session_id ?? null,
+      ignore_session_history: Boolean(payload.ignore_session_history),
+      use_vision: payload.use_vision ?? isEffectiveVisionEnabled(settings),
+      images: payload.images ?? [],
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '论文追问流式请求失败'));
+  }
+
+  if (!res.body) {
+    throw new ApiDiagnosticError(
+      normalizeErrorDiagnostic('浏览器不支持流式响应读取', {
+        defaultTitle: '流式读取受限',
+      })
+    );
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let receivedTerminal = false;
+
+  const dispatchEventBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n');
+    let parsed: unknown = rawData;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      // Keep raw string fallback
+    }
+
+    if (eventName === 'delta') {
+      const text =
+        parsed && typeof parsed === 'object' && 'text' in parsed
+          ? String((parsed as Record<string, unknown>).text ?? '')
+          : typeof parsed === 'string'
+            ? parsed
+            : '';
+      if (text) callbacks.onDelta?.(text);
+    } else if (eventName === 'reasoning') {
+      const text =
+        parsed && typeof parsed === 'object' && 'text' in parsed
+          ? String((parsed as Record<string, unknown>).text ?? '')
+          : typeof parsed === 'string'
+            ? parsed
+            : '';
+      if (text) callbacks.onReasoning?.(text);
+    } else if (eventName === 'done') {
+      receivedTerminal = true;
+      if (parsed && typeof parsed === 'object') {
+        callbacks.onDone?.(parsed as PaperChatResponse);
+      }
+    } else if (eventName === 'error') {
+      receivedTerminal = true;
+      const diag = normalizeErrorDiagnostic(parsed, { defaultTitle: '论文追问失败' });
+      callbacks.onError?.(diag);
+    }
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let sepIndex = buffer.search(/\r?\n\r?\n/);
+      while (sepIndex !== -1) {
+        const block = buffer.slice(0, sepIndex);
+        const matchLen = buffer.slice(sepIndex).startsWith('\r\n\r\n') ? 4 : 2;
+        buffer = buffer.slice(sepIndex + matchLen);
+        if (block.trim()) {
+          dispatchEventBlock(block);
+        }
+        sepIndex = buffer.search(/\r?\n\r?\n/);
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      dispatchEventBlock(buffer);
+    }
+
+    if (!receivedTerminal && !signal?.aborted) {
+      callbacks.onError?.(
+        normalizeErrorDiagnostic('流式连接意外结束，未收到完整响应。', {
+          defaultTitle: '论文追问连接中断',
+        })
+      );
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore release errors
+    }
+  }
 }
 
 export async function generateSuggestedQuestions(

@@ -115,6 +115,12 @@
   color: transparent;
 }
 
+.pdf-text-layer-night span::selection,
+.pdf-text-layer-night ::selection {
+  background: rgba(129, 140, 248, 0.36);
+  color: transparent;
+}
+
 .pdf-text-layer br::selection {
   background: transparent;
 }
@@ -271,4 +277,88 @@ html[data-theme='dark'] .react-flow__minimap {
 
 .rf-interacting .react-flow__node > div {
   transition: none !important;
+}
+
+/* Analysis panel reading typography & density scaling (scoped away from ArchGraph & tiny captions) */
+.pp-prose {
+  font-size: var(--pp-analysis-fs, 14px);
+  line-height: var(--pp-analysis-lh, 1.78);
+}
+
+.pp-prose-para {
+  margin-top: var(--pp-analysis-gap, 10px);
+  margin-bottom: var(--pp-analysis-gap, 10px);
+}
+
+.pp-prose-para:first-child {
+  margin-top: 0;
+}
+
+.pp-prose-para:last-child {
+  margin-bottom: 0;
+}
+
+.pp-prose-spacer {
+  height: var(--pp-analysis-spacer, 6px);
+}
+
+.pp-prose-block {
+  margin-top: var(--pp-analysis-block-my, 14px);
+  margin-bottom: var(--pp-analysis-block-my, 14px);
+}
+
+.pp-prose-list {
+  margin-top: var(--pp-analysis-gap, 10px);
+  margin-bottom: var(--pp-analysis-gap, 10px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--pp-analysis-list-gap, 6px);
+}
+
+.pp-prose-table {
+  font-size: var(--pp-analysis-fs-sm, 13px);
+  line-height: var(--pp-analysis-lh-tight, 1.68);
+}
+
+.pp-chat-stream {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pp-analysis-bubble-gap, 20px);
+}
+
+.pp-chat-bubble {
+  padding: var(--pp-analysis-card-py, 16px) var(--pp-analysis-card-px, 20px);
+}
+
+html[data-analysis-text-size='compact'] .pp-analysis-scope .text-\[13px\],
+html[data-analysis-text-size='compact'] .pp-analysis-scope .text-\[13\.5px\],
+html[data-analysis-text-size='compact'] .pp-analysis-scope .text-\[14px\] {
+  font-size: var(--pp-analysis-fs, 12px);
+  line-height: var(--pp-analysis-lh-tight, 1.35);
+}
+
+html[data-analysis-text-size='compact'] .pp-analysis-scope .leading-\[1\.65\],
+html[data-analysis-text-size='compact'] .pp-analysis-scope .leading-\[1\.7\],
+html[data-analysis-text-size='compact'] .pp-analysis-scope .leading-\[1\.75\],
+html[data-analysis-text-size='compact'] .pp-analysis-scope .leading-\[1\.8\] {
+  line-height: var(--pp-analysis-lh-tight, 1.35);
+}
+
+html[data-analysis-text-size='compact'] .pp-analysis-scope p,
+html[data-analysis-text-size='compact'] .pp-analysis-scope li {
+  margin-top: 0;
+}
+
+html[data-analysis-text-size='comfortable'] .pp-analysis-scope .text-\[13px\],
+html[data-analysis-text-size='comfortable'] .pp-analysis-scope .text-\[13\.5px\],
+html[data-analysis-text-size='comfortable'] .pp-analysis-scope .text-\[14px\] {
+  font-size: var(--pp-analysis-fs, 16px);
+  line-height: var(--pp-analysis-lh-tight, 1.84);
+}
+
+html[data-analysis-text-size='comfortable'] .pp-analysis-scope .leading-\[1\.65\],
+html[data-analysis-text-size='comfortable'] .pp-analysis-scope .leading-\[1\.7\],
+html[data-analysis-text-size='comfortable'] .pp-analysis-scope .leading-\[1\.75\],
+html[data-analysis-text-size='comfortable'] .pp-analysis-scope .leading-\[1\.8\] {
+  line-height: var(--pp-analysis-lh, 1.96);
 }

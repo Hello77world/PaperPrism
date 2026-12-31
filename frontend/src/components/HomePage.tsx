@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignLeft,
   ArrowRight,
   BookMarked,
   BookOpenCheck,
@@ -31,6 +32,7 @@ import {
   Sparkles,
   Square,
   Star,
+  StickyNote,
   Tag,
   Trash2,
   X,
@@ -47,7 +49,12 @@ import type {
   PaperAnalysisTaskState,
   PaperFolder,
   PaperListItem,
+  SearchResponse,
+  SearchResultItem,
+  SearchScope,
+  SearchSourceType,
 } from '../types';
+import { searchLibrary } from '../lib/api';
 import {
   detectOnlineSource,
   DOMAIN_PRESET_OPTIONS,
@@ -95,6 +102,7 @@ interface HomePageProps {
   onImportUrl: (urlOrId: string) => void;
   onOpenDemo: (demoId?: string) => void;
   onSelectPaper: (paperId: string) => void;
+  onOpenSearchResult?: (item: SearchResultItem) => void;
   onStartAnalysis?: (paperId: string) => void;
   onStopAnalysis?: (paperId: string) => void;
   onStartBatchAnalysis?: (paperIds: string[]) => void;
@@ -129,6 +137,72 @@ type ViewMode = 'grid' | 'list';
 
 const VIEW_MODE_STORAGE_KEY = 'paperprism_home_view_v1';
 const LEGACY_VIEW_MODE_STORAGE_KEY = 'paperlens_home_view_v1';
+
+const SEARCH_SCOPE_TABS: Array<{ key: SearchScope; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'meta', label: '标题' },
+  { key: 'text', label: '正文' },
+  { key: 'annotations', label: '批注' },
+  { key: 'terms', label: '术语' },
+];
+
+const SEARCH_SOURCE_BADGES: Record<
+  SearchSourceType,
+  { label: string; cls: string }
+> = {
+  meta: {
+    label: '标题',
+    cls: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30',
+  },
+  text: {
+    label: '正文',
+    cls: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-700/70 dark:text-slate-200 dark:border-slate-600',
+  },
+  annotation: {
+    label: '批注',
+    cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+  },
+  term: {
+    label: '术语',
+    cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+  },
+};
+
+function renderSearchSourceIcon(sourceType: SearchSourceType) {
+  switch (sourceType) {
+    case 'meta':
+      return <FileText className="w-3 h-3 shrink-0" />;
+    case 'text':
+      return <AlignLeft className="w-3 h-3 shrink-0" />;
+    case 'annotation':
+      return <StickyNote className="w-3 h-3 shrink-0" />;
+    case 'term':
+      return <BookMarked className="w-3 h-3 shrink-0" />;
+  }
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function renderHighlightedSnippet(text: string, query: string) {
+  const kw = query.trim();
+  if (!kw || !text) return text;
+  const parts = text.split(new RegExp(`(${escapeRegExp(kw)})`, 'ig'));
+  const kwLower = kw.toLowerCase();
+  return parts.map((part, idx) =>
+    part.toLowerCase() === kwLower ? (
+      <mark
+        key={`${idx}-${part}`}
+        className="bg-amber-200/85 dark:bg-amber-500/35 text-ink-900 dark:text-amber-100 rounded px-0.5 font-medium"
+      >
+        {part}
+      </mark>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  );
+}
 
 const FALLBACK_DEMO_OPTIONS: DemoPaperOption[] = [
   {
@@ -224,6 +298,7 @@ export function HomePage({
   onImportUrl,
   onOpenDemo,
   onSelectPaper,
+  onOpenSearchResult,
   onStartAnalysis,
   onStopAnalysis,
   onStartBatchAnalysis,
@@ -244,6 +319,11 @@ export function HomePage({
   const [urlInput, setUrlInput] = useState('');
   const [importOptionsOpen, setImportOptionsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<SearchScope>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
   const [folderFilter, setFolderFilter] = useState<'all' | 'unfiled' | string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [domainFilter, setDomainFilter] = useState<'all' | DomainId>('all');
@@ -276,6 +356,7 @@ export function HomePage({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const tagPopoverRef = useRef<HTMLDivElement | null>(null);
   const folderPopoverRef = useRef<HTMLDivElement | null>(null);
   const bulkFolderMenuRef = useRef<HTMLDivElement | null>(null);
@@ -371,11 +452,61 @@ export function HomePage({
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
+        setSearchOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // Close global search dropdown on click outside
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (!searchContainerRef.current?.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [searchOpen]);
+
+  // Debounced cross-paper global search (title / authors / text / annotations / terms)
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResponse(null);
+      setSearchError(null);
+      setSearchLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSearchLoading(true);
+    setSearchError(null);
+    const timer = window.setTimeout(() => {
+      searchLibrary(q, searchScope, 40, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setSearchResponse(res);
+          }
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setSearchError(err instanceof Error ? err.message : '搜索请求失败');
+          setSearchResponse(null);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setSearchLoading(false);
+          }
+        });
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchQuery, searchScope]);
 
   const preset = PROVIDER_PRESETS[settings.provider];
   const hasEffectiveKey =
@@ -1668,26 +1799,43 @@ export function HomePage({
 
         {/* Center: Global Library Search (Ctrl+K) */}
         <div className="flex-1 max-w-md min-w-0">
-          <div className="relative">
+          <div ref={searchContainerRef} className="relative">
             <Search className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               ref={searchInputRef}
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onFocus={() => {
+                if (searchQuery.trim()) setSearchOpen(true);
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                setSearchOpen(Boolean(next.trim()));
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
-                  if (searchQuery) setSearchQuery('');
-                  else searchInputRef.current?.blur();
+                  if (searchOpen) {
+                    setSearchOpen(false);
+                  } else if (searchQuery) {
+                    setSearchQuery('');
+                  } else {
+                    searchInputRef.current?.blur();
+                  }
                 }
               }}
-              placeholder="搜索本地文库（标题、文件名、arXiv、DOI、学科、标签）..."
+              placeholder="全局搜索（标题、作者、正文、批注、术语）..."
               className="w-full rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50/90 dark:bg-slate-800/80 pl-8 pr-14 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition-colors"
             />
             {searchQuery ? (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchOpen(false);
+                  setSearchResponse(null);
+                  setSearchError(null);
+                }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200"
                 aria-label="清空搜索"
               >
@@ -1697,6 +1845,125 @@ export function HomePage({
               <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono text-ink-400 dark:text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">
                 Ctrl K
               </kbd>
+            )}
+
+            {/* Global Cross-Paper Search Dropdown */}
+            {searchOpen && searchQuery.trim() && (
+              <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-[min(92vw,680px)] max-h-[70vh] flex flex-col rounded-xl border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden z-50">
+                {/* Category Filter Tabs */}
+                <div className="shrink-0 px-3 py-2 border-b border-paper-200/80 dark:border-slate-800 flex items-center justify-between gap-2 bg-paper-50/70 dark:bg-slate-900/90">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {SEARCH_SCOPE_TABS.map((tab) => {
+                      const active = searchScope === tab.key;
+                      const count = searchResponse?.counts?.[tab.key];
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setSearchScope(tab.key)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                            active
+                              ? 'bg-indigo-600 text-white shadow-sm'
+                              : 'text-ink-600 dark:text-slate-300 hover:bg-paper-200/70 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{tab.label}</span>
+                          {typeof count === 'number' && (
+                            <span
+                              className={`font-mono text-[10px] px-1 rounded ${
+                                active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-paper-200/80 dark:bg-slate-800 text-ink-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-ink-400 dark:text-slate-500 shrink-0">
+                    {searchLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />}
+                    {searchResponse && !searchLoading && (
+                      <span className="font-mono">
+                        {searchResponse.items.length < searchResponse.total
+                          ? `显示 ${searchResponse.items.length} / ${searchResponse.total}`
+                          : `${searchResponse.total} 条`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Search Results List */}
+                <div className="flex-1 overflow-y-auto divide-y divide-paper-100 dark:divide-slate-800/80">
+                  {searchError ? (
+                    <div className="px-4 py-8 text-center text-xs text-rose-600 dark:text-rose-400">
+                      全局搜索失败：{searchError}
+                    </div>
+                  ) : searchLoading && !searchResponse ? (
+                    <div className="px-4 py-8 flex items-center justify-center gap-2 text-xs text-ink-500 dark:text-slate-400">
+                      <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                      <span>正在检索标题、正文、批注与术语...</span>
+                    </div>
+                  ) : !searchResponse || searchResponse.items.length === 0 ? (
+                    <div className="px-4 py-8 text-center space-y-1">
+                      <p className="text-xs font-medium text-ink-700 dark:text-slate-200">
+                        未在「{SEARCH_SCOPE_TABS.find((t) => t.key === searchScope)?.label}」中找到匹配结果
+                      </p>
+                      <p className="text-[11px] text-ink-400 dark:text-slate-500">
+                        可尝试切换其他分类或缩短关键词
+                      </p>
+                    </div>
+                  ) : (
+                    searchResponse.items.map((item, idx) => {
+                      const badge = SEARCH_SOURCE_BADGES[item.source_type] ?? SEARCH_SOURCE_BADGES.text;
+                      return (
+                        <button
+                          key={`${item.paper_id}-${item.source_type}-${item.anchor_id ?? item.annotation_id ?? item.term_id ?? idx}`}
+                          type="button"
+                          onClick={() => {
+                            setSearchOpen(false);
+                            if (onOpenSearchResult) {
+                              onOpenSearchResult(item);
+                            } else {
+                              onSelectPaper(item.paper_id);
+                            }
+                          }}
+                          className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/60 dark:hover:bg-slate-800/90 transition-colors flex flex-col gap-1 group"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${badge.cls}`}
+                            >
+                              {renderSearchSourceIcon(item.source_type)}
+                              <span>{badge.label}</span>
+                            </span>
+                            <span className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate group-hover:text-indigo-700 dark:group-hover:text-indigo-300">
+                              {item.paper_title}
+                            </span>
+                            {typeof item.page === 'number' && (
+                              <span className="ml-auto font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-800 border border-paper-200 dark:border-slate-700 text-ink-500 dark:text-slate-400 shrink-0">
+                                P.{item.page}
+                              </span>
+                            )}
+                          </div>
+                          {item.snippet && (
+                            <p className="text-[11px] leading-relaxed text-ink-600 dark:text-slate-300 line-clamp-2 break-words">
+                              {renderHighlightedSnippet(item.snippet, searchResponse.query)}
+                            </p>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="shrink-0 px-3 py-1.5 border-t border-paper-200/80 dark:border-slate-800 bg-paper-50/60 dark:bg-slate-900/90 flex items-center justify-between text-[10px] text-ink-400 dark:text-slate-500">
+                  <span>点击命中条目直接打开论文并定位页码或面板</span>
+                  <span>Esc 关闭</span>
+                </div>
+              </div>
             )}
           </div>
         </div>

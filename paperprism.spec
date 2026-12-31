@@ -18,6 +18,7 @@ from PyInstaller.utils.hooks import (
 PROJECT_ROOT = Path(SPECPATH).resolve()
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 ASSETS_DIR = PROJECT_ROOT / "assets"
+DEMO_DATA_DIR = PROJECT_ROOT / "backend" / "services" / "demo_data"
 ICON_FILE = ASSETS_DIR / "paperprism.ico"
 
 if not (FRONTEND_DIST / "index.html").is_file():
@@ -29,10 +30,14 @@ if not (FRONTEND_DIST / "index.html").is_file():
 if not ICON_FILE.is_file():
     raise SystemExit(f"Missing application icon: {ICON_FILE}")
 
+if not DEMO_DATA_DIR.is_dir() or not any(DEMO_DATA_DIR.glob("*.json")):
+    raise SystemExit(f"Missing demo paper static JSON data: {DEMO_DATA_DIR}")
+
 # Read-only static assets only (explicit whitelist)
 datas = [
     (str(FRONTEND_DIST), "frontend/dist"),
     (str(ASSETS_DIR), "assets"),
+    (str(DEMO_DATA_DIR), "backend/services/demo_data"),
 ]
 datas += collect_data_files("webview")
 datas += collect_data_files("certifi")

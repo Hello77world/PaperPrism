@@ -216,6 +216,13 @@ Remove-IfExists (Join-Path $SitePackagesDir "bin")
 # 5. Copy strictly whitelisted application code, frontend/dist, and static assets
 Write-Host "[5/8] Assembling clean PaperPrism application directory..." -ForegroundColor Cyan
 Copy-WhitelistedPythonDir -RelDir "backend" -DestRoot $StageDir
+$DemoDataSrc = Join-Path $RootDir "backend\services\demo_data"
+if (-not (Test-Path $DemoDataSrc -PathType Container) -or -not (Get-ChildItem -Path $DemoDataSrc -Filter "*.json" -File)) {
+    throw "缺少示例论文静态 JSON 数据目录: $DemoDataSrc"
+}
+$DemoDataDst = Join-Path $StageDir "backend\services\demo_data"
+New-Item -ItemType Directory -Path $DemoDataDst -Force | Out-Null
+Copy-Item -Path (Join-Path $DemoDataSrc "*.json") -Destination $DemoDataDst -Force
 Copy-WhitelistedFile -RelPath "desktop_app.py" -DestRoot $StageDir
 Copy-WhitelistedFile -RelPath "create_shortcut.ps1" -DestRoot $StageDir
 Copy-WhitelistedFile -RelPath "README.md" -DestRoot $StageDir

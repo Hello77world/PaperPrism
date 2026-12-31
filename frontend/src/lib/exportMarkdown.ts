@@ -28,7 +28,50 @@ function formatIsoDateOnly(iso?: string | null): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function pickNonEmpty(...values: Array<string | null | undefined>): string {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim()) {
+      return v.trim();
+    }
+  }
+  return '';
+}
+
+function stripUnbalancedBraces(value: string): string {
+  const drop = new Set<number>();
+  const stack: number[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === '\\' && i + 1 < value.length && (value[i + 1] === '{' || value[i + 1] === '}')) {
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push(i);
+    } else if (ch === '}') {
+      if (stack.length > 0) {
+        stack.pop();
+      } else {
+        drop.add(i);
+      }
+    }
+  }
+  for (const idx of stack) drop.add(idx);
+  if (drop.size === 0) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    if (!drop.has(i)) out += value[i];
+  }
+  return out;
+}
+
 function escapeBibTeX(value: string): string {
+  const normalized = value.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  const balanced = stripUnbalancedBraces(normalized);
+  return balanced.replace(/(?<!\\)([%&#_])/g, '\\$1').replace(/\s+/g, ' ').trim();
+}
+
+function cleanBibTeXIdentifier(value: string): string {
   return value.replace(/\r?\n/g, ' ').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
 }
 
@@ -38,7 +81,7 @@ function inferPaperYear(input: {
   createdAt?: string | null;
 }): string {
   const idCandidate = (input.arxivId || input.sourceId || '').trim();
-  const arxivMatch = idCandidate.match(/^(\d{2})(\d{2})\.\d{4,5}/);
+  const arxivMatch = idCandidate.match(/^(?:arxiv:\s*)?(\d{2})(\d{2})\.\d{4,5}/i);
   if (arxivMatch) {
     const yy = Number.parseInt(arxivMatch[1], 10);
     if (Number.isFinite(yy)) {
@@ -68,18 +111,19 @@ export function generateBibTeX(detail: BibTeXSourceInput): string {
   const meta = detail.analysis?.paper_meta;
   const paper = detail.paper;
 
-  const title = (meta?.title || paper?.title || paper?.filename || 'Untitled Paper').trim();
+  const title = pickNonEmpty(meta?.title, paper?.title, paper?.filename, 'Untitled Paper');
   const authors = meta?.authors?.filter((a) => a && a.trim()) ?? [];
-  const sourceType = (meta?.source_type ?? paper?.source_type ?? '').toLowerCase();
-  const arxivId = (meta?.arxiv_id ?? paper?.arxiv_id ?? '').trim();
-  const sourceId = (meta?.source_id ?? paper?.source_id ?? arxivId).trim();
+  const sourceType = pickNonEmpty(meta?.source_type, paper?.source_type).toLowerCase();
+  const arxivId = pickNonEmpty(meta?.arxiv_id, paper?.arxiv_id);
+  const sourceId = pickNonEmpty(meta?.source_id, paper?.source_id, arxivId);
+  const rawSourceUrl = pickNonEmpty(meta?.source_url, paper?.source_url);
   const sourceDisplay = resolvePaperSourceDisplay({
     arxiv_id: arxivId || null,
     source_type: sourceType || null,
     source_id: sourceId || null,
-    source_url: meta?.source_url ?? paper?.source_url ?? null,
+    source_url: rawSourceUrl || null,
   });
-  const sourceUrl = sourceDisplay?.href || (meta?.source_url ?? paper?.source_url ?? '').trim();
+  const sourceUrl = sourceDisplay?.href || rawSourceUrl;
   const year = inferPaperYear({
     arxivId,
     sourceId,
@@ -87,13 +131,11 @@ export function generateBibTeX(detail: BibTeXSourceInput): string {
   });
 
   // Build clean ASCII citation key: <firstAuthorLast><year><firstSignificantWord>
-  const firstAuthor = authors[0] || 'paperprism';
-  const lastName = firstAuthor
-    .split(/[\s,]+/)
-    .filter(Boolean)
-    .pop()
-    ?.replace(/[^A-Za-z0-9]/g, '')
-    .toLowerCase();
+  const firstAuthor = (authors[0] || 'paperprism').trim();
+  const lastNameRaw = firstAuthor.includes(',')
+    ? firstAuthor.split(',')[0].trim().split(/\s+/).filter(Boolean).pop()
+    : firstAuthor.split(/\s+/).filter(Boolean).pop();
+  const lastName = lastNameRaw?.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
   const titleWord =
     title
       .replace(/[^A-Za-z0-9\s]/g, ' ')
@@ -113,14 +155,14 @@ export function generateBibTeX(detail: BibTeXSourceInput): string {
   }
   fields.push(`  year = {${year}}`);
   if (isArxiv && (sourceId || arxivId)) {
-    fields.push(`  eprint = {${escapeBibTeX(sourceId || arxivId)}}`);
+    fields.push(`  eprint = {${cleanBibTeXIdentifier(sourceId || arxivId)}}`);
     fields.push('  archivePrefix = {arXiv}');
   }
   if (isDoi && sourceId) {
-    fields.push(`  doi = {${escapeBibTeX(sourceId)}}`);
+    fields.push(`  doi = {${cleanBibTeXIdentifier(sourceId)}}`);
   }
   if (sourceUrl) {
-    fields.push(`  url = {${escapeBibTeX(sourceUrl)}}`);
+    fields.push(`  url = {${cleanBibTeXIdentifier(sourceUrl)}}`);
   }
   fields.push('  note = {Exported by PaperPrism}');
 
@@ -175,16 +217,25 @@ export function generatePaperMarkdown(
   const { paper_meta, architecture_graph, innovations, glossary_and_symbols, survey_overview } =
     analysis;
   const isSurvey = isSurveyPaperType(paper_meta.paper_type);
-  const profile = getEffectiveUiProfile(paper_meta.domain ?? paper?.domain, paper_meta.paper_type);
+  const profile = getEffectiveUiProfile(
+    pickNonEmpty(paper_meta.domain, paper?.domain) || undefined,
+    paper_meta.paper_type
+  );
+  const resolvedArxivId = pickNonEmpty(paper_meta.arxiv_id, paper?.arxiv_id);
+  const resolvedSourceType = pickNonEmpty(paper_meta.source_type, paper?.source_type);
+  const resolvedSourceId = pickNonEmpty(
+    paper_meta.source_id,
+    paper?.source_id,
+    resolvedArxivId
+  );
+  const rawSourceUrl = pickNonEmpty(paper_meta.source_url, paper?.source_url);
   const source = resolvePaperSourceDisplay({
-    arxiv_id: paper_meta.arxiv_id ?? paper?.arxiv_id,
-    source_type: paper_meta.source_type ?? paper?.source_type,
-    source_id: paper_meta.source_id ?? paper?.source_id,
-    source_url: paper_meta.source_url ?? paper?.source_url,
+    arxiv_id: resolvedArxivId || null,
+    source_type: resolvedSourceType || null,
+    source_id: resolvedSourceId || null,
+    source_url: rawSourceUrl || null,
   });
-  const resolvedSourceId =
-    (paper_meta.source_id ?? paper?.source_id ?? paper_meta.arxiv_id ?? paper?.arxiv_id ?? '').trim();
-  const resolvedSourceUrl = (source?.href ?? paper_meta.source_url ?? paper?.source_url ?? '').trim();
+  const resolvedSourceUrl = pickNonEmpty(source?.href, rawSourceUrl);
   const paperTags = Array.isArray(paper?.tags) ? paper.tags.filter((t) => Boolean(t?.trim())) : [];
   const createdDate = formatIsoDateOnly(paper?.created_at);
 

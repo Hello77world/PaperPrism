@@ -392,7 +392,7 @@ function buildCompactIndexMap(
 }
 
 function toCompactQuery(normQuote: string): string {
-  return normQuote.replace(/\s+/g, '').replace(/([a-z])-([a-z])/g, '$1$2');
+  return normQuote.replace(/\s+/g, '').replace(/(?<=[a-z])-(?=[a-z])/g, '');
 }
 
 /**

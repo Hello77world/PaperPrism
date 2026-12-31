@@ -605,6 +605,8 @@ class PaperChatRequest(BaseModel):
     history: list[ChatHistoryItem] = Field(default_factory=list)
     images: list[ChatImageInput] = Field(default_factory=list, max_length=4)
     session_id: str | None = None
+    ignore_session_history: bool = False
+    context_mode: Literal["auto", "light", "full"] = "auto"
     provider: str | None = None
     api_key: str | None = None
     base_url: str | None = None
@@ -617,6 +619,7 @@ class ChatSessionMessage(BaseModel):
     id: str
     role: Literal["user", "assistant"]
     content: str
+    reasoning: str | None = None
     images: list[ChatImageInput] = Field(default_factory=list)
     anchors: list[Anchor] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
@@ -691,6 +694,7 @@ class PaperChatResponse(BaseModel):
     session_id: str | None = None
     session_title: str | None = None
     answer: str
+    reasoning: str | None = None
     anchors: list[Anchor] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
     context_coverage: ChatContextCoverage | None = None
@@ -701,6 +705,7 @@ class PaperChatResponse(BaseModel):
 
 class SuggestedQuestionsRequest(BaseModel):
     force: bool = False
+    context_mode: Literal["light", "full"] = "light"
     provider: str | None = None
     api_key: str | None = None
     base_url: str | None = None
@@ -803,6 +808,7 @@ class PaperReviseRequest(BaseModel):
     mode: RevisionMode = "revise"
     terms_to_add: list[str] = Field(default_factory=list)
     language: str = "zh"
+    context_mode: Literal["light", "full"] = "light"
     provider: str | None = None
     api_key: str | None = None
     base_url: str | None = None
@@ -842,3 +848,26 @@ class ErrorDiagnostic(BaseModel):
     solutions: list[str] = Field(default_factory=list)
     retryable: bool = False
     action: DiagnosticAction = "none"
+
+
+SearchScope = Literal["all", "meta", "text", "annotations", "terms"]
+SearchSourceType = Literal["meta", "text", "annotation", "term"]
+
+
+class SearchResultItem(BaseModel):
+    paper_id: str
+    paper_title: str
+    source_type: SearchSourceType
+    page: int | None = None
+    snippet: str
+    anchor_id: str | None = None
+    annotation_id: str | None = None
+    term_id: str | None = None
+
+
+class SearchResponse(BaseModel):
+    query: str
+    scope: SearchScope = "all"
+    total: int = 0
+    counts: dict[str, int] = Field(default_factory=dict)
+    items: list[SearchResultItem] = Field(default_factory=list)

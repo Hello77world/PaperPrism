@@ -1,0 +1,871 @@
+{
+  "registry": {
+    "id": "demo-econ-v1",
+    "title": "Digital Public Procurement and Small-Firm Credit Access: Quasi-Experimental Evidence",
+    "domain": "econ_social",
+    "domain_label": "经济 / 社科实证",
+    "summary": "142 城电子招投标改革与 18,420 家企业面板实证：含交错 DID、CS-ATT、光纤 IV 与安慰剂稳健性检验。",
+    "badge": "因果识别 · 稳健性检验",
+    "filename": "Digital_Procurement_SME_Credit_DID_Demo.pdf",
+    "arxiv_id": null,
+    "source_type": "demo",
+    "source_id": "demo-econ-v1",
+    "source_url": null,
+    "required_snippets": [
+      "Municipal E-Bidding Reforms",
+      "staggered municipal rollout across 142 prefecture-level cities",
+      "Credit_{i,c,t} = alpha_i + lambda_t",
+      "first-stage F-statistic of 41.8",
+      "Callaway-Sant'Anna Group-Time ATT",
+      "sovereign municipal bond yield spreads"
+    ]
+  },
+  "pdf": {
+    "colors": {
+      "dark": [
+        0.1,
+        0.12,
+        0.18
+      ],
+      "muted": [
+        0.35,
+        0.38,
+        0.45
+      ]
+    },
+    "x0": 50.0,
+    "x1": 562.0,
+    "diagram": {
+      "height": 128.0,
+      "pad_bottom": 6.0,
+      "frame_color": [
+        0.86,
+        0.84,
+        0.78
+      ],
+      "frame_fill": [
+        1.0,
+        0.99,
+        0.97
+      ],
+      "frame_width": 0.9,
+      "label_fontsize": 7.8,
+      "label_color": [
+        0.14,
+        0.16,
+        0.2
+      ],
+      "overflow_label": "Econ diagram box overflowed",
+      "boxes": [
+        {
+          "rect": [
+            62.0,
+            38.0,
+            152.0,
+            88.0
+          ],
+          "fill": [
+            0.99,
+            0.94,
+            0.85
+          ],
+          "border": [
+            0.76,
+            0.45,
+            0.08
+          ],
+          "label": "Municipal E-Bidding\nStaggered Reform"
+        },
+        {
+          "rect": [
+            174.0,
+            14.0,
+            286.0,
+            56.0
+          ],
+          "fill": [
+            0.92,
+            0.96,
+            1.0
+          ],
+          "border": [
+            0.16,
+            0.42,
+            0.76
+          ],
+          "label": "Staggered DID &\nCallaway-Sant'Anna"
+        },
+        {
+          "rect": [
+            174.0,
+            70.0,
+            286.0,
+            112.0
+          ],
+          "fill": [
+            0.94,
+            0.91,
+            0.99
+          ],
+          "border": [
+            0.45,
+            0.25,
+            0.76
+          ],
+          "label": "Broadband Fiber IV\n(1st-Stage F=41.8)"
+        },
+        {
+          "rect": [
+            310.0,
+            38.0,
+            422.0,
+            88.0
+          ],
+          "fill": [
+            0.89,
+            0.97,
+            0.93
+          ],
+          "border": [
+            0.1,
+            0.52,
+            0.38
+          ],
+          "label": "Mechanisms: Verifiable\nCashflow & Faster Pay"
+        },
+        {
+          "rect": [
+            444.0,
+            38.0,
+            550.0,
+            88.0
+          ],
+          "fill": [
+            0.95,
+            0.96,
+            0.98
+          ],
+          "border": [
+            0.28,
+            0.34,
+            0.44
+          ],
+          "label": "SME Bank Credit\n+9.4% & Placebo"
+        }
+      ],
+      "arrow_color": [
+        0.38,
+        0.34,
+        0.28
+      ],
+      "segments": [
+        [
+          [
+            152.0,
+            55.0
+          ],
+          [
+            174.0,
+            35.0
+          ]
+        ],
+        [
+          [
+            152.0,
+            72.0
+          ],
+          [
+            174.0,
+            91.0
+          ]
+        ],
+        [
+          [
+            286.0,
+            35.0
+          ],
+          [
+            310.0,
+            55.0
+          ]
+        ],
+        [
+          [
+            286.0,
+            91.0
+          ],
+          [
+            310.0,
+            72.0
+          ]
+        ],
+        [
+          [
+            422.0,
+            63.0
+          ],
+          [
+            444.0,
+            63.0
+          ]
+        ]
+      ]
+    },
+    "pages": [
+      {
+        "width": 612.0,
+        "height": 792.0,
+        "start_y": 34.0,
+        "items": [
+          {
+            "type": "textbox",
+            "text": "Digital Public Procurement and Small-Firm Credit Access: Quasi-Experimental Evidence from Municipal E-Bidding Reforms",
+            "fontsize": 13.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0,
+            "align": "center"
+          },
+          {
+            "type": "textbox",
+            "text": "Clara Vance, Ming-Chao Zhou, David Okafor  |  Applied Micro & Public Finance Lab  |  Working Paper 2025-14",
+            "fontsize": 8.8,
+            "fontname": "helv",
+            "color": "muted",
+            "pad_bottom": 10.0,
+            "align": "center"
+          },
+          {
+            "type": "textbox",
+            "text": "Abstract",
+            "fontsize": 10.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "Information asymmetry and weak collateral severely restrict bank credit for small and medium enterprises (SMEs). We exploit the staggered municipal rollout across 142 prefecture-level cities of mandatory digital public procurement (E-Bidding) platforms between 2014 and 2022 as a quasi-natural experiment on a panel of N = 18,420 SMEs. Using staggered Difference-in-Differences (DID) and Callaway-Sant'Anna estimators, we find that municipal E-Bidding adoption increases SME bank credit volume by 9.4% (p < 0.01) and lowers borrowing spreads by 38 basis points. Effects are driven by verifiable digital contract trails and a 21.6-day reduction in municipal payment arrears.",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "1 Introduction and Institutional Background",
+            "fontsize": 10.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "Public procurement accounts for over 12% of local economic output, yet paper-based tendering historically suffered from opaque contract verification and slow fiscal settlement. Municipal E-Bidding mandates standardized digital bid submission, open award registries, and automated invoice tracking. Commercial banks can directly verify winning government receivables online, transforming public contracts into credible quasi-collateral for credit-constrained SMEs.",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "2 Empirical Strategy and Research Framework",
+            "fontsize": 10.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 5.0
+          },
+          {
+            "type": "diagram"
+          },
+          {
+            "type": "textbox",
+            "text": "Figure 1: Causal identification and mechanism framework linking staggered municipal E-Bidding reforms to SME credit access via two-way fixed effects, Callaway-Sant'Anna ATT, and instrumental variable verification.",
+            "fontsize": 8.2,
+            "fontname": "helv",
+            "color": "muted",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "2.1 Panel Data and Baseline Staggered DID Specification",
+            "fontsize": 9.8,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "We match administrative procurement award records with audited SME balance sheets and bank loan registries across 2014-2022 (N = 18,420 firms; 138,150 firm-year observations). Our baseline staggered DID specification estimates:",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Credit_{i,c,t} = alpha_i + lambda_t + beta_1 * (Treat_c x Post_{c,t}) + X'_{i,t} * gamma + eps_{i,c,t}      (1)",
+            "fontsize": 8.5,
+            "fontname": "cour",
+            "color": "dark",
+            "pad_bottom": 5.0,
+            "x_inset": 14.0
+          },
+          {
+            "type": "textbox",
+            "text": "Here Credit_{i,c,t} is log annual bank loan balance of firm i in city c at year t, alpha_i and lambda_t capture firm and year fixed effects, and standard errors are clustered at the city level (142 clusters). To avoid heterogeneous treatment-timing bias in TWFE, we also report Callaway-Sant'Anna Group-Time ATT estimates.",
+            "fontsize": 8.9,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 4.0
+          }
+        ]
+      },
+      {
+        "width": 612.0,
+        "height": 792.0,
+        "start_y": 38.0,
+        "items": [
+          {
+            "type": "textbox",
+            "text": "2.2 Instrumental Variable (IV) and Mechanism Decomposition",
+            "fontsize": 10.2,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 3.0
+          },
+          {
+            "type": "textbox",
+            "text": "To address potential endogenous timing of city-level digital reforms, we construct a Bartik-style broadband fiber backbone instrument Z_{c,t} interacting pre-2010 telecom trunk density with national cloud-procurement rollout waves. The instrument strongly predicts municipal E-Bidding adoption with a Kleibergen-Paap first-stage F-statistic of 41.8 (well above the Stock-Yogo threshold of 16.38). We further test two transmission channels: (a) Contract Verifiability (bank-accessible digital award certificates) and (b) Payment Arrears Reduction (days from invoice to fiscal settlement).",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 10.0
+          },
+          {
+            "type": "textbox",
+            "text": "3 Empirical Results, Robustness, and Heterogeneity",
+            "fontsize": 11.0,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Baseline DID estimates show a statistically and economically significant +9.4% expansion in SME bank credit (beta_1 = 0.094, SE = 0.021, p < 0.01) and a -38 bps drop in loan interest spreads. Event-study coefficients confirm parallel pre-trends for years t-4 through t-1 (joint F-test p = 0.64). Callaway-Sant'Anna ATT yields an almost identical +9.1% effect, and 2SLS IV yields +10.8% (SE = 0.036, p < 0.01).",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 9.0
+          },
+          {
+            "type": "textbox",
+            "text": "Table 1: Baseline Staggered DID, Callaway-Sant'Anna ATT, and 2SLS IV Estimates on Log SME Bank Credit.",
+            "fontsize": 8.5,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Estimation Specification                 | Coeff (beta_1) | City-Clustered SE | 1st-Stage F / Pre-Trend\n---------------------------------------------------------------------------------------------------------\n(1) Baseline TWFE Staggered DID          |    +0.094***   |      (0.021)      | Pre-trend p = 0.64\n(2) Callaway-Sant'Anna Group-Time ATT    |    +0.091***   |      (0.024)      | Pre-trend p = 0.71\n(3) 2SLS Broadband Fiber Backbone IV     |    +0.108***   |      (0.036)      | 1st-Stage F = 41.8",
+            "fontsize": 7.6,
+            "fontname": "cour",
+            "color": "dark",
+            "pad_bottom": 11.0
+          },
+          {
+            "type": "textbox",
+            "text": "Table 2: Robustness Checks, Random-Rollout Placebo, Mechanisms, and Heterogeneity Analysis.",
+            "fontsize": 8.5,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Test / Channel / Subgroup                        | Estimate / Result      | Significance\n---------------------------------------------------------------------------------------------\n500x Random City-Year Placebo Test               | Mean = +0.002 (0.019)  | p = 0.79 (Null)\nMechanism 1: Receivable-Backed Loans Share       | +6.2 percentage points | p < 0.01\nMechanism 2: Municipal Payment Delay (Days)      | -21.6 days (-34.2%)    | p < 0.01\nHeterogeneity: Low-Collateral Young SMEs         | +14.2% bank credit     | p < 0.01",
+            "fontsize": 7.6,
+            "fontname": "cour",
+            "color": "dark",
+            "pad_bottom": 12.0
+          },
+          {
+            "type": "textbox",
+            "text": "4 Limitations and External Validity",
+            "fontsize": 11.0,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Our firm-level credit registry covers formal commercial bank loans and does not capture informal trade credit or shadow-banking substitution. Moreover, while enhanced fiscal transparency could plausibly compress long-run sovereign municipal bond yield spreads through improved tax compliance, we do not observe secondary bond market pricing in our panel and leave macro fiscal-spillover testing to future research.",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 10.0
+          },
+          {
+            "type": "textbox",
+            "text": "5 Conclusion",
+            "fontsize": 11.0,
+            "fontname": "hebo",
+            "color": "dark",
+            "pad_bottom": 4.0
+          },
+          {
+            "type": "textbox",
+            "text": "Digitizing municipal public procurement significantly relieves SME financing constraints by creating bank-verifiable receivable records and shortening fiscal payment cycles, with largest gains accruing to collateral-constrained firms.",
+            "fontsize": 9.0,
+            "fontname": "helv",
+            "color": "dark",
+            "pad_bottom": 6.0
+          }
+        ]
+      }
+    ],
+    "metadata": {
+      "title": "Digital Public Procurement and Small-Firm Credit Access: Quasi-Experimental Evidence from Municipal E-Bidding Reforms",
+      "author": "Clara Vance, Ming-Chao Zhou, David Okafor",
+      "subject_prefix": "PaperPrism Econ Demo"
+    }
+  },
+  "analysis": {
+    "anchor_needles": {
+      "a_abs": [
+        "staggered municipal rollout across 142 prefecture-level cities"
+      ],
+      "a_fig1": [
+        "Figure 1: Causal identification"
+      ],
+      "a_data": [
+        "138,150 firm-year observations"
+      ],
+      "a_eq1": [
+        "Credit_{i,c,t} = alpha_i + lambda_t"
+      ],
+      "a_iv": [
+        "first-stage F-statistic of 41.8"
+      ],
+      "a_res": [
+        "parallel pre-trends for years t-4 through t-1"
+      ],
+      "a_tab1": [
+        "Callaway-Sant'Anna Group-Time ATT"
+      ],
+      "a_tab2": [
+        "500x Random City-Year Placebo Test"
+      ],
+      "a_limit": [
+        "sovereign municipal bond yield spreads"
+      ]
+    },
+    "paper_meta": {
+      "title": "Digital Public Procurement and Small-Firm Credit Access: Quasi-Experimental Evidence from Municipal E-Bidding Reforms",
+      "authors": [
+        "Clara Vance",
+        "Ming-Chao Zhou",
+        "David Okafor"
+      ],
+      "arxiv_id": null,
+      "paper_type": "empirical_analysis",
+      "domain": "econ_social",
+      "domain_preset": "auto",
+      "source_type": "demo",
+      "source_id": "demo-econ-v1",
+      "source_url": null,
+      "one_line_summary": "基于 142 个地级市 2014–2022 年渐进式电子招投标改革与 18,420 家中小企业面板数据，利用交错 DID、Callaway-Sant'Anna 估计量与光纤工具变量证实：政府采购数字化使中小企业银行信贷增长 9.4%、融资利差下降 38 bps。",
+      "core_problem": "中小企业普遍面临信息不对称与缺乏硬抵押物的融资约束，传统纸质政府采购合同核验困难且财政回款滞后，难以转化为银行可采信的信用资产。",
+      "core_method": "以 142 城强制推行电子招投标作为准自然实验，构建双向固定效应交错 DID 与异质性稳健 Callaway-Sant'Anna ATT 估计，辅以宽带光纤 Bartik 工具变量（F=41.8）与 500 次随机安慰剂检验识别因果效应及传导机制。"
+    },
+    "architecture_graph": {
+      "diagram_title": "政府电子采购改革与中小企业信贷可得性因果识别框架",
+      "diagram_mode": "research_framework",
+      "nodes": [
+        {
+          "id": "n_shock",
+          "label": "地级市电子招投标改革",
+          "diff_tag": "io",
+          "group": "制度冲击与面板样本",
+          "param_state": "none",
+          "in_shape": "142 城 · 2014-2022",
+          "out_shape": "N=18,420 企",
+          "formula_ref": "Sec. 2.1",
+          "summary": "交错推行强制电子招投标、公开中标登记与线上发票追踪制度。",
+          "details": "匹配行政中标记录、审计资产负债表与银行信贷登记库，构成 138,150 条企业-年度平衡/非平衡面板观测。",
+          "quote": "staggered municipal rollout across 142 prefecture-level cities",
+          "anchor_keys": [
+            "a_abs",
+            "a_data"
+          ]
+        },
+        {
+          "id": "n_did",
+          "label": "基准交错 DID 模型",
+          "diff_tag": "backbone",
+          "group": "因果识别与内生性处理",
+          "param_state": "none",
+          "in_shape": "138,150 观测",
+          "out_shape": "β1=+0.094***",
+          "formula_ref": "Eq. (1)",
+          "summary": "控制企业固定效应 α_i 与年份固定效应 λ_t，地级市层面聚类标准误。",
+          "details": "Eq. (1): Credit_{i,c,t} = alpha_i + lambda_t + beta_1*(Treat_c x Post_{c,t}) + X'_{i,t}gamma + eps_{i,c,t}，事前 t-4 至 t-1 平行趋势联合检验 p=0.64。",
+          "quote": "Credit_{i,c,t} = alpha_i + lambda_t + beta_1 * (Treat_c x Post_{c,t})",
+          "anchor_keys": [
+            "a_eq1",
+            "a_res"
+          ]
+        },
+        {
+          "id": "n_cs_att",
+          "label": "Callaway-Sant'Anna ATT",
+          "diff_tag": "modified",
+          "group": "因果识别与内生性处理",
+          "param_state": "none",
+          "in_shape": "交错处理组",
+          "out_shape": "+0.091***",
+          "formula_ref": "Table 1",
+          "summary": "消除传统 TWFE 在交错处理时点下的负权重与异质性偏误。",
+          "details": "组别-时期加权平均处理效应估计值为 +9.1%（SE=0.024，事前趋势 p=0.71），与基准 DID 高度一致。",
+          "quote": "(2) Callaway-Sant'Anna Group-Time ATT | +0.091*** | (0.024)",
+          "anchor_keys": [
+            "a_tab1",
+            "a_fig1"
+          ]
+        },
+        {
+          "id": "n_iv",
+          "label": "宽带光纤 Bartik 工具变量",
+          "diff_tag": "proposed",
+          "group": "因果识别与内生性处理",
+          "param_state": "none",
+          "in_shape": "2010前干线密度",
+          "out_shape": "F=41.8 / +10.8%",
+          "formula_ref": "Sec. 2.2",
+          "summary": "构造外生宽带干线交互工具变量排除城市改革时点内生性。",
+          "details": "Kleibergen-Paap 第一阶段 F=41.8（远超 Stock-Yogo 16.38 临界值），2SLS 估计信贷增幅 +10.8%（p<0.01）。",
+          "quote": "Kleibergen-Paap first-stage F-statistic of 41.8",
+          "anchor_keys": [
+            "a_iv",
+            "a_tab1"
+          ]
+        },
+        {
+          "id": "n_mech_verify",
+          "label": "机制1：可核验数字应收账款",
+          "diff_tag": "proposed",
+          "group": "传导机制与异质性",
+          "param_state": "none",
+          "in_shape": "公开中标数据",
+          "out_shape": "应收质押 +6.2pp",
+          "formula_ref": "Table 2",
+          "summary": "银行可直接线上核验政府中标合同，将政府订单转化为准抵押物。",
+          "details": "商业银行面向中小企业的应收账款质押贷款占比显著提升 6.2 个百分点（p<0.01），有效缓解信息不对称。",
+          "quote": "Mechanism 1: Receivable-Backed Loans Share | +6.2 percentage points | p < 0.01",
+          "anchor_keys": [
+            "a_iv",
+            "a_tab2"
+          ]
+        },
+        {
+          "id": "n_mech_pay",
+          "label": "机制2：财政回款账期缩短",
+          "diff_tag": "proposed",
+          "group": "传导机制与异质性",
+          "param_state": "none",
+          "in_shape": "线上发票追踪",
+          "out_shape": "-21.6 天 (-34.2%)",
+          "formula_ref": "Table 2",
+          "summary": "自动化财政结算追踪将回款拖欠压缩 21.6 天，改善企业现金流。",
+          "details": "更稳定可预期的现金流降低了银行违约风险溢价，使中小企业借款利差平均下降 38 个基点。",
+          "quote": "Mechanism 2: Municipal Payment Delay (Days) | -21.6 days (-34.2%) | p < 0.01",
+          "anchor_keys": [
+            "a_abs",
+            "a_tab2"
+          ]
+        },
+        {
+          "id": "n_robust",
+          "label": "安慰剂与异质性检验",
+          "diff_tag": "loss",
+          "group": "稳健性检验与结果",
+          "param_state": "none",
+          "in_shape": "500次随机抽样",
+          "out_shape": "安慰剂 p=0.79",
+          "formula_ref": "Table 2",
+          "summary": "随机城市-年份安慰剂检验回归零值，低抵押年轻企业获益最大。",
+          "details": "500 次置换安慰剂均值 +0.002（p=0.79）排除偶然趋势干扰；缺乏抵押物的年轻中小企业信贷增幅达 +14.2%。",
+          "quote": "500x Random City-Year Placebo Test | Mean = +0.002 (0.019) | p = 0.79",
+          "anchor_keys": [
+            "a_tab2"
+          ]
+        },
+        {
+          "id": "n_credit_out",
+          "label": "中小企业银行信贷扩张",
+          "diff_tag": "io",
+          "group": "稳健性检验与结果",
+          "param_state": "none",
+          "in_shape": "融资约束缓解",
+          "out_shape": "+9.4% / -38bps",
+          "formula_ref": "Table 1",
+          "summary": "核心结果变量：银行贷款余额提升 9.4%，融资利率利差下降 38 bps。",
+          "details": "在基准 DID、CS-ATT 与 2SLS IV 三种识别策略下结论方向与量级高度稳健。",
+          "quote": "increases SME bank credit volume by 9.4% (p < 0.01) and lowers borrowing spreads by 38 basis points",
+          "anchor_keys": [
+            "a_abs",
+            "a_res",
+            "a_tab1"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "n_shock",
+          "target": "n_did",
+          "kind": "flow",
+          "label": "交错冲击"
+        },
+        {
+          "id": "e2",
+          "source": "n_shock",
+          "target": "n_cs_att",
+          "kind": "flow",
+          "label": "无偏加权"
+        },
+        {
+          "id": "e3",
+          "source": "n_shock",
+          "target": "n_iv",
+          "kind": "cross",
+          "label": "外生工具"
+        },
+        {
+          "id": "e4",
+          "source": "n_did",
+          "target": "n_mech_verify",
+          "kind": "flow",
+          "label": "信息通道"
+        },
+        {
+          "id": "e5",
+          "source": "n_iv",
+          "target": "n_mech_pay",
+          "kind": "flow",
+          "label": "回款通道"
+        },
+        {
+          "id": "e6",
+          "source": "n_cs_att",
+          "target": "n_mech_verify",
+          "kind": "skip",
+          "label": "稳健一致"
+        },
+        {
+          "id": "e7",
+          "source": "n_mech_verify",
+          "target": "n_credit_out",
+          "kind": "flow",
+          "label": "准抵押品"
+        },
+        {
+          "id": "e8",
+          "source": "n_mech_pay",
+          "target": "n_credit_out",
+          "kind": "flow",
+          "label": "现金流改善"
+        },
+        {
+          "id": "e9",
+          "source": "n_credit_out",
+          "target": "n_robust",
+          "kind": "loss",
+          "label": "安慰剂核验"
+        }
+      ]
+    },
+    "innovations": [
+      {
+        "id": "inn_econ_1",
+        "title": "多重因果识别证实电子招投标显著扩张中小企业银行信贷",
+        "claim": "地级市推行电子招投标改革使中小企业银行贷款余额显著增加 9.4%、融资利差下降 38 个基点。",
+        "diff_from_baseline": "突破既往仅关注采购成本节约的文献，首次在大样本企业-贷款匹配面板上采用 CS-ATT 与光纤 IV 严格识别采购数字化的金融溢出效应。",
+        "related_node_ids": [
+          "n_did",
+          "n_cs_att",
+          "n_iv",
+          "n_credit_out"
+        ],
+        "ablation_evidence": "Table 1 显示 TWFE DID (+0.094***, 平行趋势 p=0.64)、Callaway-Sant'Anna ATT (+0.091***, 平行趋势 p=0.71) 与 2SLS IV (+0.108***, 第一阶段 F=41.8) 高度一致；Table 2 500 次随机安慰剂检验均值为 +0.002 (p=0.79)。",
+        "limitations_or_cost": "信贷登记库仅覆盖正规商业银行贷款，未观测非正规商业信用或影子银行替代效应。",
+        "status": "verified",
+        "category": null,
+        "verification_reason": "同时通过事前平行趋势检验（p=0.64/0.71）、异质性稳健 CS-ATT 估计、强工具变量（F=41.8）与 500 次随机安慰剂检验，因果识别链条完整严密。",
+        "quote": "(3) 2SLS Broadband Fiber Backbone IV | +0.108*** | (0.036) | 1st-Stage F = 41.8",
+        "claim_anchor_keys": [
+          "a_abs",
+          "a_res"
+        ],
+        "ablation_anchor_keys": [
+          "a_tab1",
+          "a_tab2"
+        ]
+      },
+      {
+        "id": "inn_econ_2",
+        "title": "“可核验数字合同 + 回款提速”双传导机制定量拆解",
+        "claim": "电子招投标通过提高中标应收账款的可核验性（+6.2pp 应收质押贷款占比）与缩短财政回款账期（-21.6 天）两条渠道改善银行授信意愿。",
+        "diff_from_baseline": "将笼统的“数字化红利”拆解为可独立观测的信息核验渠道与现金流渠道。",
+        "related_node_ids": [
+          "n_mech_verify",
+          "n_mech_pay"
+        ],
+        "ablation_evidence": "Table 2 机制检验表明：应收账款质押贷款占比提升 +6.2 个百分点（p<0.01），市政回款延迟缩短 21.6 天（降幅 34.2%，p<0.01）。",
+        "limitations_or_cost": "未进一步区分大型国有银行与城商行在接入政府采购数据接口上的异质性响应速度。",
+        "status": "verified",
+        "category": null,
+        "verification_reason": "Table 2 对两条中介机制分别给出了直接的量化回归系数与 p<0.01 统计显著性支持。",
+        "quote": "Mechanism 2: Municipal Payment Delay (Days) | -21.6 days (-34.2%) | p < 0.01",
+        "claim_anchor_keys": [
+          "a_iv"
+        ],
+        "ablation_anchor_keys": [
+          "a_tab2"
+        ]
+      },
+      {
+        "id": "inn_econ_3",
+        "title": "低抵押年轻中小企业在信贷扩张中受益最为显著",
+        "claim": "相较抵押物充足的成熟企业，缺乏硬抵押品的年轻中小企业信贷增幅高达 +14.2%，印证“数字合同替代传统抵押物”假说。",
+        "diff_from_baseline": "明确界定政府采购数字化对普惠金融的精准靶向人群。",
+        "related_node_ids": [
+          "n_robust",
+          "n_credit_out"
+        ],
+        "ablation_evidence": "Table 2 异质性回归显示：Low-Collateral Young SMEs 组银行信贷增长 +14.2%（p<0.01），显著高于全样本 +9.4% 均值。",
+        "limitations_or_cost": "依赖抵押率中位数分组，对未中标同行业竞争企业的潜在挤出效应讨论有限。",
+        "status": "verified",
+        "category": null,
+        "verification_reason": "Table 2 异质性检验提供了明确的分组估计值（+14.2%，p<0.01），与理论机制预测方向完全吻合。",
+        "quote": "Heterogeneity: Low-Collateral Young SMEs | +14.2% bank credit | p < 0.01",
+        "claim_anchor_keys": [
+          "a_tab2"
+        ],
+        "ablation_anchor_keys": [
+          "a_tab2"
+        ]
+      },
+      {
+        "id": "inn_econ_4",
+        "title": "采购透明化压缩地方市政债长期利差的宏观财政溢出猜想",
+        "claim": "作者在局限性章节推测，电子招投标带来的财政与税收透明化可能在长期压缩地方市政债券发行利差。",
+        "diff_from_baseline": "试图将微观企业信贷效应外推至宏观地方主权/市政债券定价领域。",
+        "related_node_ids": [
+          "n_shock"
+        ],
+        "ablation_evidence": "原文明确承认面板数据中未包含二级债券市场定价观测，未开展任何债券利差实证回归，留待后续研究。",
+        "limitations_or_cost": "市政债利差受宏观利率周期与隐性担保影响巨大，缺乏独立识别策略易受混淆。",
+        "status": "unverified",
+        "category": null,
+        "verification_reason": "原文在 Section 4 明确指出数据中缺乏二级债券市场定价变量，该宏观溢出主张无实证回归与稳健性检验支撑。",
+        "quote": "we do not observe secondary bond market pricing in our panel and leave macro fiscal-spillover testing to future research",
+        "claim_anchor_keys": [
+          "a_limit"
+        ],
+        "ablation_anchor_keys": []
+      }
+    ],
+    "glossary_and_symbols": [
+      {
+        "id": "econ_term_1",
+        "term": "Staggered DID",
+        "kind": "paper_term",
+        "plain_meaning": "交错双重差分模型：利用不同地区在不同年份分批实施同一政策的时间差来识别净因果效应。",
+        "context_meaning": "本文核心基准识别策略，利用 142 个地级市 2014–2022 年分批落地电子招投标的准自然实验。",
+        "quote": "staggered Difference-in-Differences (DID)",
+        "first_anchor_key": "a_abs"
+      },
+      {
+        "id": "econ_term_2",
+        "term": "Callaway-Sant'Anna Group-Time ATT",
+        "kind": "paper_term",
+        "plain_meaning": "按政策实施队列与时期分别估计并加权的异质性稳健双重差分估计量。",
+        "context_meaning": "用于修正传统双向固定效应（TWFE）在多期交错改革中可能出现的“坏对照组/负权重”偏误（估计值 +9.1%）。",
+        "quote": "Callaway-Sant'Anna Group-Time ATT",
+        "first_anchor_key": "a_tab1"
+      },
+      {
+        "id": "econ_term_3",
+        "term": "Bartik Broadband Fiber IV",
+        "kind": "paper_term",
+        "plain_meaning": "份额移动法（Bartik）工具变量：用历史通信干线分布与全国数字化浪潮交互构造外生冲击。",
+        "context_meaning": "缓解城市自主选择推行电子招投标的内生性偏误，第一阶段 Kleibergen-Paap F = 41.8。",
+        "quote": "Bartik-style broadband fiber backbone instrument Z_{c,t}",
+        "first_anchor_key": "a_iv"
+      },
+      {
+        "id": "econ_term_4",
+        "term": "Random-Rollout Placebo Test",
+        "kind": "paper_term",
+        "plain_meaning": "随机改革时点安慰剂检验：人为打乱政策城市与年份重复回归，验证显著结果并非虚假趋势。",
+        "context_meaning": "500 次置换回归平均估计值为 +0.002（p=0.79），反向证实基准结论高度稳健。",
+        "quote": "500x Random City-Year Placebo Test",
+        "first_anchor_key": "a_tab2"
+      },
+      {
+        "id": "econ_sym_1",
+        "term": "β_1 (Treat_c × Post_{c,t})",
+        "kind": "symbol",
+        "plain_meaning": "政策处理虚拟变量与实施后时期交互项的核心回归系数。",
+        "context_meaning": "度量电子招投标对企业对数银行贷款余额的平均处理效应（基准估计 +0.094，即 +9.4%）。",
+        "quote": "beta_1 * (Treat_c x Post_{c,t})",
+        "first_anchor_key": "a_eq1"
+      },
+      {
+        "id": "econ_sym_2",
+        "term": "α_i, λ_t",
+        "kind": "symbol",
+        "plain_meaning": "企业个体固定效应与年份时间固定效应。",
+        "context_meaning": "在 Eq. (1) 中分别吸收不随时间变化的企业固有特征与全国共同宏观金融冲击。",
+        "quote": "Credit_{i,c,t} = alpha_i + lambda_t",
+        "first_anchor_key": "a_eq1"
+      },
+      {
+        "id": "econ_sym_3",
+        "term": "Z_{c,t}",
+        "kind": "symbol",
+        "plain_meaning": "地级市 c 在年份 t 的外生宽带光纤工具变量。",
+        "context_meaning": "在 2SLS 第一阶段预测市政电子招投标落地概率，排除地方政府主动择时改革的内生性。",
+        "quote": "instrument Z_{c,t} interacting pre-2010 telecom trunk density",
+        "first_anchor_key": "a_iv"
+      },
+      {
+        "id": "econ_sym_4",
+        "term": "Kleibergen-Paap F",
+        "kind": "symbol",
+        "plain_meaning": "聚类标准误下检验工具变量相关强度的第一阶段弱工具变量统计量。",
+        "context_meaning": "本文 F = 41.8 远高于 Stock-Yogo 10% 偏误临界值 16.38，排除了弱工具变量问题。",
+        "quote": "Kleibergen-Paap first-stage F-statistic of 41.8",
+        "first_anchor_key": "a_iv"
+      }
+    ],
+    "usage_stats": {
+      "provider": "demo",
+      "model": "built-in-demo",
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "reasoning_tokens": 0,
+      "cached_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_cny": null,
+      "estimated_cost_usd": null,
+      "pricing_note": "内置示例数据（未消耗真实 API 额度）",
+      "duration_sec": 0.0,
+      "requested_reasoning_effort": "medium",
+      "actual_reasoning_effort": "medium",
+      "reasoning_fallback_reason": null
+    }
+  }
+}

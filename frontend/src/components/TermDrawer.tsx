@@ -149,7 +149,7 @@ export function TermDrawer({
   return (
     <aside
       style={{ width: `${width}px` }}
-      className="shrink-0 h-full bg-white dark:bg-slate-900 border-l border-paper-200 dark:border-slate-800 flex flex-col overflow-hidden z-10"
+      className="pp-analysis-scope shrink-0 h-full bg-white dark:bg-slate-900 border-l border-paper-200 dark:border-slate-800 flex flex-col overflow-hidden z-10"
     >
       {/* Drawer Header */}
       <div className="px-3.5 py-2.5 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-paper-50/80 dark:bg-slate-900">

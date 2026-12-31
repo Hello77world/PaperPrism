@@ -19,6 +19,146 @@ const GRAPH_SETTINGS_STORAGE_KEY = 'paperprism_graph_settings_v1';
 const LEGACY_GRAPH_SETTINGS_STORAGE_KEY = 'paperlens_graph_settings_v1';
 const SHOW_PDF_NOTE_ICONS_STORAGE_KEY = 'paperprism_show_pdf_note_icons_v1';
 const LEGACY_SHOW_PDF_NOTE_ICONS_STORAGE_KEY = 'paperlens_show_pdf_note_icons_v1';
+const PDF_NIGHT_MODE_STORAGE_KEY = 'paperprism_pdf_night_mode_v1';
+const ANALYSIS_TEXT_SIZE_STORAGE_KEY = 'paperprism_analysis_text_size_v1';
+
+export type AnalysisTextSize = 'compact' | 'standard' | 'comfortable';
+
+export interface AnalysisTextSizeOption {
+  value: AnalysisTextSize;
+  label: string;
+  spec: string;
+  description: string;
+  fontSizePx: string;
+  fontSizeSmPx: string;
+  fontSizeLgPx: string;
+  lineHeight: string;
+  lineHeightTight: string;
+  gapPx: string;
+  blockMyPx: string;
+  listGapPx: string;
+  spacerPx: string;
+  cardPadXPx: string;
+  cardPadYPx: string;
+  bubbleGapPx: string;
+}
+
+export const ANALYSIS_TEXT_SIZE_OPTIONS: AnalysisTextSizeOption[] = [
+  {
+    value: 'compact',
+    label: '紧凑',
+    spec: '12px · 1.42',
+    description: '12px 正文 · 行距 1.42 · 紧凑间距（单屏信息密度最高）',
+    fontSizePx: '12px',
+    fontSizeSmPx: '11.2px',
+    fontSizeLgPx: '13.5px',
+    lineHeight: '1.42',
+    lineHeightTight: '1.35',
+    gapPx: '5px',
+    blockMyPx: '6px',
+    listGapPx: '2px',
+    spacerPx: '2px',
+    cardPadXPx: '14px',
+    cardPadYPx: '10px',
+    bubbleGapPx: '10px',
+  },
+  {
+    value: 'standard',
+    label: '标准',
+    spec: '14px · 1.78',
+    description: '14px 正文 · 行距 1.78 · 均衡阅读间距',
+    fontSizePx: '14px',
+    fontSizeSmPx: '13px',
+    fontSizeLgPx: '15.5px',
+    lineHeight: '1.78',
+    lineHeightTight: '1.68',
+    gapPx: '10px',
+    blockMyPx: '14px',
+    listGapPx: '6px',
+    spacerPx: '6px',
+    cardPadXPx: '20px',
+    cardPadYPx: '16px',
+    bubbleGapPx: '20px',
+  },
+  {
+    value: 'comfortable',
+    label: '舒适',
+    spec: '16px · 1.96',
+    description: '16px 正文 · 行距 1.96 · 宽松舒展排版（护眼精读）',
+    fontSizePx: '16px',
+    fontSizeSmPx: '14.5px',
+    fontSizeLgPx: '18px',
+    lineHeight: '1.96',
+    lineHeightTight: '1.84',
+    gapPx: '14px',
+    blockMyPx: '18px',
+    listGapPx: '9px',
+    spacerPx: '10px',
+    cardPadXPx: '24px',
+    cardPadYPx: '20px',
+    bubbleGapPx: '26px',
+  },
+];
+
+function isValidAnalysisTextSize(v: unknown): v is AnalysisTextSize {
+  return v === 'compact' || v === 'standard' || v === 'comfortable';
+}
+
+export function loadPdfNightMode(): boolean {
+  try {
+    const raw = window.localStorage.getItem(PDF_NIGHT_MODE_STORAGE_KEY);
+    return raw === '1' || raw === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function savePdfNightMode(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(PDF_NIGHT_MODE_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadAnalysisTextSize(): AnalysisTextSize {
+  try {
+    const raw = window.localStorage.getItem(ANALYSIS_TEXT_SIZE_STORAGE_KEY);
+    if (isValidAnalysisTextSize(raw)) return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'standard';
+}
+
+export function saveAnalysisTextSize(size: AnalysisTextSize): void {
+  try {
+    window.localStorage.setItem(ANALYSIS_TEXT_SIZE_STORAGE_KEY, size);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function applyAnalysisTextSizeToDom(size: AnalysisTextSize): void {
+  if (typeof document === 'undefined') return;
+  const opt =
+    ANALYSIS_TEXT_SIZE_OPTIONS.find((item) => item.value === size) ??
+    ANALYSIS_TEXT_SIZE_OPTIONS[1];
+  const root = document.documentElement;
+  root.dataset.analysisTextSize = opt.value;
+  root.style.setProperty('--pp-analysis-fs', opt.fontSizePx);
+  root.style.setProperty('--pp-analysis-fs-sm', opt.fontSizeSmPx);
+  root.style.setProperty('--pp-analysis-fs-lg', opt.fontSizeLgPx);
+  root.style.setProperty('--pp-analysis-lh', opt.lineHeight);
+  root.style.setProperty('--pp-analysis-lh-tight', opt.lineHeightTight);
+  root.style.setProperty('--pp-analysis-gap', opt.gapPx);
+  root.style.setProperty('--pp-analysis-block-my', opt.blockMyPx);
+  root.style.setProperty('--pp-analysis-list-gap', opt.listGapPx);
+  root.style.setProperty('--pp-analysis-spacer', opt.spacerPx);
+  root.style.setProperty('--pp-analysis-card-px', opt.cardPadXPx);
+  root.style.setProperty('--pp-analysis-card-py', opt.cardPadYPx);
+  root.style.setProperty('--pp-analysis-bubble-gap', opt.bubbleGapPx);
+}
 
 export function readMigratedStorageItem(newKey: string, legacyKey: string): string | null {
   try {

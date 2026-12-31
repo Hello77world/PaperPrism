@@ -52,6 +52,7 @@ import type {
   RevisePaperResponse,
   RevisionMode,
   RevisionTarget,
+  SearchResultItem,
 } from './types';
 import {
   analyzePaperStream,
@@ -84,17 +85,23 @@ import {
   uploadPaper,
 } from './lib/api';
 import {
+  applyAnalysisTextSizeToDom,
   formatProviderModelLabel,
   formatReasoningEffortLabel,
   hydrateSettingsFromSecureStorage,
   isEffectiveVisionEnabled,
+  loadAnalysisTextSize,
   loadDefaultDomainPreset,
   loadGraphSettings,
   loadLlmSettings,
+  loadPdfNightMode,
   readMigratedStorageItem,
+  saveAnalysisTextSize,
   saveDefaultDomainPreset,
   saveGraphSettings,
   saveLlmSettings,
+  savePdfNightMode,
+  type AnalysisTextSize,
 } from './lib/settings';
 import {
   DOMAIN_PRESET_OPTIONS,
@@ -102,6 +109,9 @@ import {
   isSurveyPaperType,
 } from './lib/domainProfiles';
 import { useTheme } from './lib/theme';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useWorkbenchLayout } from './hooks/useWorkbenchLayout';
+import { useWindowFileDrop } from './hooks/useWindowFileDrop';
 import { downloadPaperMarkdown, generateBibTeX } from './lib/exportMarkdown';
 import { HomePage } from './components/HomePage';
 import { formatElapsedTime, TopBar } from './components/TopBar';
@@ -183,31 +193,8 @@ const INITIAL_STAGE: AnalysisStageState = {
 const EMPTY_PARTIAL: PartialPaperAnalysis = {};
 const AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperprism_auto_analyze_multi_v1';
 const LEGACY_AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperlens_auto_analyze_multi_v1';
-const PDF_COLLAPSED_STORAGE_KEY = 'paperprism_pdf_collapsed';
-const LEGACY_PDF_COLLAPSED_STORAGE_KEY = 'paperlens_pdf_collapsed';
-const SUMMARY_COLLAPSED_STORAGE_KEY = 'paperprism_summary_collapsed';
-const LEGACY_SUMMARY_COLLAPSED_STORAGE_KEY = 'paperlens_summary_collapsed';
 const LAST_PAGE_STORAGE_PREFIX = 'paperprism_last_page_';
 const LEGACY_LAST_PAGE_STORAGE_PREFIX = 'paperlens_last_page_';
-
-function loadBoolPref(key: string, legacyKey: string, defaultVal = false): boolean {
-  try {
-    const raw = readMigratedStorageItem(key, legacyKey);
-    if (raw === '1' || raw === 'true') return true;
-    if (raw === '0' || raw === 'false') return false;
-  } catch {
-    // Ignore storage errors
-  }
-  return defaultVal;
-}
-
-function saveBoolPref(key: string, val: boolean): void {
-  try {
-    window.localStorage.setItem(key, val ? '1' : '0');
-  } catch {
-    // Ignore storage errors
-  }
-}
 
 function loadPaperLastPage(paperId: string): number {
   try {
@@ -233,43 +220,6 @@ function savePaperLastPage(paperId: string, page: number): void {
   }
 }
 
-const LAYOUT_STORAGE_KEY = 'paperprism_pane_layout_v1';
-const LEGACY_LAYOUT_STORAGE_KEY = 'paperlens_pane_layout_v1';
-const DEFAULT_PDF_WIDTH_PCT = 43;
-const DEFAULT_DRAWER_WIDTH_PX = 310;
-
-function loadLayoutPrefs(): { pdfWidthPct: number; drawerWidth: number } {
-  try {
-    const raw = readMigratedStorageItem(LAYOUT_STORAGE_KEY, LEGACY_LAYOUT_STORAGE_KEY);
-    if (!raw) {
-      return { pdfWidthPct: DEFAULT_PDF_WIDTH_PCT, drawerWidth: DEFAULT_DRAWER_WIDTH_PX };
-    }
-    const parsed = JSON.parse(raw) as { pdfWidthPct?: number; drawerWidth?: number };
-    const pdfWidthPct =
-      typeof parsed.pdfWidthPct === 'number'
-        ? Math.min(68, Math.max(22, parsed.pdfWidthPct))
-        : DEFAULT_PDF_WIDTH_PCT;
-    const drawerWidth =
-      typeof parsed.drawerWidth === 'number'
-        ? Math.min(520, Math.max(240, parsed.drawerWidth))
-        : DEFAULT_DRAWER_WIDTH_PX;
-    return { pdfWidthPct, drawerWidth };
-  } catch {
-    return { pdfWidthPct: DEFAULT_PDF_WIDTH_PCT, drawerWidth: DEFAULT_DRAWER_WIDTH_PX };
-  }
-}
-
-function saveLayoutPrefs(pdfWidthPct: number, drawerWidth: number): void {
-  try {
-    window.localStorage.setItem(
-      LAYOUT_STORAGE_KEY,
-      JSON.stringify({ pdfWidthPct, drawerWidth })
-    );
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 export default function App() {
   const { themeMode, isDark, setThemeMode } = useTheme();
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -277,6 +227,14 @@ export default function App() {
   const [graphSettings, setGraphSettings] = useState<GraphDisplaySettings>(() =>
     loadGraphSettings()
   );
+  const [pdfNightMode, setPdfNightMode] = useState<boolean>(() => loadPdfNightMode());
+  const [analysisTextSize, setAnalysisTextSize] = useState<AnalysisTextSize>(() =>
+    loadAnalysisTextSize()
+  );
+
+  useEffect(() => {
+    applyAnalysisTextSizeToDom(analysisTextSize);
+  }, [analysisTextSize]);
   const [domainPreset, setDomainPreset] = useState<DomainPreset>(() => loadDefaultDomainPreset());
   const [importSurveyMode, setImportSurveyMode] = useState(false);
   const [autoAnalyzeMulti, setAutoAnalyzeMulti] = useState<boolean>(() => {
@@ -304,7 +262,6 @@ export default function App() {
     actionLabel?: string;
     onAction?: () => void;
   } | null>(null);
-  const [windowFileDragOver, setWindowFileDragOver] = useState(false);
 
   const [papers, setPapers] = useState<PaperListItem[]>([]);
   const [folders, setFolders] = useState<PaperFolder[]>([]);
@@ -318,12 +275,29 @@ export default function App() {
     Record<string, PaperAnalysisTaskState>
   >({});
   const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat' | 'annotations'>('reading');
-  const [pdfCollapsed, setPdfCollapsed] = useState<boolean>(() =>
-    loadBoolPref(PDF_COLLAPSED_STORAGE_KEY, LEGACY_PDF_COLLAPSED_STORAGE_KEY, false)
-  );
-  const [summaryCollapsed, setSummaryCollapsed] = useState<boolean>(() =>
-    loadBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, LEGACY_SUMMARY_COLLAPSED_STORAGE_KEY, false)
-  );
+  const {
+    pdfCollapsed,
+    setPdfCollapsed,
+    pdfCollapsedRef,
+    summaryCollapsed,
+    handleChangeSummaryCollapsed,
+    termDrawerOpen,
+    setTermDrawerOpen,
+    innovationCollapsed,
+    setInnovationCollapsed,
+    graphRatio,
+    pdfWidthPct,
+    termDrawerWidth,
+    activeSplitter,
+    mainColumnsRef,
+    rightColRef,
+    handlePdfSplitterMouseDown,
+    handleDrawerSplitterMouseDown,
+    handleResizeMouseDown,
+    resetPdfWidth,
+    resetTermDrawerWidth,
+    resetGraphRatio,
+  } = useWorkbenchLayout();
   const [pendingSnipImage, setPendingSnipImage] = useState<PendingSnipImage | null>(null);
   const [annotations, setAnnotations] = useState<PaperAnnotation[]>([]);
   const [loadingAnnotations, setLoadingAnnotations] = useState(false);
@@ -345,17 +319,7 @@ export default function App() {
   const [loadingReanalyzeEstimate, setLoadingReanalyzeEstimate] = useState(false);
 
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [termDrawerOpen, setTermDrawerOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
-  );
-  const [innovationCollapsed, setInnovationCollapsed] = useState(false);
-  const [graphRatio, setGraphRatio] = useState(64);
   const [scannedNoticeDismissed, setScannedNoticeDismissed] = useState(false);
-
-  const initialLayout = useMemo(() => loadLayoutPrefs(), []);
-  const [pdfWidthPct, setPdfWidthPct] = useState<number>(initialLayout.pdfWidthPct);
-  const [termDrawerWidth, setTermDrawerWidth] = useState<number>(initialLayout.drawerWidth);
-  const [activeSplitter, setActiveSplitter] = useState<'pdf' | 'drawer' | 'graph' | null>(null);
 
   const [activeHighlight, setActiveHighlight] = useState<ActiveHighlight | null>(null);
   const [highlightedNodeIds, setHighlightedNodeIds] = useState<string[]>([]);
@@ -387,25 +351,17 @@ export default function App() {
   activePaperIdRef.current = activePaperDetail?.paper.id ?? null;
   const papersRef = useRef<PaperListItem[]>([]);
   papersRef.current = papers;
-  const pdfWidthPctRef = useRef(pdfWidthPct);
-  pdfWidthPctRef.current = pdfWidthPct;
-  const pdfCollapsedRef = useRef(pdfCollapsed);
-  pdfCollapsedRef.current = pdfCollapsed;
   const activeHighlightRef = useRef<ActiveHighlight | null>(null);
   activeHighlightRef.current = activeHighlight;
   const activeAnnotationIdRef = useRef<string | null>(null);
   activeAnnotationIdRef.current = activeAnnotationId;
+  const pendingAnnotationIdRef = useRef<string | null>(null);
   const jumpExpandRafRef = useRef<number | null>(null);
-  const termDrawerWidthRef = useRef(termDrawerWidth);
-  termDrawerWidthRef.current = termDrawerWidth;
   const openRequestSeqRef = useRef(0);
   const importAbortRef = useRef<AbortController | null>(null);
   const quickTermAbortRef = useRef<AbortController | null>(null);
   const batchCancelRef = useRef(false);
   const workbenchToastTimerRef = useRef<number | null>(null);
-  const dragDepthRef = useRef(0);
-  const mainColumnsRef = useRef<HTMLDivElement | null>(null);
-  const rightColRef = useRef<HTMLDivElement | null>(null);
   const triggerCounterRef = useRef(0);
   const explainTriggerCounterRef = useRef(0);
 
@@ -700,7 +656,15 @@ export default function App() {
     getPaperAnnotations(activePaperId)
       .then((list) => {
         if (!cancelled) {
-          setAnnotations(Array.isArray(list) ? list : []);
+          const safeList = Array.isArray(list) ? list : [];
+          setAnnotations(safeList);
+          const pendingAnnId = pendingAnnotationIdRef.current;
+          if (pendingAnnId) {
+            pendingAnnotationIdRef.current = null;
+            if (safeList.some((a) => a.id === pendingAnnId)) {
+              setActiveAnnotationId(pendingAnnId);
+            }
+          }
         }
       })
       .catch(() => {
@@ -740,16 +704,6 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [runningTasksCount]);
 
-  // Persist pdfCollapsed & summaryCollapsed (#8.2)
-  useEffect(() => {
-    saveBoolPref(PDF_COLLAPSED_STORAGE_KEY, pdfCollapsed);
-  }, [pdfCollapsed]);
-
-  const handleChangeSummaryCollapsed = useCallback((next: boolean) => {
-    setSummaryCollapsed(next);
-    saveBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, next);
-  }, []);
-
   const activePaperInitialPage = useMemo(
     () => (activePaperId ? loadPaperLastPage(activePaperId) : 1),
     [activePaperId]
@@ -762,73 +716,25 @@ export default function App() {
     }
   }, []);
 
-  // Reading keyboard shortcuts (#8.6): Ctrl/Cmd+B toggles PDF pane; Alt+1/2/3 switches tabs
-  useEffect(() => {
-    if (!activePaperId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        settingsOpen ||
-        revisionModalState.open ||
-        Boolean(deleteTargetPaper) ||
-        reanalyzeConfirmOpen ||
-        incompletePromptOpen ||
-        Boolean(longPaperEstimateModal)
-      ) {
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        setPdfCollapsed((v) => !v);
-        return;
-      }
-      if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        if (e.key === '1') {
-          e.preventDefault();
-          setRightPaneTab('reading');
-        } else if (e.key === '2') {
-          e.preventDefault();
-          setRightPaneTab('chat');
-        } else if (e.key === '3') {
-          e.preventDefault();
-          setRightPaneTab('annotations');
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    activePaperId,
-    settingsOpen,
-    revisionModalState.open,
-    deleteTargetPaper,
-    reanalyzeConfirmOpen,
-    incompletePromptOpen,
-    longPaperEstimateModal,
-  ]);
+  const hasConfirmDialogOpen =
+    reanalyzeConfirmOpen || incompletePromptOpen || Boolean(longPaperEstimateModal);
 
-  // Close confirmation dialogs on Esc
-  useEffect(() => {
-    if (!reanalyzeConfirmOpen && !incompletePromptOpen && !longPaperEstimateModal) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setReanalyzeConfirmOpen(false);
-        setIncompletePromptOpen(false);
-        setLongPaperEstimateModal(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [reanalyzeConfirmOpen, incompletePromptOpen, longPaperEstimateModal]);
+  useKeyboardShortcuts({
+    readingShortcutsEnabled: Boolean(activePaperId),
+    hasBlockingModal:
+      settingsOpen ||
+      revisionModalState.open ||
+      Boolean(deleteTargetPaper) ||
+      hasConfirmDialogOpen,
+    confirmDialogOpen: hasConfirmDialogOpen,
+    onTogglePdfCollapsed: () => setPdfCollapsed((v) => !v),
+    onSelectRightPaneTab: setRightPaneTab,
+    onCloseConfirmDialogs: () => {
+      setReanalyzeConfirmOpen(false);
+      setIncompletePromptOpen(false);
+      setLongPaperEstimateModal(null);
+    },
+  });
 
   const toggleHighlight = useCallback(
     (highlightKey: string, anchorIds: string[], quote?: string | null, label?: string) => {
@@ -1381,7 +1287,8 @@ export default function App() {
     (
       paperId: string,
       incompleteMode?: 'auto' | 'prompt',
-      surveyModeOverride?: boolean
+      surveyModeOverride?: boolean,
+      searchJump?: SearchResultItem
     ) => Promise<void>
   >(async () => {});
 
@@ -1389,7 +1296,8 @@ export default function App() {
     async (
       paperId: string,
       incompleteMode: 'auto' | 'prompt' = 'auto',
-      surveyModeOverride?: boolean
+      surveyModeOverride?: boolean,
+      searchJump?: SearchResultItem
     ) => {
       // IMPORTANT (#9): Do NOT abort other papers' active analysis streams when switching papers!
       const reqSeq = ++openRequestSeqRef.current;
@@ -1404,13 +1312,46 @@ export default function App() {
       setScannedNoticeDismissed(false);
       setIncompletePromptOpen(false);
       setLongPaperEstimateModal(null);
-      setRightPaneTab('reading');
+      pendingAnnotationIdRef.current =
+        searchJump?.source_type === 'annotation' ? (searchJump.annotation_id ?? null) : null;
+      setRightPaneTab(searchJump?.source_type === 'annotation' ? 'annotations' : 'reading');
 
       try {
         const detail = await getPaperDetail(paperId);
         if (openRequestSeqRef.current !== reqSeq) return;
         setActivePaperDetail(detail);
         void refreshPapers();
+
+        if (searchJump) {
+          if (searchJump.source_type === 'term') {
+            setTermDrawerOpen(true);
+          }
+          const hasPageOrAnchor = Boolean(searchJump.anchor_id || searchJump.page);
+          const shouldHighlight =
+            hasPageOrAnchor &&
+            (searchJump.source_type === 'text' ||
+              searchJump.source_type === 'term' ||
+              (searchJump.source_type === 'annotation' && !searchJump.annotation_id));
+          if (shouldHighlight) {
+            setPdfCollapsed(false);
+            triggerCounterRef.current += 1;
+            const cleanedQuote = searchJump.snippet?.replace(/^…|…$/g, '').trim() || undefined;
+            const labelPrefix =
+              searchJump.source_type === 'term'
+                ? '术语定位'
+                : searchJump.source_type === 'annotation'
+                  ? '批注定位'
+                  : '搜索定位';
+            setActiveHighlight({
+              highlightKey: `search:${searchJump.source_type}:${searchJump.anchor_id ?? searchJump.term_id ?? searchJump.page ?? 0}:${triggerCounterRef.current}`,
+              anchorIds: searchJump.anchor_id ? [searchJump.anchor_id] : [],
+              quote: cleanedQuote,
+              page: searchJump.page ?? undefined,
+              label: searchJump.page ? `${labelPrefix} · P.${searchJump.page}` : labelPrefix,
+              triggerId: triggerCounterRef.current,
+            });
+          }
+        }
 
         const alreadyRunning = Boolean(
           analysisTasksRef.current[paperId]?.running || detail.paper.active_stage
@@ -1715,65 +1656,10 @@ export default function App() {
     [openPaperById, importSurveyMode]
   );
 
-  // Global window drag-and-drop guard: prevents WebView2 from ever navigating to file:///
-  // and powers full-window Drop Overlay PDF import on Home view.
-  useEffect(() => {
-    const hasFiles = (dt: DataTransfer | null): boolean =>
-      Boolean(dt && Array.from(dt.types || []).includes('Files'));
-
-    const onDragEnter = (e: DragEvent) => {
-      if (!hasFiles(e.dataTransfer)) return;
-      e.preventDefault();
-      dragDepthRef.current += 1;
-      if (!activePaperDetail && !busyAction) {
-        setWindowFileDragOver(true);
-      }
-    };
-
-    const onDragOver = (e: DragEvent) => {
-      e.preventDefault();
-      if (e.dataTransfer) {
-        e.dataTransfer.dropEffect = !activePaperDetail && !busyAction ? 'copy' : 'none';
-      }
-    };
-
-    const onDragLeave = (e: DragEvent) => {
-      if (!hasFiles(e.dataTransfer)) return;
-      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-      if (dragDepthRef.current === 0) {
-        setWindowFileDragOver(false);
-      }
-    };
-
-    const onDrop = (e: DragEvent) => {
-      e.preventDefault();
-      dragDepthRef.current = 0;
-      setWindowFileDragOver(false);
-      if (activePaperDetail || busyAction) return;
-      const files = e.dataTransfer?.files;
-      if (!files || files.length === 0) return;
-      const droppedList = Array.from(files);
-      const pdfFiles = droppedList.filter(
-        (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
-      );
-      if (pdfFiles.length > 0) {
-        void handleUploadFiles(pdfFiles);
-      } else if (droppedList[0]) {
-        void handleUploadFiles([droppedList[0]]);
-      }
-    };
-
-    window.addEventListener('dragenter', onDragEnter);
-    window.addEventListener('dragover', onDragOver);
-    window.addEventListener('dragleave', onDragLeave);
-    window.addEventListener('drop', onDrop);
-    return () => {
-      window.removeEventListener('dragenter', onDragEnter);
-      window.removeEventListener('dragover', onDragOver);
-      window.removeEventListener('dragleave', onDragLeave);
-      window.removeEventListener('drop', onDrop);
-    };
-  }, [activePaperDetail, busyAction, handleUploadFiles]);
+  const windowFileDragOver = useWindowFileDrop({
+    enabled: !activePaperDetail && !busyAction,
+    onDropFiles: handleUploadFiles,
+  });
 
   const handleOpenDemo = async (demoId?: string) => {
     setBusyAction('demo');
@@ -1980,6 +1866,17 @@ export default function App() {
       saveLlmSettings(next);
       return next;
     });
+  }, []);
+
+  const handleTogglePdfNightMode = useCallback((enabled: boolean) => {
+    setPdfNightMode(enabled);
+    savePdfNightMode(enabled);
+  }, []);
+
+  const handleChangeAnalysisTextSize = useCallback((size: AnalysisTextSize) => {
+    setAnalysisTextSize(size);
+    saveAnalysisTextSize(size);
+    applyAnalysisTextSizeToDom(size);
   }, []);
 
   // Folder & Bulk Actions (#6, #8.5)
@@ -2202,137 +2099,6 @@ export default function App() {
     saveGraphSettings(next);
   }, []);
 
-  const handlePdfSplitterMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    const container = mainColumnsRef.current;
-    if (!container) return;
-
-    const startX = e.clientX;
-    const startPct = pdfWidthPctRef.current;
-    const totalWidth = Math.max(container.getBoundingClientRect().width, 400);
-    let latestPct = startPct;
-    let rafId: number | null = null;
-
-    setActiveSplitter('pdf');
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'col-resize';
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const deltaPct = ((moveEvent.clientX - startX) / totalWidth) * 100;
-      latestPct = Number(Math.min(68, Math.max(22, startPct + deltaPct)).toFixed(2));
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(() => {
-          rafId = null;
-          setPdfWidthPct(latestPct);
-        });
-      }
-    };
-
-    const onMouseUp = () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      setPdfWidthPct(latestPct);
-      saveLayoutPrefs(latestPct, termDrawerWidthRef.current);
-      setActiveSplitter(null);
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
-
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  }, []);
-
-  const handleDrawerSplitterMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = termDrawerWidthRef.current;
-    let latestWidth = startWidth;
-    let rafId: number | null = null;
-
-    setActiveSplitter('drawer');
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'col-resize';
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const deltaPx = startX - moveEvent.clientX;
-      latestWidth = Math.round(Math.min(520, Math.max(240, startWidth + deltaPx)));
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(() => {
-          rafId = null;
-          setTermDrawerWidth(latestWidth);
-        });
-      }
-    };
-
-    const onMouseUp = () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      setTermDrawerWidth(latestWidth);
-      saveLayoutPrefs(pdfWidthPctRef.current, latestWidth);
-      setActiveSplitter(null);
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
-
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  }, []);
-
-  const handleResizeMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      const container = rightColRef.current;
-      if (!container) return;
-
-      const startY = e.clientY;
-      const startRatio = graphRatio;
-      const rect = container.getBoundingClientRect();
-      const totalHeight = Math.max(rect.height, 300);
-      let latestRatio = startRatio;
-      let rafId: number | null = null;
-
-      setActiveSplitter('graph');
-      document.body.style.userSelect = 'none';
-      document.body.style.cursor = 'row-resize';
-
-      const onMouseMove = (moveEvent: MouseEvent) => {
-        const deltaPct = ((moveEvent.clientY - startY) / totalHeight) * 100;
-        latestRatio = Math.min(82, Math.max(35, startRatio + deltaPct));
-        if (rafId === null) {
-          rafId = window.requestAnimationFrame(() => {
-            rafId = null;
-            setGraphRatio(latestRatio);
-          });
-        }
-      };
-
-      const onMouseUp = () => {
-        if (rafId !== null) {
-          window.cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-        setGraphRatio(latestRatio);
-        setActiveSplitter(null);
-        document.body.style.userSelect = '';
-        document.body.style.cursor = '';
-        window.removeEventListener('mousemove', onMouseMove);
-        window.removeEventListener('mouseup', onMouseUp);
-      };
-
-      window.addEventListener('mousemove', onMouseMove);
-      window.addEventListener('mouseup', onMouseUp);
-    },
-    [graphRatio]
-  );
-
   const handleUsageUpdated = useCallback((usage: InteractionUsageStats) => {
     setActivePaperDetail((prev) =>
       prev
@@ -2473,6 +2239,15 @@ export default function App() {
       }
     },
     [activePaperDetail, handleSubmitRevision, showWorkbenchToast]
+  );
+
+  const handleAddTermFromPdf = useCallback(
+    async (term: string) => {
+      const trimmed = term.trim();
+      if (!trimmed) return;
+      return await handleQuickSupplementTerms([trimmed]);
+    },
+    [handleQuickSupplementTerms]
   );
 
   const handleUndoRevision = useCallback(async () => {
@@ -2859,6 +2634,7 @@ export default function App() {
           onImportUrl={handleImportUrl}
           onOpenDemo={handleOpenDemo}
           onSelectPaper={(id) => openPaperById(id, 'prompt')}
+          onOpenSearchResult={(item) => void openPaperById(item.paper_id, 'prompt', undefined, item)}
           onStartAnalysis={handleStartBackgroundPaperAnalysis}
           onStopAnalysis={handleStopPaperAnalysis}
           onStartBatchAnalysis={handleStartBatchAnalysis}
@@ -3046,6 +2822,9 @@ export default function App() {
                     onSelectAnnotation={handleSelectAnnotationFromPdf}
                     showNoteIcons={settings.showPdfNoteIcons !== false}
                     onToggleNoteIcons={handleToggleShowPdfNoteIcons}
+                    nightMode={pdfNightMode}
+                    onToggleNightMode={handleTogglePdfNightMode}
+                    onAddTerm={handleAddTermFromPdf}
                     onSnipToChat={handleSnipToChat}
                     initialPage={activePaperInitialPage}
                     onCurrentPageChange={handleCurrentPageChange}
@@ -3057,10 +2836,7 @@ export default function App() {
               {!pdfCollapsed && (
                 <div
                   onMouseDown={handlePdfSplitterMouseDown}
-                  onDoubleClick={() => {
-                    setPdfWidthPct(DEFAULT_PDF_WIDTH_PCT);
-                    saveLayoutPrefs(DEFAULT_PDF_WIDTH_PCT, termDrawerWidthRef.current);
-                  }}
+                  onDoubleClick={resetPdfWidth}
                   title="左右拖动调节 PDF 宽度（双击恢复默认）"
                   className={`w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors ${
                     activeSplitter === 'pdf'
@@ -3181,26 +2957,28 @@ export default function App() {
                   }
                 >
                   {effectiveMeta && (
-                    <Suspense fallback={null}>
-                      <SummaryBanner
-                        meta={effectiveMeta}
-                        paper={activePaperDetail.paper}
-                        paperType={effectivePaperTypeForUi}
-                        hasSurveyOverview={Boolean(effectiveSurveyOverview)}
-                        collapsed={summaryCollapsed}
-                        onCollapsedChange={handleChangeSummaryCollapsed}
-                        onGenerateSurveyOverview={
-                          activePaperDetail.analysis && !stageState.running
-                            ? handleOpenGenerateSurveyOverview
-                            : undefined
-                        }
-                        onReviseSummary={
-                          activePaperDetail.analysis && !stageState.running
-                            ? () => handleOpenRevision('summary')
-                            : undefined
-                        }
-                      />
-                    </Suspense>
+                    <div className="pp-analysis-scope shrink-0">
+                      <Suspense fallback={null}>
+                        <SummaryBanner
+                          meta={effectiveMeta}
+                          paper={activePaperDetail.paper}
+                          paperType={effectivePaperTypeForUi}
+                          hasSurveyOverview={Boolean(effectiveSurveyOverview)}
+                          collapsed={summaryCollapsed}
+                          onCollapsedChange={handleChangeSummaryCollapsed}
+                          onGenerateSurveyOverview={
+                            activePaperDetail.analysis && !stageState.running
+                              ? handleOpenGenerateSurveyOverview
+                              : undefined
+                          }
+                          onReviseSummary={
+                            activePaperDetail.analysis && !stageState.running
+                              ? () => handleOpenRevision('summary')
+                              : undefined
+                          }
+                        />
+                      </Suspense>
+                    </div>
                   )}
 
                   <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -3256,7 +3034,7 @@ export default function App() {
                     {!innovationCollapsed && (
                       <div
                         onMouseDown={handleResizeMouseDown}
-                        onDoubleClick={() => setGraphRatio(64)}
+                        onDoubleClick={resetGraphRatio}
                         className="h-2 shrink-0 bg-paper-100 dark:bg-slate-800/95 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border-y border-paper-200 dark:border-slate-700 cursor-row-resize flex items-center justify-center transition-colors group"
                         title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
                       >
@@ -3268,7 +3046,7 @@ export default function App() {
                       style={{
                         height: innovationCollapsed ? '40px' : `${100 - graphRatio}%`,
                       }}
-                      className="min-h-[40px] flex-1 overflow-hidden"
+                      className="pp-analysis-scope min-h-[40px] flex-1 overflow-hidden"
                     >
                       <Suspense
                         fallback={<WorkbenchPaneSkeleton label="正在加载创新与证据核验面板..." />}
@@ -3309,7 +3087,9 @@ export default function App() {
 
                 <div
                   className={
-                    rightPaneTab === 'chat' ? 'flex-1 min-h-0 overflow-hidden' : 'hidden'
+                    rightPaneTab === 'chat'
+                      ? 'pp-analysis-scope flex-1 min-h-0 overflow-hidden'
+                      : 'hidden'
                   }
                 >
                   <Suspense
@@ -3331,6 +3111,7 @@ export default function App() {
                       pendingSnipImage={pendingSnipImage}
                       onLocateAnchor={handleLocateChatAnchor}
                       onOpenSettings={handleOpenSettings}
+                      onSaveAsAnnotation={handleCreateAnnotation}
                       onUsageUpdated={handleUsageUpdated}
                       onSuggestedQuestionsUpdated={handleSuggestedQuestionsUpdated}
                     />
@@ -3361,10 +3142,7 @@ export default function App() {
             {termDrawerOpen && (
               <div
                 onMouseDown={handleDrawerSplitterMouseDown}
-                onDoubleClick={() => {
-                  setTermDrawerWidth(DEFAULT_DRAWER_WIDTH_PX);
-                  saveLayoutPrefs(pdfWidthPctRef.current, DEFAULT_DRAWER_WIDTH_PX);
-                }}
+                onDoubleClick={resetTermDrawerWidth}
                 title="左右拖动调节术语抽屉宽度（双击恢复默认）"
                 className={`w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors ${
                   activeSplitter === 'drawer'
@@ -3520,6 +3298,8 @@ export default function App() {
             onChangeAutoAnalyzeMulti={handleChangeAutoAnalyzeMulti}
             showPdfNoteIcons={settings.showPdfNoteIcons !== false}
             onChangeShowPdfNoteIcons={handleToggleShowPdfNoteIcons}
+            analysisTextSize={analysisTextSize}
+            onChangeAnalysisTextSize={handleChangeAnalysisTextSize}
           />
         </Suspense>
       )}

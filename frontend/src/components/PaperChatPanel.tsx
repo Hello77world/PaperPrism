@@ -3,8 +3,10 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUp,
+  Brain,
   Check,
   ChevronDown,
+  ChevronRight,
   Clock,
   Coins,
   Copy,
@@ -16,8 +18,11 @@ import {
   Loader2,
   MessageSquarePlus,
   MessageSquareText,
+  Pencil,
   RefreshCw,
+  RotateCcw,
   Sparkles,
+  StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -32,10 +37,11 @@ import type {
   ErrorDiagnostic,
   InteractionUsageStats,
   LlmSettings,
+  PaperAnnotationCreateRequest,
   UsageStats,
 } from '../types';
 import {
-  chatWithPaper,
+  chatWithPaperStream,
   deletePaperChatSession,
   generateSuggestedQuestions,
   listPaperChats,
@@ -50,6 +56,9 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  reasoning?: string;
+  isStreaming?: boolean;
+  stoppedByUser?: boolean;
   images?: ChatImageInput[];
   anchors?: ChatAnchor[];
   suggestedFollowups?: string[];
@@ -120,8 +129,29 @@ interface PaperChatPanelProps {
   pendingSnipImage?: PendingSnipImage | null;
   onLocateAnchor: (anchor: ChatAnchor) => void;
   onOpenSettings: () => void;
+  onSaveAsAnnotation?: (payload: PaperAnnotationCreateRequest) => Promise<void> | void;
   onUsageUpdated?: (usage: InteractionUsageStats) => void;
   onSuggestedQuestionsUpdated?: (paperId: string, questions: string[]) => void;
+}
+
+function extractPreferredPageFromMessage(msg: ChatMessage, pageCount?: number): number {
+  let page: number | null = null;
+  if (msg.anchors && msg.anchors.length > 0) {
+    const valid = msg.anchors.find((a) => Number.isFinite(a.page) && a.page >= 1);
+    if (valid) page = Math.floor(valid.page);
+  }
+  if (!page && msg.content) {
+    const match = msg.content.match(/(?:\bP\.\s*(\d+)|第\s*(\d+)\s*页)/i);
+    if (match) {
+      const parsed = parseInt(match[1] || match[2], 10);
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        page = parsed;
+      }
+    }
+  }
+  if (!page) return 1;
+  const maxPage = typeof pageCount === 'number' && pageCount > 0 ? pageCount : 9999;
+  return Math.max(1, Math.min(maxPage, page));
 }
 
 const DOMAIN_STARTER_QUESTIONS: Record<DomainId, string[]> = {
@@ -163,6 +193,9 @@ function mapSessionMessages(raw: ChatSessionMessage[] | undefined): ChatMessage[
     id: m.id || `m-${idx}`,
     role: m.role,
     content: m.content || '',
+    reasoning: m.reasoning || undefined,
+    isStreaming: false,
+    stoppedByUser: false,
     images: Array.isArray(m.images) ? m.images : [],
     anchors: Array.isArray(m.anchors) ? m.anchors : [],
     suggestedFollowups: Array.isArray(m.suggested_followups) ? m.suggested_followups : [],
@@ -983,20 +1016,20 @@ export function RichMathMarkdown({
   }, [content]);
 
   return (
-    <div className="min-w-0 max-w-full text-[14px] leading-[1.8] tracking-[0.01em] text-ink-800 dark:text-slate-200 break-words">
+    <div className="pp-prose min-w-0 max-w-full tracking-[0.01em] text-ink-800 dark:text-slate-200 break-words">
       {blocks.map((b, i) => {
         if (b.type === 'spacer') {
           const prev = i > 0 ? blocks[i - 1] : null;
           const next = i + 1 < blocks.length ? blocks[i + 1] : null;
           // Only render subtle extra gap between consecutive paragraphs so headings/lists/tables don't double-pad
           if (prev?.type === 'para' && next?.type === 'para') {
-            return <div key={i} className="h-1.5" />;
+            return <div key={i} className="pp-prose-spacer" />;
           }
           return null;
         }
 
         if (b.type === 'hr') {
-          return <hr key={i} className="my-4 border-paper-200 dark:border-slate-800" />;
+          return <hr key={i} className="pp-prose-block border-paper-200 dark:border-slate-800" />;
         }
 
         if (b.type === 'codeblock') {
@@ -1005,7 +1038,7 @@ export function RichMathMarkdown({
 
         if (b.type === 'mathblock') {
           return (
-            <div key={i} className="my-3.5 min-w-0 max-w-full overflow-x-auto py-0.5">
+            <div key={i} className="pp-prose-block min-w-0 max-w-full overflow-x-auto py-0.5">
               <MathText text={b.text} disablePlainHeuristics className="block max-w-full" />
             </div>
           );
@@ -1014,10 +1047,10 @@ export function RichMathMarkdown({
         if (b.type === 'heading') {
           const cls =
             b.level <= 2
-              ? 'text-[15.5px] font-semibold text-ink-900 dark:text-slate-100 mt-5 first:mt-0 mb-2 pb-1.5 border-b border-paper-200/80 dark:border-slate-800 leading-snug'
+              ? 'text-[1.12em] font-semibold text-ink-900 dark:text-slate-100 mt-[1.1em] first:mt-0 mb-[0.45em] pb-1.5 border-b border-paper-200/80 dark:border-slate-800 leading-snug'
               : b.level === 3
-                ? 'text-[14.5px] font-semibold text-ink-900 dark:text-slate-100 mt-4 first:mt-0 mb-1.5 leading-snug'
-                : 'text-[13.5px] font-semibold text-ink-900 dark:text-slate-100 mt-3 first:mt-0 mb-1 leading-snug';
+                ? 'text-[1.05em] font-semibold text-ink-900 dark:text-slate-100 mt-[0.9em] first:mt-0 mb-[0.35em] leading-snug'
+                : 'text-[0.98em] font-semibold text-ink-900 dark:text-slate-100 mt-[0.75em] first:mt-0 mb-[0.25em] leading-snug';
           return (
             <div key={i} className={`min-w-0 max-w-full break-words ${cls}`}>
               {renderInlineMarkdownWithMath(b.text, inlineCtx)}
@@ -1029,7 +1062,7 @@ export function RichMathMarkdown({
           return (
             <blockquote
               key={i}
-              className="my-3 pl-3.5 pr-3.5 py-2.5 rounded-r-xl border-l-[3px] border-indigo-400/80 dark:border-indigo-500/70 bg-indigo-50/45 dark:bg-indigo-500/10 text-[13.5px] leading-[1.75] text-ink-700 dark:text-slate-300 space-y-1.5"
+              className="pp-prose-block pl-3.5 pr-3.5 py-2 rounded-r-xl border-l-[3px] border-indigo-400/80 dark:border-indigo-500/70 bg-indigo-50/45 dark:bg-indigo-500/10 text-[0.96em] leading-[var(--pp-analysis-lh-tight,1.68)] text-ink-700 dark:text-slate-300 space-y-1"
             >
               {b.lines.map((qLine, qIdx) =>
                 qLine.trim() ? (
@@ -1058,9 +1091,9 @@ export function RichMathMarkdown({
           return (
             <div
               key={i}
-              className="my-3.5 max-w-full overflow-x-auto rounded-xl border border-paper-200 dark:border-slate-700/90 bg-white dark:bg-slate-900/80 shadow-sm"
+              className="pp-prose-block max-w-full overflow-x-auto rounded-xl border border-paper-200 dark:border-slate-700/90 bg-white dark:bg-slate-900/80 shadow-sm"
             >
-              <table className="w-full border-collapse text-[13px] leading-[1.65]">
+              <table className="pp-prose-table w-full border-collapse">
                 <thead>
                   <tr className="bg-paper-100/85 dark:bg-slate-800/90 border-b border-paper-200 dark:border-slate-700">
                     {Array.from({ length: colCount }).map((_, cIdx) => (
@@ -1101,16 +1134,16 @@ export function RichMathMarkdown({
 
         if (b.type === 'list') {
           return (
-            <div key={i} className="my-2.5 space-y-1.5">
+            <div key={i} className="pp-prose-list">
               {b.items.map((item, idx) => (
                 <div
                   key={idx}
                   style={{ paddingLeft: `${item.indent * 18}px` }}
-                  className="flex items-start gap-2.5 min-w-0 max-w-full"
+                  className="flex items-start gap-2 min-w-0 max-w-full"
                 >
                   {item.kind === 'bullet' ? (
                     <span
-                      className={`shrink-0 mt-[10px] ${
+                      className={`shrink-0 mt-[0.58em] ${
                         item.indent === 0
                           ? 'w-1.5 h-1.5 rounded-full bg-indigo-500/80 dark:bg-indigo-400/85'
                           : item.indent === 1
@@ -1119,7 +1152,7 @@ export function RichMathMarkdown({
                       }`}
                     />
                   ) : (
-                    <span className="font-mono text-[12.5px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 mt-[1px] min-w-[1.25rem]">
+                    <span className="font-mono text-[0.9em] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 mt-[0.06em] min-w-[1.25rem]">
                       {item.num}
                     </span>
                   )}
@@ -1133,7 +1166,7 @@ export function RichMathMarkdown({
         }
 
         return (
-          <p key={i} className="my-2.5 first:mt-0 last:mb-0 min-w-0 max-w-full break-words">
+          <p key={i} className="pp-prose-para min-w-0 max-w-full break-words">
             {renderInlineMarkdownWithMath(b.text, inlineCtx)}
           </p>
         );
@@ -1145,7 +1178,7 @@ export function RichMathMarkdown({
 export function PaperChatPanel({
   paperId,
   paperTitle: _paperTitle,
-  pageCount: _pageCount,
+  pageCount,
   domain,
   suggestedQuestions,
   isAnalyzing = false,
@@ -1154,6 +1187,7 @@ export function PaperChatPanel({
   pendingSnipImage = null,
   onLocateAnchor,
   onOpenSettings,
+  onSaveAsAnnotation,
   onUsageUpdated,
   onSuggestedQuestionsUpdated,
 }: PaperChatPanelProps) {
@@ -1169,6 +1203,11 @@ export function PaperChatPanel({
   const [loading, setLoading] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
+  const [savedNotePageMap, setSavedNotePageMap] = useState<Record<string, number>>({});
+  const [reasoningExpandedMap, setReasoningExpandedMap] = useState<Record<string, boolean>>({});
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
 
   const [generatedQuestions, setGeneratedQuestions] = useState<string[]>([]);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
@@ -1178,7 +1217,9 @@ export function PaperChatPanel({
   const questionsAbortRef = useRef<AbortController | null>(null);
   const autoFetchedPapersRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const historyMenuRef = useRef<HTMLDivElement | null>(null);
   const lastConsumedSnipIdRef = useRef<number | null>(null);
@@ -1321,9 +1362,13 @@ export function PaperChatPanel({
     setLoading(false);
     setElapsedSeconds(0);
     setHistoryMenuOpen(false);
+    setReasoningExpandedMap({});
+    setEditingMsgId(null);
+    setEditingText('');
     setGeneratedQuestions([]);
     setLoadingQuestions(false);
     setQuestionsError(null);
+    shouldAutoScrollRef.current = true;
     void reloadSessions(null);
   }, [paperId, reloadSessions]);
 
@@ -1399,14 +1444,32 @@ export function PaperChatPanel({
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || !shouldAutoScrollRef.current) return;
     el.scrollTop = el.scrollHeight;
   }, [messages, loading]);
+
+  const handleScrollMessages = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    shouldAutoScrollRef.current = distanceFromBottom <= 80;
+  };
 
   const handleStop = () => {
     abortRef.current?.abort();
     abortRef.current = null;
     setLoading(false);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.isStreaming
+          ? {
+              ...m,
+              isStreaming: false,
+              stoppedByUser: true,
+            }
+          : m
+      )
+    );
   };
 
   const handleStartNewChat = () => {
@@ -1414,7 +1477,11 @@ export function PaperChatPanel({
     setActiveSessionId(null);
     setMessages([]);
     setInput('');
+    setEditingMsgId(null);
+    setEditingText('');
+    setReasoningExpandedMap({});
     setHistoryMenuOpen(false);
+    shouldAutoScrollRef.current = true;
     textareaRef.current?.focus();
   };
 
@@ -1422,7 +1489,11 @@ export function PaperChatPanel({
     handleStop();
     setActiveSessionId(session.id);
     setMessages(mapSessionMessages(session.messages));
+    setEditingMsgId(null);
+    setEditingText('');
+    setReasoningExpandedMap({});
     setHistoryMenuOpen(false);
+    shouldAutoScrollRef.current = true;
   };
 
   const handleDeleteSession = async (sessionId: string, e: React.MouseEvent) => {
@@ -1487,6 +1558,177 @@ export function PaperChatPanel({
     [appendImageBlobs]
   );
 
+  const runChatTurn = async (params: {
+    question: string;
+    imagesToSend: ChatImageInput[];
+    baseMessages: ChatMessage[];
+    ignoreSessionHistory?: boolean;
+  }) => {
+    const { question, imagesToSend, baseMessages, ignoreSessionHistory = false } = params;
+    if (!question || loading) return;
+    if (imagesToSend.length > 0 && visionExplicitlyUnsupported) return;
+
+    // Single-turn image send passes use_vision: true for this request only without mutating global settings.useVision
+    const effectiveUseVision =
+      imagesToSend.length > 0 ? true : isEffectiveVisionEnabled(settings);
+
+    const history: ChatHistoryItem[] = baseMessages
+      .filter((m) => !m.error && m.content.trim())
+      .slice(-16)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const userMsg: ChatMessage = {
+      id: `u-${++msgSeqRef.current}`,
+      role: 'user',
+      content: question,
+      images: imagesToSend,
+    };
+    const assistantId = `a-${++msgSeqRef.current}`;
+    const placeholderAssistantMsg: ChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      reasoning: '',
+      isStreaming: true,
+      stoppedByUser: false,
+      anchors: [],
+      suggestedFollowups: [],
+    };
+
+    const targetSessionId = activeSessionId;
+    shouldAutoScrollRef.current = true;
+    setEditingMsgId(null);
+    setEditingText('');
+    setMessages([...baseMessages, userMsg, placeholderAssistantMsg]);
+    setLoading(true);
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await chatWithPaperStream(
+        paperId,
+        {
+          question,
+          history,
+          session_id: targetSessionId,
+          ignore_session_history: ignoreSessionHistory,
+          use_vision: effectiveUseVision,
+          images: imagesToSend,
+        },
+        settings,
+        {
+          onReasoning: (text) => {
+            if (controller.signal.aborted) return;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      reasoning: `${m.reasoning || ''}${text}`,
+                    }
+                  : m
+              )
+            );
+          },
+          onDelta: (text) => {
+            if (controller.signal.aborted) return;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: `${m.content}${text}`,
+                    }
+                  : m
+              )
+            );
+          },
+          onDone: (res) => {
+            if (controller.signal.aborted) return;
+            if (res.interaction_usage) {
+              onUsageUpdated?.(res.interaction_usage);
+            }
+
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: res.answer || m.content || '（模型未返回回答内容）',
+                      reasoning: res.reasoning ?? (m.reasoning?.trim() ? m.reasoning : undefined),
+                      isStreaming: false,
+                      stoppedByUser: false,
+                      anchors: Array.isArray(res.anchors) ? res.anchors : [],
+                      suggestedFollowups: Array.isArray(res.suggested_followups)
+                        ? res.suggested_followups.filter((s) => Boolean(s?.trim()))
+                        : [],
+                      contextCoverage: res.context_coverage ?? null,
+                      usage: res.usage ?? null,
+                      visionFallbackReason: res.vision_fallback_reason ?? null,
+                      error: null,
+                    }
+                  : m
+              )
+            );
+
+            const resolvedSessionId = res.session_id || targetSessionId;
+            if (resolvedSessionId) {
+              setActiveSessionId(resolvedSessionId);
+              // Refresh persisted session list silently so titles/timestamps/tokens stay in sync
+              listPaperChats(paperId)
+                .then((list) => setSessions(list))
+                .catch(() => {});
+            }
+          },
+          onError: (diag) => {
+            if (controller.signal.aborted) return;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      isStreaming: false,
+                      error: diag,
+                    }
+                  : m
+              )
+            );
+          },
+        },
+        controller.signal
+      );
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      const diag = normalizeErrorDiagnostic(err, { defaultTitle: '论文追问失败' });
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                isStreaming: false,
+                error: diag,
+              }
+            : m
+        )
+      );
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId && m.isStreaming ? { ...m, isStreaming: false } : m))
+        );
+      }
+    }
+  };
+
   const sendQuestion = async (
     rawQuestion: string,
     options?: { ignoreAttachedImages?: boolean }
@@ -1503,96 +1745,87 @@ export function PaperChatPanel({
     if (!question || loading) return;
     if (imagesToSend.length > 0 && visionExplicitlyUnsupported) return;
 
-    // Single-turn image send passes use_vision: true for this request only without mutating global settings.useVision
-    const effectiveUseVision =
-      imagesToSend.length > 0 ? true : isEffectiveVisionEnabled(settings);
-
-    const history: ChatHistoryItem[] = messages
-      .filter((m) => !m.error && m.content.trim())
-      .slice(-16)
-      .map((m) => ({ role: m.role, content: m.content }));
-
-    const userMsg: ChatMessage = {
-      id: `u-${++msgSeqRef.current}`,
-      role: 'user',
-      content: question,
-      images: imagesToSend,
-    };
-
-    const targetSessionId = activeSessionId;
-    setMessages((prev) => [...prev, userMsg]);
     setInput('');
     if (!options?.ignoreAttachedImages) {
       setAttachedImages([]);
     }
-    setLoading(true);
+    await runChatTurn({
+      question,
+      imagesToSend,
+      baseMessages: messages,
+    });
+  };
 
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      const res = await chatWithPaper(
-        paperId,
-        {
-          question,
-          history,
-          session_id: targetSessionId,
-          use_vision: effectiveUseVision,
-          images: imagesToSend,
-        },
-        settings,
-        controller.signal
-      );
-      if (controller.signal.aborted) return;
-
-      if (res.interaction_usage) {
-        onUsageUpdated?.(res.interaction_usage);
-      }
-
-      const assistantMsg: ChatMessage = {
-        id: `a-${++msgSeqRef.current}`,
-        role: 'assistant',
-        content: res.answer || '（模型未返回回答内容）',
-        anchors: Array.isArray(res.anchors) ? res.anchors : [],
-        suggestedFollowups: Array.isArray(res.suggested_followups)
-          ? res.suggested_followups.filter((s) => Boolean(s?.trim()))
-          : [],
-        contextCoverage: res.context_coverage ?? null,
-        usage: res.usage ?? null,
-        visionFallbackReason: res.vision_fallback_reason ?? null,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
-
-      const resolvedSessionId = res.session_id || targetSessionId;
-      if (resolvedSessionId) {
-        setActiveSessionId(resolvedSessionId);
-        // Refresh persisted session list silently so titles/timestamps/tokens stay in sync
-        listPaperChats(paperId)
-          .then((list) => setSessions(list))
-          .catch(() => {});
-      }
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError')
-      ) {
-        return;
-      }
-      const diag = normalizeErrorDiagnostic(err, { defaultTitle: '论文追问失败' });
-      const errMsg: ChatMessage = {
-        id: `e-${++msgSeqRef.current}`,
-        role: 'assistant',
-        content: '',
-        error: diag,
-      };
-      setMessages((prev) => [...prev, errMsg]);
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setLoading(false);
-      }
+  const lastUserIndex = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') return i;
     }
+    return -1;
+  }, [messages]);
+
+  const lastAssistantIndex = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'assistant') return i;
+    }
+    return -1;
+  }, [messages]);
+
+  const handleRegenerateLast = () => {
+    if (loading || lastUserIndex < 0) return;
+    const targetUser = messages[lastUserIndex];
+    const baseMessages = messages.slice(0, lastUserIndex);
+    const imagesToSend = Array.isArray(targetUser.images) ? targetUser.images : [];
+    if (imagesToSend.length > 0 && visionExplicitlyUnsupported) return;
+    void runChatTurn({
+      question: targetUser.content,
+      imagesToSend,
+      baseMessages,
+      ignoreSessionHistory: baseMessages.length === 0,
+    });
+  };
+
+  const handleStartEditLastUser = () => {
+    if (loading || lastUserIndex < 0) return;
+    const targetUser = messages[lastUserIndex];
+    setEditingMsgId(targetUser.id);
+    setEditingText(targetUser.content);
+    window.setTimeout(() => {
+      const el = editTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    }, 20);
+  };
+
+  const handleCancelEditLastUser = () => {
+    setEditingMsgId(null);
+    setEditingText('');
+  };
+
+  const handleSubmitEditLastUser = () => {
+    if (loading || lastUserIndex < 0) return;
+    const targetUser = messages[lastUserIndex];
+    const imagesToSend = Array.isArray(targetUser.images) ? targetUser.images : [];
+    const trimmed = editingText.trim();
+    const question =
+      trimmed || (imagesToSend.length > 0 ? '请结合论文全文解释所附图片的内容与关键细节。' : '');
+    if (!question) return;
+    if (imagesToSend.length > 0 && visionExplicitlyUnsupported) return;
+    const baseMessages = messages.slice(0, lastUserIndex);
+    void runChatTurn({
+      question,
+      imagesToSend,
+      baseMessages,
+      ignoreSessionHistory: baseMessages.length === 0,
+    });
+  };
+
+  const toggleReasoningExpanded = (msgId: string, currentlyExpanded: boolean) => {
+    setReasoningExpandedMap((prev) => ({
+      ...prev,
+      [msgId]: !currentlyExpanded,
+    }));
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -1602,6 +1835,49 @@ export function PaperChatPanel({
       window.setTimeout(() => {
         setCopiedId((cur) => (cur === id ? null : cur));
       }, 1800);
+    }
+  };
+
+  const handleSaveMessageAsAnnotation = async (msg: ChatMessage, msgIdx: number) => {
+    if (!onSaveAsAnnotation || savingNoteId === msg.id) return;
+    const cleanNote = stripLeakedBlockIds(msg.content).trim();
+    if (!cleanNote) return;
+
+    const targetPage = extractPreferredPageFromMessage(msg, pageCount);
+    const firstQuotedAnchor = msg.anchors?.find((a) => a.quote && a.quote.trim());
+    let quote = firstQuotedAnchor?.quote?.trim().slice(0, 240) ?? '';
+    if (!quote) {
+      for (let k = msgIdx - 1; k >= 0; k -= 1) {
+        if (messages[k]?.role === 'user' && messages[k].content.trim()) {
+          quote = `追问：${messages[k].content.trim().slice(0, 140)}`;
+          break;
+        }
+      }
+    }
+
+    setSavingNoteId(msg.id);
+    try {
+      await onSaveAsAnnotation({
+        page: targetPage,
+        quote,
+        note: cleanNote,
+        color: 'blue',
+        kind: 'note',
+        rects: [],
+      });
+      setSavedNotePageMap((prev) => ({ ...prev, [msg.id]: targetPage }));
+      window.setTimeout(() => {
+        setSavedNotePageMap((prev) => {
+          if (!(msg.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[msg.id];
+          return next;
+        });
+      }, 2200);
+    } catch {
+      // Error toast is already surfaced by parent handler
+    } finally {
+      setSavingNoteId((cur) => (cur === msg.id ? null : cur));
     }
   };
 
@@ -1740,9 +2016,10 @@ export function PaperChatPanel({
       {/* Chat Messages Area */}
       <div
         ref={scrollRef}
+        onScroll={handleScrollMessages}
         className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-5"
       >
-        <div className="max-w-[78ch] mx-auto space-y-5">
+        <div className="pp-chat-stream max-w-[78ch] mx-auto">
         {loadingSessions && messages.length === 0 ? (
           <div className="py-20 flex items-center justify-center gap-2 text-xs text-ink-400 dark:text-slate-500">
             <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
@@ -1833,10 +2110,84 @@ export function PaperChatPanel({
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, msgIdx) => {
             if (msg.role === 'user') {
+              const isLastUser = msgIdx === lastUserIndex;
+              const isEditingThis = editingMsgId === msg.id;
+
+              if (isEditingThis) {
+                return (
+                  <div key={msg.id} className="flex justify-end min-w-0 max-w-full">
+                    <div className="w-full max-w-[90%] rounded-2xl border border-indigo-300 dark:border-indigo-500/60 bg-white dark:bg-slate-900 p-3 shadow-md space-y-2.5">
+                      {msg.images && msg.images.length > 0 && (
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          {msg.images.map((img, iIdx) => (
+                            <button
+                              key={iIdx}
+                              type="button"
+                              onClick={() => setPreviewImageUrl(img.data_url)}
+                              className="relative rounded-lg overflow-hidden border border-paper-300 dark:border-slate-700"
+                              title={img.caption || '点击查看大图'}
+                            >
+                              <img
+                                src={img.data_url}
+                                alt={img.caption || `附图 ${iIdx + 1}`}
+                                className="h-14 max-w-[120px] object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <textarea
+                        ref={editTextareaRef}
+                        rows={3}
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            handleCancelEditLastUser();
+                          } else if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            handleSubmitEditLastUser();
+                          }
+                        }}
+                        className="w-full resize-none rounded-xl border border-paper-200 dark:border-slate-700 bg-paper-50/70 dark:bg-slate-800/80 px-3 py-2 text-[13.5px] leading-[1.6] text-ink-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
+                        placeholder="修改提问内容…"
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-ink-400 dark:text-slate-500">
+                          Enter 保存并重发 · Esc 取消
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleCancelEditLastUser}
+                            className="px-2.5 py-1 rounded-lg border border-paper-200 dark:border-slate-700 text-xs font-medium text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              loading ||
+                              (!editingText.trim() && !(msg.images && msg.images.length > 0))
+                            }
+                            onClick={handleSubmitEditLastUser}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-white text-xs font-medium disabled:opacity-40 transition-colors"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                            <span>保存并重发</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
               return (
-                <div key={msg.id} className="flex justify-end min-w-0 max-w-full">
+                <div key={msg.id} className="group flex flex-col items-end min-w-0 max-w-full gap-1">
                   <div className="max-w-[85%] min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-ink-900 dark:bg-indigo-600 text-white px-4 py-2.5 text-[13.5px] leading-[1.68] shadow-sm space-y-2">
                     {msg.images && msg.images.length > 0 && (
                       <div className="flex items-center flex-wrap gap-1.5">
@@ -1866,15 +2217,30 @@ export function PaperChatPanel({
                       <div className="whitespace-pre-wrap break-words">{msg.content}</div>
                     )}
                   </div>
+                  {isLastUser && !loading && (
+                    <button
+                      type="button"
+                      onClick={handleStartEditLastUser}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-ink-400 dark:text-slate-500 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-paper-100 dark:hover:bg-slate-800/90 transition-colors"
+                      title="编辑上一条提问并重新发送"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>编辑并重发</span>
+                    </button>
+                  )}
                 </div>
               );
             }
 
-            if (msg.error) {
+            const isLastAssistant = msgIdx === lastAssistantIndex;
+            const hasContent = Boolean(msg.content && msg.content.trim());
+            const hasReasoning = Boolean(msg.reasoning && msg.reasoning.trim());
+
+            if (msg.error && !hasContent && !hasReasoning) {
               return (
                 <div
                   key={msg.id}
-                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-rose-200 dark:border-rose-500/35 bg-rose-50/85 dark:bg-rose-950/40 p-4 space-y-2 text-[13px] break-words"
+                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-rose-200 dark:border-rose-500/35 bg-rose-50/85 dark:bg-rose-950/40 p-4 space-y-2.5 text-[13px] break-words"
                 >
                   <div className="flex items-start gap-2 text-rose-800 dark:text-rose-200">
                     <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
@@ -1885,24 +2251,42 @@ export function PaperChatPanel({
                       </p>
                     </div>
                   </div>
-                  {msg.error.action === 'open_settings' && (
-                    <button
-                      type="button"
-                      onClick={onOpenSettings}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-white text-[11px] font-medium transition-colors"
-                    >
-                      <KeyRound className="w-3 h-3" />
-                      <span>打开模型设置</span>
-                    </button>
-                  )}
+                  <div className="flex items-center flex-wrap gap-2">
+                    {msg.error.action === 'open_settings' && (
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-white text-[11px] font-medium transition-colors"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        <span>打开模型设置</span>
+                      </button>
+                    )}
+                    {isLastAssistant && !loading && (
+                      <button
+                        type="button"
+                        onClick={handleRegenerateLast}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-500/45 bg-white/90 dark:bg-slate-900/80 hover:bg-rose-100/70 dark:hover:bg-rose-500/20 text-rose-800 dark:text-rose-200 text-[11px] font-medium transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>重新生成</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             }
 
+            const isReasoningAutoExpanded = Boolean(msg.isStreaming && !hasContent);
+            const isReasoningExpanded =
+              msg.id in reasoningExpandedMap
+                ? reasoningExpandedMap[msg.id]
+                : isReasoningAutoExpanded;
+
             return (
               <div
                 key={msg.id}
-                className="min-w-0 max-w-full overflow-hidden rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-4 shadow-sm space-y-3.5"
+                className="pp-chat-bubble min-w-0 max-w-full overflow-hidden rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm space-y-3"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-paper-100/90 dark:border-slate-800/80">
                   <div className="flex items-center flex-wrap gap-1.5 min-w-0">
@@ -1914,6 +2298,26 @@ export function PaperChatPanel({
                       />
                       <span>PaperPrism 精读助手</span>
                     </span>
+                    {msg.isStreaming && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300 shrink-0">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        <span>
+                          {hasContent
+                            ? '正在流式生成'
+                            : hasReasoning
+                              ? '正在深度思考'
+                              : '正在检索全文'}
+                        </span>
+                        <span className="font-mono tabular-nums opacity-80">
+                          {elapsedSeconds}s
+                        </span>
+                      </span>
+                    )}
+                    {msg.stoppedByUser && !msg.isStreaming && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-[10px] font-medium text-amber-800 dark:text-amber-300 shrink-0">
+                        已停止生成
+                      </span>
+                    )}
                     {msg.contextCoverage && msg.contextCoverage.total_pages > 0 && (() => {
                       const badge = formatCoverageBadge(msg.contextCoverage);
                       return (
@@ -1936,25 +2340,115 @@ export function PaperChatPanel({
                       </span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy(msg.id, msg.content)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-ink-400 dark:text-slate-500 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-                    title="复制回答"
-                  >
-                    {copiedId === msg.id ? (
-                      <>
-                        <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                        <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>复制</span>
-                      </>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isLastAssistant && !loading && (
+                      <button
+                        type="button"
+                        onClick={handleRegenerateLast}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-ink-400 dark:text-slate-500 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                        title="重新生成本次回答"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>重新生成</span>
+                      </button>
                     )}
-                  </button>
+                    {hasContent && !msg.isStreaming && onSaveAsAnnotation && (() => {
+                      const targetPage = extractPreferredPageFromMessage(msg, pageCount);
+                      const isSaving = savingNoteId === msg.id;
+                      const savedPage = savedNotePageMap[msg.id];
+                      return (
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => void handleSaveMessageAsAnnotation(msg, msgIdx)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] transition-colors shrink-0 disabled:opacity-50 ${
+                            savedPage
+                              ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/80 dark:bg-emerald-500/15'
+                              : 'text-ink-400 dark:text-slate-500 hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-50/80 dark:hover:bg-amber-500/15'
+                          }`}
+                          title={`存为第 ${targetPage} 页批注笔记（自动提取引用页码）`}
+                        >
+                          {isSaving ? (
+                            <>
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <span>保存中</span>
+                            </>
+                          ) : savedPage ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>已存 P.{savedPage}</span>
+                            </>
+                          ) : (
+                            <>
+                              <StickyNote className="w-3 h-3" />
+                              <span>存为批注</span>
+                            </>
+                          )}
+                        </button>
+                      );
+                    })()}
+                    {hasContent && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-ink-400 dark:text-slate-500 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                        title="复制回答"
+                      >
+                        {copiedId === msg.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                            <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>复制</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {/* Collapsible Thinking / Reasoning Block */}
+                {hasReasoning && (
+                  <div className="rounded-xl border border-indigo-200/75 dark:border-indigo-500/25 bg-indigo-50/45 dark:bg-indigo-950/25 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleReasoningExpanded(msg.id, isReasoningExpanded)}
+                      className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs font-medium text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100/50 dark:hover:bg-indigo-500/15 transition-colors"
+                      aria-expanded={isReasoningExpanded}
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <Brain
+                          className={`w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0 ${
+                            msg.isStreaming && !hasContent ? 'animate-pulse' : ''
+                          }`}
+                        />
+                        <span className="truncate">
+                          {msg.isStreaming && !hasContent ? '正在思考过程…' : '思考过程'}
+                        </span>
+                        <span className="text-[10.5px] font-normal text-indigo-600/80 dark:text-indigo-300/75 shrink-0">
+                          {msg.usage?.reasoning_tokens
+                            ? `${formatCompactTokens(msg.usage.reasoning_tokens)} tok`
+                            : `${(msg.reasoning || '').trim().length} 字`}
+                        </span>
+                      </span>
+                      {isReasoningExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      )}
+                    </button>
+                    {isReasoningExpanded && (
+                      <div className="px-3.5 pb-3 pt-0.5">
+                        <div className="pl-3 border-l-2 border-indigo-300/70 dark:border-indigo-500/40 text-xs leading-[1.7] text-ink-600 dark:text-slate-400 whitespace-pre-wrap break-words max-h-72 overflow-y-auto">
+                          {msg.reasoning}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {msg.visionFallbackReason && (
                   <div className="rounded-xl border border-amber-200/90 dark:border-amber-500/35 bg-amber-50/85 dark:bg-amber-950/35 px-3 py-2 flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
@@ -1963,11 +2457,68 @@ export function PaperChatPanel({
                   </div>
                 )}
 
-                <RichMathMarkdown
-                  content={msg.content}
-                  anchors={msg.anchors}
-                  onLocateAnchor={onLocateAnchor}
-                />
+                {hasContent ? (
+                  <div className="min-w-0 max-w-full">
+                    <RichMathMarkdown
+                      content={msg.content}
+                      anchors={msg.anchors}
+                      onLocateAnchor={onLocateAnchor}
+                    />
+                    {msg.isStreaming && (
+                      <span
+                        className="inline-block w-1.5 h-4 ml-1 align-middle rounded-sm bg-indigo-500/80 dark:bg-indigo-400/80 animate-pulse"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                ) : msg.isStreaming ? (
+                  <div className="flex items-center gap-2 text-[13px] text-ink-500 dark:text-slate-400 py-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span>
+                      {hasReasoning ? '思考中，即将输出正文回答…' : '正在深度思考与检索全文…'}
+                    </span>
+                  </div>
+                ) : msg.stoppedByUser ? (
+                  <div className="text-xs text-ink-400 dark:text-slate-500 py-0.5">
+                    已在正文生成前停止，可点击右上角「重新生成」重试。
+                  </div>
+                ) : null}
+
+                {msg.error && (hasContent || hasReasoning) && (
+                  <div className="rounded-xl border border-rose-200 dark:border-rose-500/35 bg-rose-50/80 dark:bg-rose-950/40 p-3 space-y-2 text-xs">
+                    <div className="flex items-start gap-2 text-rose-800 dark:text-rose-200">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="font-semibold">{msg.error.title}</div>
+                        <p className="text-rose-700 dark:text-rose-300 leading-relaxed">
+                          {msg.error.message}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {msg.error.action === 'open_settings' && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-ink-900 dark:bg-indigo-600 text-white text-[11px] font-medium"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          <span>打开模型设置</span>
+                        </button>
+                      )}
+                      {isLastAssistant && !loading && (
+                        <button
+                          type="button"
+                          onClick={handleRegenerateLast}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 dark:border-rose-500/45 bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 text-[11px] font-medium"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>重新生成</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Clickable Original PDF Anchor Citations */}
                 {msg.anchors && msg.anchors.length > 0 && (
@@ -2023,18 +2574,6 @@ export function PaperChatPanel({
               </div>
             );
           })
-        )}
-
-        {loading && (
-          <div className="rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-3.5 flex items-center justify-between gap-2.5 text-[13px] text-ink-600 dark:text-slate-300 shadow-sm">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span className="truncate">正在深度思考与检索全文…</span>
-            </div>
-            <span className="font-mono text-xs text-indigo-600 dark:text-indigo-400 tabular-nums shrink-0">
-              已用 {elapsedSeconds}s
-            </span>
-          </div>
         )}
         </div>
       </div>

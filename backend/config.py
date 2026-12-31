@@ -64,6 +64,45 @@ REASONING_EFFORT_PRESETS: tuple[str, ...] = (
     "xhigh",
 )
 
+# Runtime API token-efficiency budgets:
+# - Normal & medium-long papers (up to ~35-40 pages) stay verbatim full-text in chat with prefix caching.
+# - Ultra-long papers (> CHAT_FULL_CONTEXT_MAX_CHARS) auto-prune to CHAT_ULTRALONG_PRUNED_MAX_CHARS
+#   using a byte-stable static skeleton (TOC/abstract/formulas/tables/conclusion) + relevant page segments.
+CHAT_FULL_CONTEXT_MAX_CHARS = 140_000
+CHAT_FULL_FALLBACK_MAX_CHARS = 200_000
+CHAT_ULTRALONG_PRUNED_MAX_CHARS = 64_000
+CHAT_LIGHT_CONTEXT_MAX_CHARS = 32_000
+
+LIGHTWEIGHT_TASK_CONTEXT_BUDGETS: dict[str, int] = {
+    "suggested_questions_with_analysis": 8_000,
+    "suggested_questions_no_analysis": 18_000,
+    "suggested_questions_full": 64_000,
+    "revise_summary": 14_000,
+    "revise_terms_targeted": 14_000,
+    "revise_terms_supplement": 24_000,
+    "revise_flow_graph": 26_000,
+    "revise_innovations": 26_000,
+    "revise_survey_overview": 30_000,
+    "revise_auto": 28_000,
+    "graph_edit": 24_000,
+    "explain_selection": 5_500,
+}
+
+LIGHTWEIGHT_TASK_MAX_TOKENS: dict[str, int] = {
+    "suggested_questions": 1024,
+    "explain_translate": 1536,
+    "explain_selection": 2560,
+    "revise_summary": 1536,
+    "revise_terms_supplement": 2048,
+    "revise_terms_revise": 3072,
+    "revise_innovations": 3072,
+    "revise_flow_graph": 4096,
+    "revise_survey_overview": 4096,
+    "revise_auto": 5120,
+    "graph_edit": 4096,
+    "critic_graph": 4096,
+}
+
 
 def get_env_api_key(provider: str) -> str:
     p = (provider or "").strip().lower()
@@ -84,6 +123,12 @@ def has_env_gemini() -> bool:
 
 __all__ = [
     "BACKEND_DIR",
+    "CHAT_FULL_CONTEXT_MAX_CHARS",
+    "CHAT_FULL_FALLBACK_MAX_CHARS",
+    "CHAT_LIGHT_CONTEXT_MAX_CHARS",
+    "CHAT_ULTRALONG_PRUNED_MAX_CHARS",
+    "LIGHTWEIGHT_TASK_CONTEXT_BUDGETS",
+    "LIGHTWEIGHT_TASK_MAX_TOKENS",
     "PROJECT_ROOT",
     "PROVIDER_DEFAULTS",
     "REASONING_EFFORT_PRESETS",

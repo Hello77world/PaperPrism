@@ -1670,3 +1670,396 @@ def delete_annotation(
         )
         conn.commit()
         return cur.rowcount > 0
+
+
+_VALID_SEARCH_SCOPES = ("all", "meta", "text", "annotations", "terms")
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_search_snippet(text: str, keyword: str, *, radius: int = 56) -> str:
+    compact = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not compact:
+        return ""
+    kw = keyword.strip()
+    if not kw:
+        return compact[: radius * 2] + ("…" if len(compact) > radius * 2 else "")
+    idx = compact.lower().find(kw.lower())
+    if idx < 0:
+        max_len = radius * 2
+        return compact[:max_len] + ("…" if len(compact) > max_len else "")
+    start = max(0, idx - radius)
+    end = min(len(compact), idx + len(kw) + radius)
+    snippet = compact[start:end]
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(compact):
+        snippet = snippet + "…"
+    return snippet
+
+
+def _safe_load_json(raw: Any) -> Any:
+    if not raw:
+        return None
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def _extract_authors(payload: Any) -> list[str]:
+    if not isinstance(payload, dict):
+        return []
+    meta = payload.get("paper_meta")
+    if not isinstance(meta, dict):
+        return []
+    authors = meta.get("authors")
+    if not isinstance(authors, list):
+        return []
+    return [str(a).strip() for a in authors if str(a).strip()]
+
+
+def _extract_glossary_items(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    items = payload.get("glossary_and_symbols")
+    if not isinstance(items, list):
+        return []
+    return [it for it in items if isinstance(it, dict)]
+
+
+def _build_block_page_map(blocks_obj: Any) -> dict[str, int]:
+    out: dict[str, int] = {}
+    if isinstance(blocks_obj, dict):
+        iterable = blocks_obj.items()
+        for key, blk in iterable:
+            if not isinstance(blk, dict):
+                continue
+            bid = str(blk.get("block_id") or key or "").strip()
+            if not bid:
+                continue
+            try:
+                page = max(1, int(blk.get("page") or 1))
+            except (TypeError, ValueError):
+                page = 1
+            out[bid] = page
+    elif isinstance(blocks_obj, list):
+        for blk in blocks_obj:
+            if not isinstance(blk, dict):
+                continue
+            bid = str(blk.get("block_id") or "").strip()
+            if not bid:
+                continue
+            try:
+                page = max(1, int(blk.get("page") or 1))
+            except (TypeError, ValueError):
+                page = 1
+            out[bid] = page
+    return out
+
+
+def search_papers(
+    query: str,
+    *,
+    scope: str = "all",
+    limit: int = 30,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Cross-paper lightweight search using SQLite LIKE across meta, text blocks, annotations, and glossary terms."""
+    clean_query = re.sub(r"\s+", " ", str(query or "")).strip()
+    norm_scope = str(scope or "all").strip().lower()
+    if norm_scope not in _VALID_SEARCH_SCOPES:
+        norm_scope = "all"
+    try:
+        safe_limit = max(1, min(200, int(limit)))
+    except (TypeError, ValueError):
+        safe_limit = 30
+
+    empty_counts = {"all": 0, "meta": 0, "text": 0, "annotations": 0, "terms": 0}
+    if not clean_query:
+        return {
+            "query": "",
+            "scope": norm_scope,
+            "total": 0,
+            "counts": empty_counts,
+            "items": [],
+        }
+
+    q_lower = clean_query.lower()
+    like_pat = f"%{_escape_like(clean_query)}%"
+
+    meta_items: list[dict[str, Any]] = []
+    text_items: list[dict[str, Any]] = []
+    annotation_items: list[dict[str, Any]] = []
+    term_items: list[dict[str, Any]] = []
+
+    max_text_per_paper = 10 if norm_scope == "text" else 5
+
+    with _connect(db_path) as conn:
+        # 1. Paper metadata (title / authors / filename / arxiv_id / source_id / tags)
+        meta_rows = conn.execute(
+            """
+            SELECT id, title, filename, arxiv_id, source_id, tags_json, analysis_json, partial_json
+            FROM papers
+            WHERE LOWER(COALESCE(title, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(filename, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(arxiv_id, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(source_id, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(tags_json, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(analysis_json, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(partial_json, '')) LIKE LOWER(?) ESCAPE '\\'
+            ORDER BY updated_at DESC
+            """,
+            (like_pat, like_pat, like_pat, like_pat, like_pat, like_pat, like_pat),
+        ).fetchall()
+
+        for row in meta_rows:
+            title = str(row["title"] or row["filename"] or row["id"])
+            filename = str(row["filename"] or "")
+            arxiv_id = str(row["arxiv_id"] or "")
+            source_id = str(row["source_id"] or "")
+            tags = _parse_tags_json(row["tags_json"])
+
+            authors = _extract_authors(_safe_load_json(row["analysis_json"]))
+            if not authors:
+                authors = _extract_authors(_safe_load_json(row["partial_json"]))
+            authors_str = ", ".join(authors)
+
+            title_hit = q_lower in title.lower()
+            author_hit = bool(authors_str) and q_lower in authors_str.lower()
+            filename_hit = q_lower in filename.lower()
+            id_text = source_id or arxiv_id
+            id_hit = bool(id_text) and q_lower in id_text.lower()
+            tags_str = ", ".join(tags)
+            tag_hit = bool(tags_str) and q_lower in tags_str.lower()
+
+            if not (title_hit or author_hit or filename_hit or id_hit or tag_hit):
+                continue
+
+            snippet_parts: list[str] = []
+            if title_hit:
+                snippet_parts.append(title)
+            if author_hit:
+                snippet_parts.append(f"作者：{_build_search_snippet(authors_str, clean_query, radius=40)}")
+            if not snippet_parts and filename_hit:
+                snippet_parts.append(f"文件：{filename}")
+            if not snippet_parts and id_hit:
+                snippet_parts.append(f"编号：{id_text}")
+            if not snippet_parts and tag_hit:
+                snippet_parts.append(f"标签：{tags_str}")
+
+            meta_items.append(
+                {
+                    "paper_id": row["id"],
+                    "paper_title": title,
+                    "source_type": "meta",
+                    "page": None,
+                    "snippet": " · ".join(snippet_parts),
+                    "anchor_id": None,
+                    "annotation_id": None,
+                    "term_id": None,
+                }
+            )
+
+        # 2. Parsed text / abstract blocks
+        text_rows = conn.execute(
+            """
+            SELECT id, title, filename, blocks_json
+            FROM papers
+            WHERE LOWER(COALESCE(blocks_json, '')) LIKE LOWER(?) ESCAPE '\\'
+            ORDER BY updated_at DESC
+            """,
+            (like_pat,),
+        ).fetchall()
+
+        for row in text_rows:
+            title = str(row["title"] or row["filename"] or row["id"])
+            blocks_obj = _safe_load_json(row["blocks_json"])
+            candidates: list[tuple[int, str, str]] = []
+            if isinstance(blocks_obj, dict):
+                for key, blk in blocks_obj.items():
+                    if not isinstance(blk, dict):
+                        continue
+                    txt = str(blk.get("text") or "").strip()
+                    if not txt or q_lower not in txt.lower():
+                        continue
+                    try:
+                        page = max(1, int(blk.get("page") or 1))
+                    except (TypeError, ValueError):
+                        page = 1
+                    bid = str(blk.get("block_id") or key or "").strip()
+                    candidates.append((page, bid, txt))
+            elif isinstance(blocks_obj, list):
+                for blk in blocks_obj:
+                    if not isinstance(blk, dict):
+                        continue
+                    txt = str(blk.get("text") or "").strip()
+                    if not txt or q_lower not in txt.lower():
+                        continue
+                    try:
+                        page = max(1, int(blk.get("page") or 1))
+                    except (TypeError, ValueError):
+                        page = 1
+                    bid = str(blk.get("block_id") or "").strip()
+                    candidates.append((page, bid, txt))
+
+            candidates.sort(key=lambda t: (t[0], t[1]))
+            for page, bid, txt in candidates[:max_text_per_paper]:
+                text_items.append(
+                    {
+                        "paper_id": row["id"],
+                        "paper_title": title,
+                        "source_type": "text",
+                        "page": page,
+                        "snippet": _build_search_snippet(txt, clean_query, radius=56),
+                        "anchor_id": bid or None,
+                        "annotation_id": None,
+                        "term_id": None,
+                    }
+                )
+
+        # 3. Personal annotations (note / quote)
+        ann_rows = conn.execute(
+            """
+            SELECT a.id, a.paper_id, a.page, a.quote, a.note,
+                   p.title AS paper_title, p.filename AS paper_filename
+            FROM paper_annotations a
+            JOIN papers p ON p.id = a.paper_id
+            WHERE LOWER(COALESCE(a.note, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(a.quote, '')) LIKE LOWER(?) ESCAPE '\\'
+            ORDER BY a.updated_at DESC
+            """,
+            (like_pat, like_pat),
+        ).fetchall()
+
+        for row in ann_rows:
+            note = str(row["note"] or "").strip()
+            quote = str(row["quote"] or "").strip()
+            note_hit = bool(note) and q_lower in note.lower()
+            quote_hit = bool(quote) and q_lower in quote.lower()
+            if not (note_hit or quote_hit):
+                continue
+            if note_hit:
+                snippet = _build_search_snippet(note, clean_query, radius=56)
+            else:
+                snippet = _build_search_snippet(quote, clean_query, radius=56)
+            try:
+                page = max(1, int(row["page"] or 1))
+            except (TypeError, ValueError):
+                page = 1
+            title = str(row["paper_title"] or row["paper_filename"] or row["paper_id"])
+            annotation_items.append(
+                {
+                    "paper_id": row["paper_id"],
+                    "paper_title": title,
+                    "source_type": "annotation",
+                    "page": page,
+                    "snippet": snippet,
+                    "anchor_id": None,
+                    "annotation_id": str(row["id"]),
+                    "term_id": None,
+                }
+            )
+
+        # 4. Glossary / term drawer entries
+        term_rows = conn.execute(
+            """
+            SELECT id, title, filename, blocks_json, analysis_json, partial_json
+            FROM papers
+            WHERE LOWER(COALESCE(analysis_json, '')) LIKE LOWER(?) ESCAPE '\\'
+               OR LOWER(COALESCE(partial_json, '')) LIKE LOWER(?) ESCAPE '\\'
+            ORDER BY updated_at DESC
+            """,
+            (like_pat, like_pat),
+        ).fetchall()
+
+        for row in term_rows:
+            title = str(row["title"] or row["filename"] or row["id"])
+            glossary = _extract_glossary_items(_safe_load_json(row["analysis_json"]))
+            if not glossary:
+                glossary = _extract_glossary_items(_safe_load_json(row["partial_json"]))
+            if not glossary:
+                continue
+
+            block_pages: dict[str, int] | None = None
+            seen_terms: set[str] = set()
+            for item in glossary:
+                term_name = str(item.get("term") or "").strip()
+                plain = str(item.get("plain_meaning") or "").strip()
+                context = str(item.get("context_meaning") or "").strip()
+                quote = str(item.get("quote") or "").strip()
+
+                matched = (
+                    q_lower in term_name.lower()
+                    or q_lower in plain.lower()
+                    or q_lower in context.lower()
+                    or q_lower in quote.lower()
+                )
+                if not matched:
+                    continue
+
+                dedupe_key = (str(item.get("id") or "") or term_name).lower()
+                if dedupe_key in seen_terms:
+                    continue
+                seen_terms.add(dedupe_key)
+
+                if block_pages is None:
+                    block_pages = _build_block_page_map(_safe_load_json(row["blocks_json"]))
+                first_anchor = str(item.get("first_anchor") or "").strip()
+                page = block_pages.get(first_anchor) if first_anchor else None
+
+                detail_text = ""
+                if q_lower in context.lower():
+                    detail_text = context
+                elif q_lower in plain.lower():
+                    detail_text = plain
+                elif q_lower in quote.lower():
+                    detail_text = quote
+                else:
+                    detail_text = context or plain or quote
+
+                raw_snippet = f"{term_name}：{detail_text}" if term_name and detail_text else (term_name or detail_text)
+                term_items.append(
+                    {
+                        "paper_id": row["id"],
+                        "paper_title": title,
+                        "source_type": "term",
+                        "page": page,
+                        "snippet": _build_search_snippet(raw_snippet, clean_query, radius=56),
+                        "anchor_id": first_anchor or None,
+                        "annotation_id": None,
+                        "term_id": str(item.get("id") or "") or None,
+                    }
+                )
+
+    all_items = meta_items + annotation_items + term_items + text_items
+    counts = {
+        "all": len(all_items),
+        "meta": len(meta_items),
+        "text": len(text_items),
+        "annotations": len(annotation_items),
+        "terms": len(term_items),
+    }
+
+    if norm_scope == "meta":
+        selected = meta_items
+    elif norm_scope == "text":
+        selected = text_items
+    elif norm_scope == "annotations":
+        selected = annotation_items
+    elif norm_scope == "terms":
+        selected = term_items
+    else:
+        selected = all_items
+
+    return {
+        "query": clean_query,
+        "scope": norm_scope,
+        "total": len(selected),
+        "counts": counts,
+        "items": selected[:safe_limit],
+    }

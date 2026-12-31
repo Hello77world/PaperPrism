@@ -27,11 +27,13 @@ $ChecksumsPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
 
 function Update-ReleaseChecksums {
     param([string]$Dir, [string]$OutFile)
-    $zips = Get-ChildItem -Path $Dir -Filter "PaperPrism-*.zip" -File | Sort-Object Name
+    $artifacts = Get-ChildItem -Path $Dir -File | Where-Object {
+        $_.Name -like "PaperPrism-*.zip" -or $_.Name -like "PaperPrism-*.exe"
+    } | Sort-Object Name
     $lines = @()
-    foreach ($z in $zips) {
-        $hash = (Get-FileHash -Path $z.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $lines += "$hash  $($z.Name)"
+    foreach ($a in $artifacts) {
+        $hash = (Get-FileHash -Path $a.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $lines += "$hash  $($a.Name)"
     }
     Set-Content -Path $OutFile -Value ($lines -join "`n") -Encoding UTF8
 }
@@ -128,12 +130,22 @@ foreach ($backendFile in @(
 foreach ($pkgDir in @(
     "backend\parsers",
     "backend\pipeline",
+    "backend\routers",
     "backend\services",
     "backend\storage",
     "backend\scripts"
 )) {
     Copy-WhitelistedPythonDir -RelDir $pkgDir
 }
+
+# Static JSON data for demo papers
+$DemoDataSrc = Join-Path $RootDir "backend\services\demo_data"
+if (-not (Test-Path $DemoDataSrc -PathType Container) -or -not (Get-ChildItem -Path $DemoDataSrc -Filter "*.json" -File)) {
+    throw "缺少示例论文静态 JSON 数据目录: $DemoDataSrc"
+}
+$DemoDataDst = Join-Path $StageDir "backend\services\demo_data"
+New-Item -ItemType Directory -Path $DemoDataDst -Force | Out-Null
+Copy-Item -Path (Join-Path $DemoDataSrc "*.json") -Destination $DemoDataDst -Force
 
 # Scripts for recipient setup & privacy verification
 foreach ($scriptFile in @(

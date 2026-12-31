@@ -215,6 +215,7 @@ export interface ChatSessionMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  reasoning?: string | null;
   images?: ChatImageInput[];
   anchors?: ChatAnchor[];
   suggested_followups?: string[];
@@ -240,6 +241,7 @@ export interface PaperChatRequest {
   question: string;
   history: ChatHistoryItem[];
   session_id?: string | null;
+  ignore_session_history?: boolean;
   use_vision?: boolean | null;
   images?: ChatImageInput[];
 }
@@ -248,6 +250,7 @@ export interface PaperChatResponse {
   session_id?: string | null;
   session_title?: string | null;
   answer: string;
+  reasoning?: string | null;
   anchors: ChatAnchor[];
   suggested_followups: string[];
   context_coverage?: ChatContextCoverage | null;
@@ -725,4 +728,26 @@ export interface PaperAnnotationUpdateRequest {
   color?: AnnotationColor;
   kind?: AnnotationKind;
   rects?: AnnotationRect[];
+}
+
+export type SearchScope = 'all' | 'meta' | 'text' | 'annotations' | 'terms';
+export type SearchSourceType = 'meta' | 'text' | 'annotation' | 'term';
+
+export interface SearchResultItem {
+  paper_id: string;
+  paper_title: string;
+  source_type: SearchSourceType;
+  page?: number | null;
+  snippet: string;
+  anchor_id?: string | null;
+  annotation_id?: string | null;
+  term_id?: string | null;
+}
+
+export interface SearchResponse {
+  query: string;
+  scope: SearchScope;
+  total: number;
+  counts: Record<string, number>;
+  items: SearchResultItem[];
 }
