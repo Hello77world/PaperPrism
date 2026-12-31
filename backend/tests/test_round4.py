@@ -22,7 +22,8 @@ _TINY_PNG_B64 = base64.b64encode(
     )
 ).decode("ascii")
 _TINY_PNG_DATA_URL = f"data:image/png;base64,{_TINY_PNG_B64}"
-_TINY_JPEG_DATA_URL = f"data:image/jpeg;base64,{base64.b64encode(b'\\xff\\xd8\\xff\\xe0fakejpeg').decode('ascii')}"
+_TINY_JPEG_B64 = base64.b64encode(b"\\xff\\xd8\\xff\\xe0fakejpeg").decode("ascii")
+_TINY_JPEG_DATA_URL = f"data:image/jpeg;base64,{_TINY_JPEG_B64}"
 
 
 def _make_pdf_bytes(title: str) -> bytes:
