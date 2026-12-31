@@ -1451,6 +1451,17 @@ def test_production_spa_hosting_and_pythonw_logging(
     import desktop_app
 
     # 1. Verify FastAPI serves frontend/dist/index.html, static assets, and keeps /api/* working
+    # Use an isolated dist dir so tests remain deterministic in clean CI checkouts without `npm run build`
+    fake_dist = tmp_path / "frontend_dist"
+    fake_dist.mkdir(parents=True, exist_ok=True)
+    (fake_dist / "index.html").write_text(
+        "<!doctype html><html><head><title>PaperPrism</title></head><body><div id='root'></div></body></html>",
+        encoding="utf-8",
+    )
+    (fake_dist / "favicon.ico").write_bytes(b"\x00\x00\x01\x00\x01\x00\x01\x01\x00\x00\x01\x00\x18\x00")
+    (fake_dist / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.setattr("backend.main._resolve_frontend_dist_dir", lambda: fake_dist)
+
     resp_root = client.get("/")
     assert resp_root.status_code == 200
     assert "text/html" in resp_root.headers["content-type"]
@@ -1458,11 +1469,11 @@ def test_production_spa_hosting_and_pythonw_logging(
     assert "PaperPrism" in resp_root.text
 
     resp_fav = client.get("/favicon.ico")
-    if resp_fav.status_code == 200:
-        assert "icon" in resp_fav.headers["content-type"] or "octet-stream" in resp_fav.headers["content-type"]
+    assert resp_fav.status_code == 200
+    assert "icon" in resp_fav.headers["content-type"] or "octet-stream" in resp_fav.headers["content-type"]
     resp_logo = client.get("/logo.png")
-    if resp_logo.status_code == 200:
-        assert "image/png" in resp_logo.headers["content-type"]
+    assert resp_logo.status_code == 200
+    assert "image/png" in resp_logo.headers["content-type"]
 
     # Non-existent /api/* must return 404 JSON, never index.html
     resp_bad_api = client.get("/api/does-not-exist")
@@ -4912,11 +4923,20 @@ def test_paperprism_legacy_data_migration_non_destructive(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import os
+    import sys
     import backend.runtime_paths as rp
 
-    fake_local_app_data = tmp_path / "LocalAppData"
-    legacy_dir = fake_local_app_data / "PaperLens"
-    new_dir = fake_local_app_data / "PaperPrism"
+    if sys.platform == "win32" or os.name == "nt":
+        fake_data_root = tmp_path / "LocalAppData"
+        monkeypatch.setenv("LOCALAPPDATA", str(fake_data_root))
+    else:
+        fake_home = tmp_path / "Home"
+        monkeypatch.setenv("HOME", str(fake_home))
+        fake_data_root = fake_home / ".local" / "share"
+
+    legacy_dir = fake_data_root / "PaperLens"
+    new_dir = fake_data_root / "PaperPrism"
     (legacy_dir / "pdfs").mkdir(parents=True, exist_ok=True)
     (legacy_dir / "figures" / "p1").mkdir(parents=True, exist_ok=True)
     (legacy_dir / "webview_storage").mkdir(parents=True, exist_ok=True)
@@ -4928,10 +4948,11 @@ def test_paperprism_legacy_data_migration_non_destructive(
     (legacy_dir / "webview_storage" / "cache.bin").write_bytes(b"cache-should-skip")
 
     # 1. Explicit PAPERPRISM_DATA_DIR override MUST skip migration (e.g. smoke test isolation)
-    monkeypatch.setenv("LOCALAPPDATA", str(fake_local_app_data))
     monkeypatch.setenv("PAPERPRISM_DATA_DIR", str(tmp_path / "isolated_override"))
     monkeypatch.delenv("PAPERLENS_DATA_DIR", raising=False)
     monkeypatch.delenv("PAPER_APP_DATA_DIR", raising=False)
+    monkeypatch.delenv("PAPERPRISM_PORTABLE", raising=False)
+    monkeypatch.delenv("PAPERLENS_PORTABLE", raising=False)
     monkeypatch.setattr(rp, "_BRAND_MIGRATION_CHECKED", False)
     assert rp.migrate_legacy_paperlens_data_if_needed() is False
     assert not new_dir.exists()
