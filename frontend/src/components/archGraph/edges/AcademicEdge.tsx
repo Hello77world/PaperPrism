@@ -112,12 +112,12 @@ export const AcademicEdge = memo(function AcademicEdge({
       : traceDirection === 'downstream'
         ? 'text-teal-700 dark:text-teal-200 border-teal-300 dark:border-teal-500/60'
         : kind === 'skip'
-          ? 'text-indigo-700 dark:text-indigo-300 border-indigo-200/90 dark:border-indigo-500/40'
+          ? 'text-accent-ink border-accent-border'
           : kind === 'loss'
             ? 'text-rose-700 dark:text-rose-300 border-rose-200/90 dark:border-rose-500/40'
             : kind === 'cross'
               ? 'text-teal-700 dark:text-teal-300 border-teal-200/90 dark:border-teal-500/40'
-              : 'text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-700';
+              : 'text-ink-600 border-line-subtle';
 
   const showLabelPill = Boolean(label) && (!hideLabelUntilHover || isEmphasized);
 
@@ -151,8 +151,8 @@ export const AcademicEdge = memo(function AcademicEdge({
               opacity: isDimmed ? 0.12 : 1,
             }}
             title={tooltip}
-            className={`rf-edge-label nodrag nopan truncate px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-900/95 border shadow-sm font-sans text-[10.5px] font-medium leading-tight transition-opacity ${labelColor} ${
-              isEmphasized ? 'ring-2 ring-indigo-400/45 shadow-md' : ''
+            className={`rf-edge-label nodrag nopan truncate px-2 py-0.5 rounded-full bg-surface-panel/95 border shadow-card font-sans text-[10.5px] font-medium leading-tight transition-opacity ${labelColor} ${
+              isEmphasized ? 'ring-2 ring-accent/40 shadow-card-hover' : ''
             }`}
           >
             <MathText text={label} />

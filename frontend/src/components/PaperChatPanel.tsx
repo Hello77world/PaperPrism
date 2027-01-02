@@ -2004,10 +2004,10 @@ export const PaperChatPanel = memo(function PaperChatPanel({
           <button
             type="button"
             onClick={handleStartNewChat}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-line-subtle bg-surface-panel hover:bg-surface-subtle hover:border-line-strong text-xs font-medium text-ink-700 hover:text-ink-900 transition-colors shrink-0 cursor-pointer"
             title="开启新对话（原有对话自动保留在历史列表中）"
           >
-            <MessageSquarePlus className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <MessageSquarePlus className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
             <span>新建对话</span>
           </button>
         </div>
@@ -2017,20 +2017,20 @@ export const PaperChatPanel = memo(function PaperChatPanel({
       <div
         ref={scrollRef}
         onScroll={handleScrollMessages}
-        className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-5"
+        className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-5 bg-surface-canvas/55"
       >
-        <div className="pp-chat-stream max-w-[78ch] mx-auto">
+        <div className="pp-chat-stream pp-reading-measure">
         {loadingSessions && messages.length === 0 ? (
-          <div className="py-20 flex items-center justify-center gap-2 text-xs text-ink-400 dark:text-slate-500">
-            <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+          <div className="py-20 flex items-center justify-center gap-2 text-xs text-ink-400">
+            <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
             <span>正在加载过往对话记录...</span>
           </div>
         ) : messages.length === 0 ? (
           <div className="max-w-xl mx-auto pt-2 space-y-3">
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 px-1">
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ink-600 dark:text-slate-300 min-w-0">
-                  <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" />
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ink-600 min-w-0">
+                  <Sparkles className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
                   <span className="truncate">
                     {loadingQuestions && !hasPaperSpecificQuestions
                       ? '正在结合本文内容生成推荐追问…'
@@ -2051,7 +2051,7 @@ export const PaperChatPanel = memo(function PaperChatPanel({
                         hasPaperSpecificQuestions || Boolean(questionsError)
                       )
                     }
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 disabled:opacity-50 transition-colors shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium text-accent-ink hover:bg-accent-soft disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
                     title={
                       hasPaperSpecificQuestions
                         ? '结合本文重新生成一批推荐追问'
@@ -2060,6 +2060,7 @@ export const PaperChatPanel = memo(function PaperChatPanel({
                   >
                     <RefreshCw
                       className={`w-3 h-3 ${loadingQuestions ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
                     />
                     <span>{hasPaperSpecificQuestions ? '换一批' : '生成本文追问'}</span>
                   </button>
@@ -2067,7 +2068,7 @@ export const PaperChatPanel = memo(function PaperChatPanel({
               </div>
 
               {questionsError && !hasPaperSpecificQuestions && !loadingQuestions && (
-                <div className="px-1 text-[10.5px] text-ink-400 dark:text-slate-500">
+                <div className="px-1 text-[10.5px] text-ink-400">
                   暂未能自动生成本文专属追问，已展示{domainProfile.shortLabel}通用示例（配置有效 API Key 后可点击右侧生成）。
                 </div>
               )}
@@ -2077,12 +2078,12 @@ export const PaperChatPanel = memo(function PaperChatPanel({
                   {[0, 1, 2].map((idx) => (
                     <div
                       key={idx}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2.5 shadow-sm animate-pulse"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-line-subtle bg-surface-panel flex items-center gap-2.5 shadow-card animate-pulse"
                     >
-                      <span className="w-5 h-5 rounded-md bg-indigo-100/80 dark:bg-indigo-500/20 shrink-0" />
+                      <span className="w-5 h-5 rounded-md bg-accent-soft shrink-0" />
                       <div className="flex-1 space-y-1.5">
-                        <div className="h-3 rounded bg-paper-200/80 dark:bg-slate-800 w-4/5" />
-                        <div className="h-2.5 rounded bg-paper-100 dark:bg-slate-800/70 w-2/5" />
+                        <div className="h-3 rounded bg-surface-subtle w-4/5" />
+                        <div className="h-2.5 rounded bg-surface-subtle/70 w-2/5" />
                       </div>
                     </div>
                   ))}
@@ -2095,9 +2096,9 @@ export const PaperChatPanel = memo(function PaperChatPanel({
                       type="button"
                       disabled={loading}
                       onClick={() => void sendQuestion(q, { ignoreAttachedImages: true })}
-                      className="w-full text-left px-4 py-3 rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/10 text-[13px] text-ink-800 dark:text-slate-200 leading-[1.65] transition-all flex items-start gap-2.5 shadow-sm disabled:opacity-50"
+                      className="w-full text-left px-4 py-3 rounded-xl border border-line-subtle bg-surface-panel hover:border-accent-border hover:bg-accent-soft/45 text-[13px] text-ink-800 leading-[1.68] transition-all flex items-start gap-2.5 shadow-card hover:shadow-card-hover disabled:opacity-50 cursor-pointer"
                     >
-                      <span className="w-5 h-5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-mono text-[10.5px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
+                      <span className="w-5 h-5 rounded-md bg-accent-soft text-accent-ink font-mono pp-tabular text-[10.5px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                         Q{idx + 1}
                       </span>
                       <span className="min-w-0 flex-1 break-words">
@@ -2188,7 +2189,7 @@ export const PaperChatPanel = memo(function PaperChatPanel({
 
               return (
                 <div key={msg.id} className="group flex flex-col items-end min-w-0 max-w-full gap-1">
-                  <div className="max-w-[85%] min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-ink-900 dark:bg-indigo-600 text-white px-4 py-2.5 text-[13.5px] leading-[1.68] shadow-sm space-y-2">
+                  <div className="max-w-[85%] min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-accent text-accent-fg px-4 py-2.5 text-[13.5px] leading-[1.68] shadow-card space-y-2">
                     {msg.images && msg.images.length > 0 && (
                       <div className="flex items-center flex-wrap gap-1.5">
                         {msg.images.map((img, iIdx) => (
@@ -2286,9 +2287,9 @@ export const PaperChatPanel = memo(function PaperChatPanel({
             return (
               <div
                 key={msg.id}
-                className="pp-chat-bubble min-w-0 max-w-full overflow-hidden rounded-2xl rounded-tl-sm border border-paper-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm space-y-3"
+                className="pp-chat-bubble min-w-0 max-w-full overflow-hidden rounded-2xl rounded-tl-sm border border-line-subtle bg-surface-panel shadow-card space-y-3"
               >
-                <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-paper-100/90 dark:border-slate-800/80">
+                <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-line-subtle/80">
                   <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                     <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink-500 dark:text-slate-400 shrink-0">
                       <img
@@ -2579,8 +2580,8 @@ export const PaperChatPanel = memo(function PaperChatPanel({
       </div>
 
       {/* Bottom Input Composer (Multimodal Image Paste / Upload / Snip + Non-Vision Warning) */}
-      <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
-        <div className="max-w-[78ch] mx-auto space-y-2">
+      <div className="shrink-0 p-3 bg-surface-panel border-t border-line-subtle">
+        <div className="pp-reading-measure space-y-2">
           {/* Non-Vision Model Warning Banner */}
           {imageSendBlocked && (
             <div className="rounded-xl border border-amber-300/90 dark:border-amber-500/45 bg-amber-50/95 dark:bg-amber-950/50 px-3 py-2 flex items-center justify-between flex-wrap gap-2 text-xs text-amber-950 dark:text-amber-200">
@@ -2651,8 +2652,8 @@ export const PaperChatPanel = memo(function PaperChatPanel({
             </div>
           )}
 
-          {/* Two-Tier Unified Antigravity-Style Input Card */}
-          <div className="rounded-2xl border border-paper-300 dark:border-slate-700 bg-paper-50/75 dark:bg-slate-800/80 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 focus-within:bg-white dark:focus-within:bg-slate-800 transition-all overflow-hidden">
+          {/* Two-Tier Unified Editorial Input Composer */}
+          <div className="rounded-2xl border border-line-strong bg-surface-canvas/85 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 focus-within:bg-surface-panel transition-all overflow-hidden">
             <input
               ref={imageInputRef}
               type="file"
@@ -2727,7 +2728,7 @@ export const PaperChatPanel = memo(function PaperChatPanel({
                   type="button"
                   disabled={(!input.trim() && attachedImages.length === 0) || imageSendBlocked}
                   onClick={() => void sendQuestion(input)}
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-paper-50 dark:text-white disabled:opacity-35 disabled:cursor-not-allowed shrink-0 transition-all shadow-sm active:scale-[0.97]"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-accent hover:bg-accent-hover text-accent-fg disabled:opacity-35 disabled:cursor-not-allowed shrink-0 transition-all shadow-card active:scale-[0.97] cursor-pointer"
                   title={
                     imageSendBlocked
                       ? '当前模型不支持图片识别，请切换模型或移除图片'
@@ -2735,7 +2736,7 @@ export const PaperChatPanel = memo(function PaperChatPanel({
                   }
                   aria-label="发送问题"
                 >
-                  <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                  <ArrowUp className="w-4 h-4 stroke-[2.25]" aria-hidden="true" />
                 </button>
               )}
             </div>

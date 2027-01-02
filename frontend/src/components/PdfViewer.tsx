@@ -2744,23 +2744,23 @@ export const PdfViewer = memo(function PdfViewer({
   return (
     <div
       ref={viewerRootRef}
-      className="relative h-full min-w-0 flex flex-col bg-paper-100/80 dark:bg-slate-950 overflow-hidden"
+      className="relative h-full min-w-0 flex flex-col bg-surface-canvas overflow-hidden"
     >
-      {/* PDF Toolbar */}
-      <div className="h-10 shrink-0 px-3 bg-white/95 dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+      {/* PDF Toolbar — Grouped Controls (Page Nav | Modes | View & Zoom) */}
+      <div className="h-10 shrink-0 px-3 bg-surface-panel border-b border-line-subtle flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => jumpToPage(currentPage - 1)}
             disabled={currentPage <= 1 || numPages <= 0}
-            className="p-1 rounded hover:bg-paper-100 dark:hover:bg-slate-800 disabled:opacity-35 text-ink-700 dark:text-slate-300"
+            className="p-1 rounded-md hover:bg-surface-subtle disabled:opacity-35 text-ink-700 transition-colors cursor-pointer"
             title="上一页"
             aria-label="上一页"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
+            <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           {numPages > 0 ? (
-            <div className="inline-flex items-center gap-1 px-0.5 font-mono text-[11px] text-ink-700 dark:text-slate-300">
+            <div className="inline-flex items-center gap-1 px-0.5 font-mono pp-tabular text-[11px] text-ink-700">
               <input
                 ref={pageInputRef}
                 type="text"
@@ -2789,13 +2789,13 @@ export const PdfViewer = memo(function PdfViewer({
                     e.currentTarget.blur();
                   }
                 }}
-                className="w-9 h-6 px-1 text-center font-mono text-[11px] rounded border border-paper-200 dark:border-slate-700 bg-paper-50/70 dark:bg-slate-800/80 text-ink-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40 transition-colors"
+                className="w-9 h-6 px-1 text-center font-mono pp-tabular text-[11px] rounded-md border border-line-subtle bg-surface-subtle/75 text-ink-900 focus:bg-surface-panel focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/40 transition-colors"
               />
-              <span className="text-ink-400 dark:text-slate-500 select-none">/</span>
+              <span className="text-ink-400 select-none">/</span>
               <span className="select-none">{numPages}</span>
             </div>
           ) : (
-            <span className="font-mono text-[11px] text-ink-700 dark:text-slate-300 px-1.5">
+            <span className="font-mono text-[11px] text-ink-700 px-1.5">
               —
             </span>
           )}
@@ -2803,11 +2803,11 @@ export const PdfViewer = memo(function PdfViewer({
             type="button"
             onClick={() => jumpToPage(currentPage + 1)}
             disabled={currentPage >= numPages || numPages <= 0}
-            className="p-1 rounded hover:bg-paper-100 dark:hover:bg-slate-800 disabled:opacity-35 text-ink-700 dark:text-slate-300"
+            className="p-1 rounded-md hover:bg-surface-subtle disabled:opacity-35 text-ink-700 transition-colors cursor-pointer"
             title="下一页"
             aria-label="下一页"
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
 
@@ -2820,10 +2820,10 @@ export const PdfViewer = memo(function PdfViewer({
               setSnipDraft(null);
               setInteractionMode((prev) => (prev === 'pan' ? 'select' : 'pan'));
             }}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
               !snipMode && interactionMode === 'select'
-                ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm hover:bg-indigo-700'
-                : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+                ? 'bg-accent border-accent text-accent-fg shadow-card hover:bg-accent-hover'
+                : 'border-line-subtle bg-surface-subtle/60 text-ink-700 hover:bg-surface-subtle hover:text-ink-900'
             }`}
             title={
               interactionMode === 'pan'
@@ -2836,12 +2836,12 @@ export const PdfViewer = memo(function PdfViewer({
           >
             {interactionMode === 'select' ? (
               <>
-                <TextCursorInput className="w-3.5 h-3.5 shrink-0" />
+                <TextCursorInput className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>划词</span>
               </>
             ) : (
               <>
-                <Hand className="w-3.5 h-3.5 shrink-0" />
+                <Hand className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>拖拽</span>
               </>
             )}
@@ -2857,10 +2857,10 @@ export const PdfViewer = memo(function PdfViewer({
                 setSnipDraft(null);
                 setSnipMode((v) => !v);
               }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 snipMode
-                  ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm hover:bg-indigo-700'
-                  : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+                  ? 'bg-accent border-accent text-accent-fg shadow-card hover:bg-accent-hover'
+                  : 'border-line-subtle bg-surface-subtle/60 text-ink-700 hover:bg-surface-subtle hover:text-ink-900'
               }`}
               title={
                 snipMode
@@ -2869,10 +2869,12 @@ export const PdfViewer = memo(function PdfViewer({
               }
               aria-label="截图提问"
             >
-              <Crop className="w-3.5 h-3.5 shrink-0" />
+              <Crop className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden xl:inline">{snipMode ? '框选中' : '截图提问'}</span>
             </button>
           )}
+
+          <div className="h-4 w-px bg-line-subtle mx-0.5 shrink-0" aria-hidden="true" />
 
           {/* Toggle PDF Night Reading / Soft Invert Filter */}
           {(() => {
@@ -2881,19 +2883,19 @@ export const PdfViewer = memo(function PdfViewer({
               <button
                 type="button"
                 onClick={handleToggleNightMode}
-                className={`p-1 rounded-md transition-colors ${
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                   effectiveNightMode
-                    ? 'bg-indigo-100 dark:bg-indigo-500/30 text-indigo-700 dark:text-indigo-200 ring-1 ring-indigo-300/70 dark:ring-indigo-400/40 hover:bg-indigo-200/80 dark:hover:bg-indigo-500/40'
-                    : 'text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-slate-100'
+                    ? 'bg-accent-soft text-accent-ink ring-1 ring-accent-border'
+                    : 'text-ink-600 hover:bg-surface-subtle hover:text-ink-900'
                 }`}
                 title={nightMeta.title}
                 aria-label={nightMeta.ariaLabel}
                 aria-pressed={nightMeta.ariaPressed}
               >
                 {nightMeta.icon === 'moon' ? (
-                  <Moon className="w-3.5 h-3.5" />
+                  <Moon className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
-                  <Sun className="w-3.5 h-3.5" />
+                  <Sun className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
               </button>
             );
@@ -2903,10 +2905,10 @@ export const PdfViewer = memo(function PdfViewer({
           <button
             type="button"
             onClick={handleToggleNoteIcons}
-            className={`p-1 rounded transition-colors ${
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
               effectiveShowNoteIcons
-                ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15'
-                : 'text-ink-400 dark:text-slate-500 hover:bg-paper-100 dark:hover:bg-slate-800'
+                ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-500/10'
+                : 'text-ink-400 hover:bg-surface-subtle'
             }`}
             title={
               effectiveShowNoteIcons
@@ -2915,7 +2917,7 @@ export const PdfViewer = memo(function PdfViewer({
             }
             aria-label={effectiveShowNoteIcons ? '隐藏 PDF 页边笔记图标' : '显示 PDF 页边笔记图标'}
           >
-            <StickyNote className="w-3.5 h-3.5" />
+            <StickyNote className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
 
           <button
@@ -2932,49 +2934,54 @@ export const PdfViewer = memo(function PdfViewer({
                 return next;
               });
             }}
-            className={`p-1 rounded transition-colors mr-1 ${
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
               searchOpen
-                ? 'bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300'
-                : 'hover:bg-paper-100 dark:hover:bg-slate-800 text-ink-600 dark:text-slate-300'
+                ? 'bg-accent-soft text-accent-ink'
+                : 'hover:bg-surface-subtle text-ink-600 hover:text-ink-900'
             }`}
             title="全文搜索 (Ctrl+F)"
+            aria-label="全文搜索"
           >
-            <Search className="w-3.5 h-3.5" />
+            <Search className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
+
+          <div className="h-4 w-px bg-line-subtle mx-0.5 shrink-0" aria-hidden="true" />
 
           <button
             type="button"
             onClick={() => applyButtonZoom(liveZoomRef.current - 0.15)}
-            className="p-1 rounded hover:bg-paper-100 dark:hover:bg-slate-800 text-ink-700 dark:text-slate-300"
+            className="p-1 rounded-md hover:bg-surface-subtle text-ink-700 transition-colors cursor-pointer"
             title="缩小"
+            aria-label="缩小"
           >
-            <ZoomOut className="w-3.5 h-3.5" />
+            <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <span
             ref={zoomLabelRef}
-            className="font-mono text-[11px] text-ink-600 dark:text-slate-400 w-10 text-center"
+            className="font-mono pp-tabular text-[11px] text-ink-600 w-10 text-center"
           >
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
             onClick={() => applyButtonZoom(liveZoomRef.current + 0.15)}
-            className="p-1 rounded hover:bg-paper-100 dark:hover:bg-slate-800 text-ink-700 dark:text-slate-300"
+            className="p-1 rounded-md hover:bg-surface-subtle text-ink-700 transition-colors cursor-pointer"
             title="放大"
+            aria-label="放大"
           >
-            <ZoomIn className="w-3.5 h-3.5" />
+            <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={() => applyButtonZoom(1, true)}
-            className={`ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border transition-colors ${
+            className={`ml-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border transition-colors cursor-pointer ${
               fitWidth && zoom === 1
-                ? 'bg-paper-100 dark:bg-slate-800 border-paper-300 dark:border-slate-600 text-ink-900 dark:text-slate-100 font-medium'
-                : 'bg-white dark:bg-slate-900 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:bg-paper-50 dark:hover:bg-slate-800'
+                ? 'bg-accent-soft border-accent-border text-accent-ink font-medium'
+                : 'bg-surface-panel border-line-subtle text-ink-600 hover:bg-surface-subtle hover:text-ink-900'
             }`}
             title="适应阅读栏宽度"
           >
-            <Maximize2 className="w-3 h-3" />
+            <Maximize2 className="w-3 h-3" aria-hidden="true" />
             <span>适宽</span>
           </button>
         </div>
@@ -2982,8 +2989,8 @@ export const PdfViewer = memo(function PdfViewer({
 
       {/* In-Document Search Bar (Ctrl+F) */}
       {searchOpen && (
-        <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 px-3 py-1.5 flex items-center gap-2 text-xs">
-          <Search className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 shrink-0" />
+        <div className="shrink-0 bg-surface-panel border-b border-line-subtle px-3 py-1.5 flex items-center gap-2 text-xs">
+          <Search className="w-3.5 h-3.5 text-ink-400 shrink-0" aria-hidden="true" />
           <input
             ref={searchInputRef}
             type="text"
@@ -3002,9 +3009,10 @@ export const PdfViewer = memo(function PdfViewer({
               }
             }}
             placeholder="在 PDF 全文中搜索关键词（Enter 下一个，Esc 关闭）"
-            className="flex-1 min-w-0 bg-transparent text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:outline-none"
+            aria-label="在 PDF 全文中搜索关键词"
+            className="flex-1 min-w-0 bg-transparent text-xs text-ink-900 placeholder:text-ink-400 focus:outline-none"
           />
-          <span className="font-mono text-[11px] text-ink-500 dark:text-slate-400 shrink-0">
+          <span className="font-mono pp-tabular text-[11px] text-ink-500 shrink-0">
             {searching
               ? '检索中...'
               : searchQuery.trim()

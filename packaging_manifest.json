@@ -1,5 +1,5 @@
 {
-  "version": "1.4.1",
+  "version": "1.5.0",
   "python_embeddable_version": "3.13.5",
   "runtime_packages": [
     "fastapi>=0.115.0",

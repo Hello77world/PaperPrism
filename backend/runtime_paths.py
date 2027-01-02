@@ -13,7 +13,7 @@ PORTABLE_FLAG_NAME = "portable.flag"
 STANDALONE_FLAG_NAME = "standalone.flag"
 PORTABLE_DATA_DIR_NAME = ".paperprism_user_data"
 PACKAGING_MANIFEST_NAME = "packaging_manifest.json"
-DEFAULT_APP_VERSION = "1.4.1"
+DEFAULT_APP_VERSION = "1.5.0"
 
 _MIGRATION_LOCK = threading.Lock()
 _MIGRATION_CHECKED = False

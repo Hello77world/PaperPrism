@@ -1014,41 +1014,44 @@ export function HomePage({
             ? Math.round(item.active_progress)
             : undefined;
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-500/40 whitespace-nowrap">
-          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-accent-soft text-accent-ink border border-accent-border whitespace-nowrap">
+          <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
           <span>解析中</span>
-          {typeof pct === 'number' && <span className="font-mono">{pct}%</span>}
+          {typeof pct === 'number' && <span className="font-mono pp-tabular">{pct}%</span>}
         </span>
       );
     }
     const bucket = getPaperStatusBucket(item);
     if (bucket === 'analyzed') {
       return (
-        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-200/75 dark:border-teal-500/30 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0" aria-hidden="true" />
           已解析
         </span>
       );
     }
     if (bucket === 'partial') {
       return (
-        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-accent-soft text-accent-ink border border-accent-border whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" aria-hidden="true" />
           部分解析 · 可续传
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200/70 dark:border-amber-500/30 whitespace-nowrap">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200/75 dark:border-amber-500/30 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
         待解析
       </span>
     );
   };
 
   const sidebarContent = (
-    <div className="h-full flex flex-col bg-white/90 dark:bg-slate-900/95 border-r border-paper-200 dark:border-slate-800 select-none">
+    <div className="h-full flex flex-col bg-surface-panel border-r border-line-subtle select-none">
       {/* Scrollable top/middle */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
-        {/* Section 1: Streamlined Compact Import Panel (#5) */}
-        <div className="space-y-2">
+      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {/* Section 1: Unified Quick Import Capsule */}
+        <div className="rounded-xl border border-line-subtle bg-surface-canvas/75 p-2.5 space-y-2">
           {/* Compact PDF Drop / Upload Button */}
           <div
             onDragOver={(e) => {
@@ -1059,12 +1062,12 @@ export function HomePage({
             onDragLeave={() => setDraggingLocal(false)}
             onDrop={handleDropLocal}
             onClick={() => !busyAction && fileInputRef.current?.click()}
-            className={`rounded-xl border border-dashed px-3 py-2.5 flex items-center justify-center gap-2.5 transition-all ${
+            className={`rounded-lg border border-dashed px-2.5 py-2 flex items-center justify-center gap-2.5 transition-all ${
               busyAction ? 'cursor-default' : 'cursor-pointer'
             } ${
               draggingLocal
-                ? 'border-indigo-500 bg-indigo-50/80 dark:bg-indigo-500/15'
-                : 'border-paper-300 dark:border-slate-700 bg-paper-50/80 dark:bg-slate-800/55 hover:border-indigo-400 dark:hover:border-indigo-500/70 hover:bg-white dark:hover:bg-slate-800'
+                ? 'border-accent bg-accent-soft'
+                : 'border-line-strong bg-surface-panel hover:border-accent hover:bg-accent-soft/40'
             } ${busyAction && busyAction !== 'upload' ? 'opacity-60' : ''}`}
           >
             <input
@@ -1077,8 +1080,8 @@ export function HomePage({
             />
             {busyAction === 'upload' ? (
               <div className="flex items-center justify-between gap-2 w-full">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 min-w-0">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <div className="flex items-center gap-1.5 text-xs font-medium text-accent-ink min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
                   <span className="truncate">正在解析 PDF...</span>
                 </div>
                 {onCancelImport && (
@@ -1088,23 +1091,23 @@ export function HomePage({
                       e.stopPropagation();
                       onCancelImport();
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold shrink-0 cursor-pointer"
                   >
-                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <Square className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
                     <span>取消</span>
                   </button>
                 )}
               </div>
             ) : (
               <>
-                <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shadow-sm shrink-0">
-                  <FileUp className="w-3.5 h-3.5" />
+                <div className="w-7 h-7 rounded-lg bg-accent-soft border border-accent-border flex items-center justify-center text-accent shrink-0">
+                  <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
                 </div>
                 <div className="min-w-0 text-left flex-1">
-                  <p className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate">
+                  <p className="text-xs font-semibold text-ink-900 truncate">
                     导入 / 拖入 PDF
                   </p>
-                  <p className="text-[10px] text-ink-400 dark:text-slate-500 truncate">
+                  <p className="text-[10px] text-ink-400 truncate">
                     支持多选与全窗口拖放
                   </p>
                 </div>
@@ -1116,23 +1119,24 @@ export function HomePage({
           <form onSubmit={handleUrlSubmit} className="space-y-1">
             <div className="flex items-center gap-1">
               <div className="relative flex-1 min-w-0">
-                <Link2 className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Link2 className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
                 <input
                   type="text"
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
                   disabled={Boolean(busyAction)}
                   placeholder="arXiv / DOI / PDF 链接"
-                  className="w-full rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800/90 pl-8 pr-6 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  aria-label="粘贴 arXiv、DOI 或 PDF 链接"
+                  className="w-full rounded-lg border border-line-subtle bg-surface-panel pl-8 pr-6 py-1.5 text-xs text-ink-900 placeholder:text-ink-400 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-colors"
                 />
                 {urlInput && !busyAction && (
                   <button
                     type="button"
                     onClick={() => setUrlInput('')}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-400 dark:text-slate-500 hover:text-ink-700 dark:hover:text-slate-200"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-800 cursor-pointer"
                     aria-label="清空链接"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3 h-3" aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -1140,23 +1144,23 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={onCancelImport}
-                  className="inline-flex items-center justify-center px-2 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-semibold shrink-0"
+                  className="inline-flex items-center justify-center px-2 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-semibold shrink-0 cursor-pointer"
                   title="取消在线抓取"
                 >
-                  <Square className="w-3 h-3 fill-current" />
+                  <Square className="w-3 h-3 fill-current" aria-hidden="true" />
                 </button>
               ) : (
                 <button
                   type="submit"
                   disabled={!urlInput.trim() || Boolean(busyAction)}
-                  className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+                  className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg bg-accent text-accent-fg hover:bg-accent-hover disabled:opacity-35 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
                   title="在线导入解析"
                   aria-label="在线导入解析"
                 >
                   {busyAction === 'url' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
                 </button>
               )}
@@ -1171,39 +1175,39 @@ export function HomePage({
             )}
           </form>
 
-          {/* Collapsible 1-line Import Options Disclosure (replaces 3 heavy cards now in Settings Center) */}
+          {/* Collapsible 1-line Import Options Disclosure */}
           <div>
             <button
               type="button"
               onClick={() => setImportOptionsOpen((v) => !v)}
-              className="inline-flex items-center gap-1 px-1 py-0.5 text-[11px] font-medium text-ink-500 dark:text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors"
+              className="inline-flex items-center gap-1 px-1 py-0.5 text-[11px] font-medium text-ink-500 hover:text-accent-ink transition-colors cursor-pointer"
             >
               {importOptionsOpen ? (
-                <ChevronDown className="w-3 h-3" />
+                <ChevronDown className="w-3 h-3" aria-hidden="true" />
               ) : (
-                <ChevronRight className="w-3 h-3" />
+                <ChevronRight className="w-3 h-3" aria-hidden="true" />
               )}
               <span>导入选项</span>
               {(domainPreset !== 'auto' || surveyMode) && (
-                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 ml-0.5" />
+                <span className="w-1.5 h-1.5 rounded-full bg-accent ml-0.5" />
               )}
             </button>
 
             {importOptionsOpen && (
-              <div className="mt-1.5 rounded-xl border border-paper-200 dark:border-slate-800 bg-paper-50/80 dark:bg-slate-800/60 p-2.5 space-y-2">
+              <div className="mt-1.5 rounded-lg border border-line-subtle bg-surface-panel p-2.5 space-y-2">
                 <div className="space-y-1">
                   <label
                     htmlFor="home-domain-preset"
-                    className="flex items-center gap-1 text-[10.5px] font-medium text-ink-600 dark:text-slate-300"
+                    className="flex items-center gap-1 text-[10.5px] font-medium text-ink-600"
                   >
-                    <Compass className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                    <Compass className="w-3 h-3 text-accent" aria-hidden="true" />
                     <span>本次学科预设</span>
                   </label>
                   <select
                     id="home-domain-preset"
                     value={domainPreset}
                     onChange={(e) => onChangeDomainPreset(e.target.value as DomainPreset)}
-                    className="w-full rounded-lg border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11.5px] text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-line-subtle bg-surface-canvas px-2 py-1 text-[11.5px] text-ink-900 focus:border-accent focus:outline-none"
                   >
                     {DOMAIN_PRESET_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -1213,9 +1217,9 @@ export function HomePage({
                   </select>
                 </div>
 
-                <label className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-700 dark:text-slate-300 cursor-pointer">
+                <label className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-700 cursor-pointer">
                   <span className="inline-flex items-center gap-1">
-                    <BookOpenCheck className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                    <BookOpenCheck className="w-3 h-3 text-teal-600 dark:text-teal-400" aria-hidden="true" />
                     <span>综述全章模式</span>
                   </span>
                   <input
@@ -1223,11 +1227,11 @@ export function HomePage({
                     checked={surveyMode}
                     disabled={Boolean(busyAction)}
                     onChange={(e) => onChangeSurveyMode(e.target.checked)}
-                    className="rounded border-paper-300 dark:border-slate-600 text-teal-600 focus:ring-teal-500"
+                    className="rounded border-line-strong text-teal-600 focus:ring-teal-500"
                   />
                 </label>
 
-                <div className="flex items-center flex-wrap gap-1 pt-1 border-t border-paper-200/70 dark:border-slate-700/70">
+                <div className="flex items-center flex-wrap gap-1 pt-1 border-t border-line-subtle">
                   {QUICK_EXAMPLES.map((sample) => (
                     <button
                       key={sample.id}
@@ -1235,7 +1239,7 @@ export function HomePage({
                       disabled={Boolean(busyAction)}
                       onClick={() => setUrlInput(sample.id)}
                       title={`点击填入 ${sample.id}`}
-                      className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 hover:border-indigo-300 text-[10px] text-ink-600 dark:text-slate-300 transition-colors"
+                      className="px-1.5 py-0.5 rounded bg-surface-subtle/80 border border-line-subtle hover:border-accent-border hover:text-accent-ink text-[10px] text-ink-600 transition-colors cursor-pointer"
                     >
                       {sample.label}
                     </button>
@@ -1247,10 +1251,10 @@ export function HomePage({
         </div>
 
         {/* Section 2: One-Level Folders (#6 — Drag-and-drop paper cards onto folders!) */}
-        <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-1">
-          <div className="flex items-center justify-between px-1.5 pb-0.5">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
-              <Folder className="w-3 h-3" />
+        <div className="space-y-0.5">
+          <div className="flex items-center justify-between px-2 pb-1">
+            <span className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-ink-400">
+              <Folder className="w-3 h-3" aria-hidden="true" />
               <span>文件夹</span>
             </span>
             {onCreateFolder && (
@@ -1260,10 +1264,10 @@ export function HomePage({
                   setCreatingFolder((v) => !v);
                   setNewFolderName('');
                 }}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium text-accent-ink hover:bg-accent-soft transition-colors cursor-pointer"
                 title="新建文件夹"
               >
-                <FolderPlus className="w-3 h-3" />
+                <FolderPlus className="w-3 h-3" aria-hidden="true" />
                 <span>新建</span>
               </button>
             )}
@@ -1288,12 +1292,12 @@ export function HomePage({
                 maxLength={40}
                 disabled={savingFolder}
                 placeholder="文件夹名称..."
-                className="flex-1 min-w-0 rounded-lg border border-indigo-300 dark:border-indigo-500/50 bg-white dark:bg-slate-800 px-2 py-1 text-xs text-ink-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                className="flex-1 min-w-0 rounded-lg border border-accent-border bg-surface-panel px-2 py-1 text-xs text-ink-900 focus:border-accent focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!newFolderName.trim() || savingFolder}
-                className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium disabled:opacity-45 shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium disabled:opacity-45 shrink-0 cursor-pointer"
               >
                 添加
               </button>
@@ -1307,17 +1311,17 @@ export function HomePage({
               setFolderFilter('all');
               setSidebarOpenMobile(false);
             }}
-            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+            className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
               folderFilter === 'all'
-                ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
-                : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+                ? 'bg-accent-soft text-accent-ink font-semibold before:absolute before:left-0 before:inset-y-1.5 before:w-[2.5px] before:rounded-full before:bg-accent'
+                : 'text-ink-700 hover:bg-surface-subtle/80 hover:text-ink-900'
             }`}
           >
-            <span className="flex items-center gap-1.5 truncate">
-              <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-80" />
+            <span className="flex items-center gap-2 truncate">
+              <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
               <span className="truncate">全部论文</span>
             </span>
-            <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0">
+            <span className="font-mono pp-tabular text-[10.5px] text-ink-400 shrink-0">
               {papers.length}
             </span>
           </button>
@@ -1332,20 +1336,20 @@ export function HomePage({
             onDragOver={(e) => handleFolderDragOver(e, '__unfiled__')}
             onDragLeave={() => setDragOverFolderKey((k) => (k === '__unfiled__' ? null : k))}
             onDrop={(e) => void handleFolderDrop(e, null)}
-            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-all ${
+            className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-all cursor-pointer ${
               dragOverFolderKey === '__unfiled__'
-                ? 'bg-indigo-100 dark:bg-indigo-500/30 ring-2 ring-indigo-500 text-indigo-900 dark:text-indigo-100 font-semibold'
+                ? 'bg-accent-soft ring-2 ring-accent text-accent-ink font-semibold'
                 : folderFilter === 'unfiled'
-                  ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
-                  : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+                  ? 'bg-accent-soft text-accent-ink font-semibold before:absolute before:left-0 before:inset-y-1.5 before:w-[2.5px] before:rounded-full before:bg-accent'
+                  : 'text-ink-700 hover:bg-surface-subtle/80 hover:text-ink-900'
             }`}
             title="拖拽论文卡片到此处可移出文件夹"
           >
-            <span className="flex items-center gap-1.5 truncate">
-              <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" />
+            <span className="flex items-center gap-2 truncate">
+              <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />
               <span className="truncate">未分类</span>
             </span>
-            <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0">
+            <span className="font-mono pp-tabular text-[10.5px] text-ink-400 shrink-0">
               {unfiledCount}
             </span>
           </button>
@@ -1377,22 +1381,22 @@ export function HomePage({
                     }}
                     autoFocus
                     maxLength={40}
-                    className="flex-1 min-w-0 rounded-md border border-indigo-400 bg-white dark:bg-slate-800 px-2 py-0.5 text-xs text-ink-900 dark:text-slate-100 focus:outline-none"
+                    className="flex-1 min-w-0 rounded-md border border-accent bg-surface-panel px-2 py-0.5 text-xs text-ink-900 focus:outline-none"
                   />
                   <button
                     type="submit"
-                    className="p-1 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
+                    className="p-1 rounded text-teal-600 dark:text-teal-400 hover:bg-teal-500/15 cursor-pointer"
                     title="保存名称"
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setRenamingFolderId(null)}
-                    className="p-1 rounded text-ink-400 hover:bg-paper-100 dark:hover:bg-slate-800"
+                    className="p-1 rounded text-ink-400 hover:bg-surface-subtle cursor-pointer"
                     title="取消"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </form>
               );
@@ -1402,7 +1406,7 @@ export function HomePage({
               return (
                 <div
                   key={folder.id}
-                  className="rounded-lg border border-rose-200 dark:border-rose-500/40 bg-rose-50/80 dark:bg-rose-950/40 px-2 py-1.5 space-y-1 text-[11px]"
+                  className="rounded-lg border border-rose-200 dark:border-rose-500/40 bg-rose-50/80 dark:bg-rose-950/40 px-2.5 py-2 space-y-1.5 text-[11px]"
                 >
                   <p className="text-rose-900 dark:text-rose-200 leading-snug">
                     删除「{folder.name}」？（其中的 {liveCount} 篇论文将保留在「未分类」）
@@ -1411,7 +1415,7 @@ export function HomePage({
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteFolderId(null)}
-                      className="px-2 py-0.5 rounded text-ink-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800"
+                      className="px-2 py-0.5 rounded text-ink-600 hover:bg-surface-panel cursor-pointer"
                     >
                       取消
                     </button>
@@ -1421,7 +1425,7 @@ export function HomePage({
                         setConfirmDeleteFolderId(null);
                         void onDeleteFolder(folder.id);
                       }}
-                      className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-medium"
+                      className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-medium cursor-pointer"
                     >
                       确认删除
                     </button>
@@ -1440,19 +1444,19 @@ export function HomePage({
                 onDragOver={(e) => handleFolderDragOver(e, folder.id)}
                 onDragLeave={() => setDragOverFolderKey((k) => (k === folder.id ? null : k))}
                 onDrop={(e) => void handleFolderDrop(e, folder.id)}
-                className={`group w-full flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-all ${
+                className={`relative group w-full flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-all ${
                   isDragTarget
-                    ? 'bg-indigo-100 dark:bg-indigo-500/30 ring-2 ring-indigo-500 text-indigo-900 dark:text-indigo-100 font-semibold'
+                    ? 'bg-accent-soft ring-2 ring-accent text-accent-ink font-semibold'
                     : active
-                      ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
-                      : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+                      ? 'bg-accent-soft text-accent-ink font-semibold before:absolute before:left-0 before:inset-y-1.5 before:w-[2.5px] before:rounded-full before:bg-accent'
+                      : 'text-ink-700 hover:bg-surface-subtle/80 hover:text-ink-900'
                 }`}
                 title={`拖拽论文卡片到「${folder.name}」即可归类`}
               >
-                <span className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span className="flex items-center gap-2 min-w-0 flex-1">
                   <span
                     className={`w-2 h-2 rounded-full shrink-0 ${
-                      FOLDER_COLOR_DOT[folder.color] ?? 'bg-indigo-500'
+                      FOLDER_COLOR_DOT[folder.color] ?? 'bg-accent'
                     }`}
                   />
                   <span className="truncate">{folder.name}</span>
@@ -1467,10 +1471,11 @@ export function HomePage({
                         setRenameFolderDraft(folder.name);
                         setConfirmDeleteFolderId(null);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-ink-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-opacity"
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-ink-400 hover:text-accent-ink transition-opacity cursor-pointer"
                       title="重命名文件夹"
+                      aria-label={`重命名文件夹 ${folder.name}`}
                     >
-                      <Pencil className="w-3 h-3" />
+                      <Pencil className="w-3 h-3" aria-hidden="true" />
                     </button>
                   )}
                   {onDeleteFolder && (
@@ -1480,13 +1485,14 @@ export function HomePage({
                         e.stopPropagation();
                         setConfirmDeleteFolderId(folder.id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-ink-400 hover:text-rose-600 dark:hover:text-rose-400 transition-opacity"
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-ink-400 hover:text-rose-600 dark:hover:text-rose-400 transition-opacity cursor-pointer"
                       title="删除文件夹（论文保留在未分类）"
+                      aria-label={`删除文件夹 ${folder.name}`}
                     >
-                      <Trash2 className="w-3 h-3" />
+                      <Trash2 className="w-3 h-3" aria-hidden="true" />
                     </button>
                   )}
-                  <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 ml-0.5">
+                  <span className="font-mono pp-tabular text-[10.5px] text-ink-400 ml-0.5">
                     {liveCount}
                   </span>
                 </div>
@@ -1496,9 +1502,9 @@ export function HomePage({
         </div>
 
         {/* Section 3: Concise Status Filter Navigation */}
-        <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-0.5">
-          <div className="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
-            <BookMarked className="w-3 h-3" />
+        <div className="pt-3 border-t border-line-subtle space-y-0.5">
+          <div className="flex items-center gap-1.5 px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-400">
+            <BookMarked className="w-3 h-3" aria-hidden="true" />
             <span>文库状态</span>
           </div>
           {(
@@ -1524,30 +1530,31 @@ export function HomePage({
                   setStatusFilter(row.id);
                   setSidebarOpenMobile(false);
                 }}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                   active
-                    ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
-                    : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+                    ? 'bg-accent-soft text-accent-ink font-semibold before:absolute before:left-0 before:inset-y-1.5 before:w-[2.5px] before:rounded-full before:bg-accent'
+                    : 'text-ink-700 hover:bg-surface-subtle/80 hover:text-ink-900'
                 }`}
               >
-                <span className="flex items-center gap-1.5 truncate">
+                <span className="flex items-center gap-2 truncate">
                   {row.id === 'analyzing' && (
-                    <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
+                    <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
                   )}
                   {row.id === 'favorites' && (
                     <Star
                       className={`w-3.5 h-3.5 shrink-0 ${
                         active ? 'text-amber-500 fill-amber-500' : 'text-amber-500/85'
                       }`}
+                      aria-hidden="true"
                     />
                   )}
                   <span className="truncate">{row.label}</span>
                 </span>
                 <span
-                  className={`font-mono text-[10.5px] px-1.5 py-0.5 leading-none rounded-full ${
+                  className={`font-mono pp-tabular text-[10.5px] px-1.5 py-0.5 leading-none rounded-full ${
                     active
-                      ? 'bg-indigo-100 dark:bg-indigo-500/30 text-indigo-800 dark:text-indigo-200'
-                      : 'bg-paper-100 dark:bg-slate-800 text-ink-500 dark:text-slate-400'
+                      ? 'bg-accent/15 text-accent-ink'
+                      : 'bg-surface-subtle text-ink-500'
                   }`}
                 >
                   {row.count}
@@ -1559,21 +1566,21 @@ export function HomePage({
 
         {/* Section 4: Collapsible Domain Filter */}
         {domainCounts.length > 0 && (
-          <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-1">
-            <div className="flex items-center justify-between px-1">
+          <div className="pt-3 border-t border-line-subtle space-y-1">
+            <div className="flex items-center justify-between px-1.5">
               <button
                 type="button"
                 onClick={() => setDomainsExpanded((v) => !v)}
-                className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400 hover:text-ink-800 dark:hover:text-slate-200"
+                className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-400 hover:text-ink-800 cursor-pointer"
               >
                 {domainsExpanded || domainFilter !== 'all' ? (
-                  <ChevronDown className="w-3 h-3" />
+                  <ChevronDown className="w-3 h-3" aria-hidden="true" />
                 ) : (
-                  <ChevronRight className="w-3 h-3" />
+                  <ChevronRight className="w-3 h-3" aria-hidden="true" />
                 )}
-                <Filter className="w-3 h-3" />
+                <Filter className="w-3 h-3" aria-hidden="true" />
                 <span>学科分类</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono pp-tabular text-[10px] font-normal opacity-80">
                   ({domainCounts.length})
                 </span>
               </button>
@@ -1581,7 +1588,7 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => setDomainFilter('all')}
-                  className="text-[10.5px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                  className="text-[10.5px] text-accent-ink hover:underline cursor-pointer"
                 >
                   全部
                 </button>
@@ -1600,10 +1607,10 @@ export function HomePage({
                         setDomainFilter(active ? 'all' : domId);
                         setSidebarOpenMobile(false);
                       }}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                      className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                         active
-                          ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold'
-                          : 'text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800/80'
+                          ? 'bg-accent-soft text-accent-ink font-semibold before:absolute before:left-0 before:inset-y-1.5 before:w-[2.5px] before:rounded-full before:bg-accent'
+                          : 'text-ink-700 hover:bg-surface-subtle/80 hover:text-ink-900'
                       }`}
                     >
                       <span className="flex items-center gap-2 min-w-0">
@@ -1613,7 +1620,7 @@ export function HomePage({
                         />
                         <span className="truncate">{prof.shortLabel}</span>
                       </span>
-                      <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-500 shrink-0">
+                      <span className="font-mono pp-tabular text-[10.5px] text-ink-400 shrink-0">
                         {count}
                       </span>
                     </button>
@@ -1626,21 +1633,21 @@ export function HomePage({
 
         {/* Section 5: Collapsible Tag Filter */}
         {tagCounts.length > 0 && (
-          <div className="pt-3 border-t border-paper-200/80 dark:border-slate-800 space-y-1.5">
-            <div className="flex items-center justify-between px-1">
+          <div className="pt-3 border-t border-line-subtle space-y-1.5">
+            <div className="flex items-center justify-between px-1.5">
               <button
                 type="button"
                 onClick={() => setTagsExpanded((v) => !v)}
-                className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400 hover:text-ink-800 dark:hover:text-slate-200"
+                className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-400 hover:text-ink-800 cursor-pointer"
               >
                 {tagsExpanded || tagFilter ? (
-                  <ChevronDown className="w-3 h-3" />
+                  <ChevronDown className="w-3 h-3" aria-hidden="true" />
                 ) : (
-                  <ChevronRight className="w-3 h-3" />
+                  <ChevronRight className="w-3 h-3" aria-hidden="true" />
                 )}
-                <Tag className="w-3 h-3" />
+                <Tag className="w-3 h-3" aria-hidden="true" />
                 <span>标签筛选</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono pp-tabular text-[10px] font-normal opacity-80">
                   ({tagCounts.length})
                 </span>
               </button>
@@ -1648,7 +1655,7 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => setTagFilter(null)}
-                  className="text-[10.5px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                  className="text-[10.5px] text-accent-ink hover:underline cursor-pointer"
                 >
                   全部
                 </button>
@@ -1666,16 +1673,16 @@ export function HomePage({
                         setTagFilter(active ? null : tag);
                         setSidebarOpenMobile(false);
                       }}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] transition-colors ${
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] transition-colors cursor-pointer ${
                         active
-                          ? 'bg-indigo-600 text-white border-indigo-600 font-medium'
-                          : 'bg-paper-50 dark:bg-slate-800/80 border-paper-200 dark:border-slate-700 text-ink-700 dark:text-slate-300 hover:border-indigo-300 dark:hover:border-indigo-500/50'
+                          ? 'bg-accent text-accent-fg border-accent font-medium'
+                          : 'bg-surface-canvas border-line-subtle text-ink-700 hover:border-accent-border hover:text-accent-ink'
                       }`}
                     >
                       <span className="truncate max-w-[120px]">#{tag}</span>
                       <span
-                        className={`font-mono text-[9.5px] ${
-                          active ? 'text-indigo-100' : 'text-ink-400 dark:text-slate-500'
+                        className={`font-mono pp-tabular text-[9.5px] ${
+                          active ? 'text-white/80' : 'text-ink-400'
                         }`}
                       >
                         {count}
@@ -1689,20 +1696,20 @@ export function HomePage({
         )}
       </div>
 
-      {/* Sidebar Footer: Slim 1-line link when papers exist, full demo switcher only when empty (#5) */}
-      <div className="shrink-0 p-3 border-t border-paper-200 dark:border-slate-800 bg-paper-50/75 dark:bg-slate-900 space-y-2">
+      {/* Sidebar Footer */}
+      <div className="shrink-0 p-3 border-t border-line-subtle bg-surface-canvas/70 space-y-2">
         {papers.length > 0 ? (
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               disabled={Boolean(busyAction)}
               onClick={() => onOpenDemo(selectedDemoId)}
-              className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink-600 hover:text-accent-ink transition-colors disabled:opacity-50 cursor-pointer"
             >
               {busyAction === 'demo' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+                <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
               )}
               <span>体验示例论文</span>
             </button>
@@ -1710,7 +1717,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                className="text-[11px] font-medium text-accent-ink hover:underline cursor-pointer"
               >
                 配置 API Key
               </button>
@@ -1720,10 +1727,10 @@ export function HomePage({
           <>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between px-0.5">
-                <span className="text-[10.5px] font-semibold text-ink-600 dark:text-slate-300">
+                <span className="text-[10.5px] font-semibold text-ink-600">
                   免 Key 跨学科示例
                 </span>
-                <span className="text-[10px] text-ink-400 dark:text-slate-500">3 篇可选</span>
+                <span className="text-[10px] text-ink-400">3 篇可选</span>
               </div>
               <div className="grid grid-cols-3 gap-1">
                 {effectiveDemos.map((demo) => {
@@ -1735,10 +1742,10 @@ export function HomePage({
                       disabled={Boolean(busyAction)}
                       onClick={() => setSelectedDemoId(demo.id)}
                       title={`${demo.title}\n${demo.summary}`}
-                      className={`px-1.5 py-1 rounded-lg text-[10.5px] font-medium border truncate transition-colors ${
+                      className={`px-1.5 py-1 rounded-lg text-[10.5px] font-medium border truncate transition-colors cursor-pointer ${
                         active
-                          ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-500/60 text-indigo-800 dark:text-indigo-200'
-                          : 'bg-white dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:border-paper-300 dark:hover:border-slate-600'
+                          ? 'bg-accent-soft border-accent-border text-accent-ink'
+                          : 'bg-surface-panel border-line-subtle text-ink-600 hover:border-line-strong'
                       }`}
                     >
                       {demo.badge || demo.domain_label}
@@ -1752,20 +1759,20 @@ export function HomePage({
               type="button"
               onClick={() => onOpenDemo(selectedDemoId)}
               disabled={Boolean(busyAction)}
-              className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all disabled:opacity-55 ${
+              className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all disabled:opacity-55 cursor-pointer ${
                 !hasEffectiveKey
-                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white shadow-sm shadow-indigo-500/20'
-                  : 'border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-800 dark:text-slate-200'
+                  ? 'bg-accent hover:bg-accent-hover text-accent-fg shadow-card'
+                  : 'border border-line-strong bg-surface-panel hover:bg-surface-subtle text-ink-800'
               }`}
             >
               {busyAction === 'demo' ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                   <span>正在加载示例工作台...</span>
                 </>
               ) : (
                 <>
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
                     体验「
                     {effectiveDemos.find((d) => d.id === selectedDemoId)?.badge || '内置示例'}
@@ -1779,7 +1786,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="w-full text-center text-[11px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-medium py-0.5 transition-colors"
+                className="w-full text-center text-[11px] text-accent-ink hover:underline font-medium py-0.5 transition-colors cursor-pointer"
               >
                 尚未配置 API Key？前往设置模型 →
               </button>
@@ -1791,33 +1798,38 @@ export function HomePage({
   );
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-paper-50 dark:bg-slate-950 text-ink-900 dark:text-slate-100">
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-surface-canvas text-ink-900">
       {/* Top 48px Compact Desktop Toolbar */}
-      <header className="h-12 shrink-0 border-b border-paper-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur px-3.5 flex items-center justify-between gap-3 z-20">
+      <header className="h-12 shrink-0 border-b border-line-subtle bg-surface-panel/95 backdrop-blur px-3.5 flex items-center justify-between gap-3 z-20">
         {/* Left: Brand & Mobile Sidebar Button */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => setSidebarOpenMobile((v) => !v)}
-            className="lg:hidden p-1.5 rounded-lg text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+            className="lg:hidden p-1.5 rounded-lg text-ink-600 hover:bg-surface-subtle transition-colors cursor-pointer"
             aria-label="切换导入与筛选侧栏"
           >
-            <Menu className="w-4 h-4" />
+            <Menu className="w-4 h-4" aria-hidden="true" />
           </button>
           <img
             src="/logo.png"
             alt="PaperPrism"
-            className="w-8 h-8 rounded-lg object-contain shrink-0"
+            className="w-7 h-7 rounded-lg object-contain shrink-0"
           />
-          <span className="font-serif font-bold text-[15px] tracking-tight text-ink-900 dark:text-slate-100">
-            PaperPrism
-          </span>
+          <div className="flex items-baseline gap-1.5">
+            <span className="font-serif font-bold text-[16px] tracking-[-0.015em] text-ink-900">
+              PaperPrism
+            </span>
+            <span className="hidden md:inline text-[10.5px] font-medium text-ink-400 tracking-wide">
+              文献精读台
+            </span>
+          </div>
         </div>
 
         {/* Center: Global Library Search (Ctrl+K) */}
         <div className="flex-1 max-w-md min-w-0">
           <div ref={searchContainerRef} className="relative">
-            <Search className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="text"
@@ -1841,8 +1853,9 @@ export function HomePage({
                   }
                 }
               }}
-              placeholder="全局搜索（标题、作者、正文、批注、术语）..."
-              className="w-full rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50/90 dark:bg-slate-800/80 pl-8 pr-14 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition-colors"
+              placeholder="全局检索标题、作者、正文、批注或术语..."
+              aria-label="全局检索论文库"
+              className="w-full rounded-lg border border-line-subtle bg-surface-subtle/70 pl-8 pr-14 py-1.5 text-xs text-ink-900 placeholder:text-ink-400 focus:bg-surface-panel focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all"
             />
             {searchQuery ? (
               <button
@@ -1853,22 +1866,22 @@ export function HomePage({
                   setSearchResponse(null);
                   setSearchError(null);
                 }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-ink-400 hover:text-ink-800 cursor-pointer"
                 aria-label="清空搜索"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             ) : (
-              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono text-ink-400 dark:text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-line-subtle bg-surface-panel text-[10px] font-mono text-ink-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">
                 Ctrl K
               </kbd>
             )}
 
             {/* Global Cross-Paper Search Dropdown */}
             {searchOpen && searchQuery.trim() && (
-              <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-[min(92vw,680px)] max-h-[70vh] flex flex-col rounded-xl border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden z-50">
+              <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-[min(92vw,680px)] max-h-[70vh] flex flex-col rounded-2xl border border-line-strong bg-surface-elevated shadow-popover overflow-hidden z-50">
                 {/* Category Filter Tabs */}
-                <div className="shrink-0 px-3 py-2 border-b border-paper-200/80 dark:border-slate-800 flex items-center justify-between gap-2 bg-paper-50/70 dark:bg-slate-900/90">
+                <div className="shrink-0 px-3 py-2 border-b border-line-subtle flex items-center justify-between gap-2 bg-surface-canvas/70">
                   <div className="flex items-center gap-1 flex-wrap">
                     {SEARCH_SCOPE_TABS.map((tab) => {
                       const active = searchScope === tab.key;
@@ -1878,19 +1891,19 @@ export function HomePage({
                           key={tab.key}
                           type="button"
                           onClick={() => setSearchScope(tab.key)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                             active
-                              ? 'bg-indigo-600 text-white shadow-sm'
-                              : 'text-ink-600 dark:text-slate-300 hover:bg-paper-200/70 dark:hover:bg-slate-800'
+                              ? 'bg-accent text-accent-fg shadow-card'
+                              : 'text-ink-600 hover:bg-surface-subtle'
                           }`}
                         >
                           <span>{tab.label}</span>
                           {typeof count === 'number' && (
                             <span
-                              className={`font-mono text-[10px] px-1 rounded ${
+                              className={`font-mono pp-tabular text-[10px] px-1 rounded ${
                                 active
                                   ? 'bg-white/20 text-white'
-                                  : 'bg-paper-200/80 dark:bg-slate-800 text-ink-500 dark:text-slate-400'
+                                  : 'bg-surface-subtle text-ink-500'
                               }`}
                             >
                               {count}
@@ -1900,10 +1913,10 @@ export function HomePage({
                       );
                     })}
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-ink-400 dark:text-slate-500 shrink-0">
-                    {searchLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />}
+                  <div className="flex items-center gap-1.5 text-[11px] text-ink-400 shrink-0">
+                    {searchLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />}
                     {searchResponse && !searchLoading && (
-                      <span className="font-mono">
+                      <span className="font-mono pp-tabular">
                         {searchResponse.items.length < searchResponse.total
                           ? `显示 ${searchResponse.items.length} / ${searchResponse.total}`
                           : `${searchResponse.total} 条`}
@@ -1913,22 +1926,22 @@ export function HomePage({
                 </div>
 
                 {/* Search Results List */}
-                <div className="flex-1 overflow-y-auto divide-y divide-paper-100 dark:divide-slate-800/80">
+                <div className="flex-1 overflow-y-auto divide-y divide-line-subtle/70">
                   {searchError ? (
                     <div className="px-4 py-8 text-center text-xs text-rose-600 dark:text-rose-400">
                       全局搜索失败：{searchError}
                     </div>
                   ) : searchLoading && !searchResponse ? (
-                    <div className="px-4 py-8 flex items-center justify-center gap-2 text-xs text-ink-500 dark:text-slate-400">
-                      <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                    <div className="px-4 py-8 flex items-center justify-center gap-2 text-xs text-ink-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
                       <span>正在检索标题、正文、批注与术语...</span>
                     </div>
                   ) : !searchResponse || searchResponse.items.length === 0 ? (
                     <div className="px-4 py-8 text-center space-y-1">
-                      <p className="text-xs font-medium text-ink-700 dark:text-slate-200">
+                      <p className="text-xs font-medium text-ink-700">
                         未在「{SEARCH_SCOPE_TABS.find((t) => t.key === searchScope)?.label}」中找到匹配结果
                       </p>
-                      <p className="text-[11px] text-ink-400 dark:text-slate-500">
+                      <p className="text-[11px] text-ink-400">
                         可尝试切换其他分类或缩短关键词
                       </p>
                     </div>
@@ -1947,7 +1960,7 @@ export function HomePage({
                               onSelectPaper(item.paper_id);
                             }
                           }}
-                          className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/60 dark:hover:bg-slate-800/90 transition-colors flex flex-col gap-1 group"
+                          className="w-full text-left px-3.5 py-2.5 hover:bg-accent-soft/55 transition-colors flex flex-col gap-1 group cursor-pointer"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span
@@ -1956,17 +1969,17 @@ export function HomePage({
                               {renderSearchSourceIcon(item.source_type)}
                               <span>{badge.label}</span>
                             </span>
-                            <span className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate group-hover:text-indigo-700 dark:group-hover:text-indigo-300">
+                            <span className="text-xs font-semibold text-ink-900 truncate group-hover:text-accent-ink">
                               {item.paper_title}
                             </span>
                             {typeof item.page === 'number' && (
-                              <span className="ml-auto font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper-100 dark:bg-slate-800 border border-paper-200 dark:border-slate-700 text-ink-500 dark:text-slate-400 shrink-0">
+                              <span className="ml-auto font-mono pp-tabular text-[10px] px-1.5 py-0.5 rounded bg-surface-subtle border border-line-subtle text-ink-500 shrink-0">
                                 P.{item.page}
                               </span>
                             )}
                           </div>
                           {item.snippet && (
-                            <p className="text-[11px] leading-relaxed text-ink-600 dark:text-slate-300 line-clamp-2 break-words">
+                            <p className="text-[11px] leading-relaxed text-ink-600 line-clamp-2 break-words">
                               {renderHighlightedSnippet(item.snippet, searchResponse.query)}
                             </p>
                           )}
@@ -1976,7 +1989,7 @@ export function HomePage({
                   )}
                 </div>
 
-                <div className="shrink-0 px-3 py-1.5 border-t border-paper-200/80 dark:border-slate-800 bg-paper-50/60 dark:bg-slate-900/90 flex items-center justify-between text-[10px] text-ink-400 dark:text-slate-500">
+                <div className="shrink-0 px-3 py-1.5 border-t border-line-subtle bg-surface-canvas/70 flex items-center justify-between text-[10px] text-ink-400">
                   <span>点击命中条目直接打开论文并定位页码或面板</span>
                   <span>Esc 关闭</span>
                 </div>
@@ -1986,18 +1999,18 @@ export function HomePage({
         </div>
 
         {/* Right: Concurrent Running Badge + Theme + Model Status Pill */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {runningTasks.length > 0 && (
             <button
               type="button"
               onClick={() =>
                 setStatusFilter((cur) => (cur === 'analyzing' ? 'all' : 'analyzing'))
               }
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/90 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/30 transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-accent-border bg-accent-soft text-accent-ink text-xs font-semibold hover:bg-accent hover:text-accent-fg transition-colors cursor-pointer"
               title="点击筛选正在并发解析的论文"
             >
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>{runningTasks.length} 篇解析中</span>
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+              <span className="pp-tabular">{runningTasks.length} 篇解析中</span>
             </button>
           )}
 
@@ -2009,14 +2022,14 @@ export function HomePage({
             title={`${preset.name}${settings.model ? ` · ${settings.model}` : ''} · 思考:${formatReasoningEffortLabel(
               settings.reasoningEffort
             )}${isEffectiveVisionEnabled(settings) ? ' · 视觉开' : ''}`}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-line-subtle bg-surface-subtle/55 hover:bg-surface-subtle hover:border-line-strong text-xs font-medium text-ink-700 hover:text-ink-900 transition-colors cursor-pointer"
           >
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                hasEffectiveKey ? 'bg-emerald-500' : 'bg-amber-400'
+                hasEffectiveKey ? 'bg-teal-500' : 'bg-amber-400'
               }`}
             />
-            <KeyRound className="w-3.5 h-3.5 text-ink-500 dark:text-slate-400 shrink-0" />
+            <KeyRound className="w-3.5 h-3.5 text-ink-500 shrink-0" aria-hidden="true" />
             <span className="max-w-[160px] truncate hidden sm:inline">
               {formatProviderModelLabel(settings)}
             </span>
@@ -2026,19 +2039,19 @@ export function HomePage({
 
       {/* Main Split Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Desktop Fixed 288px Sidebar */}
-        <aside className="hidden lg:block w-[288px] shrink-0 h-full overflow-hidden">
+        {/* Desktop Fixed 264px Sidebar */}
+        <aside className="hidden lg:block w-[264px] shrink-0 h-full overflow-hidden">
           {sidebarContent}
         </aside>
 
         {/* Narrow-Screen Slide-Over Sidebar */}
         {sidebarOpenMobile && (
           <div
-            className="lg:hidden fixed inset-0 z-30 flex bg-ink-900/35 dark:bg-black/60 backdrop-blur-[1px]"
+            className="lg:hidden fixed inset-0 z-30 flex bg-ink-900/35 dark:bg-black/65 backdrop-blur-[1px]"
             onClick={() => setSidebarOpenMobile(false)}
           >
             <div
-              className="w-[288px] max-w-[85vw] h-full shadow-2xl"
+              className="w-[264px] max-w-[85vw] h-full shadow-popover"
               onClick={(e) => e.stopPropagation()}
             >
               {sidebarContent}
@@ -2047,7 +2060,7 @@ export function HomePage({
         )}
 
         {/* Right Flexible Library Workspace */}
-        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-paper-50/70 dark:bg-slate-950">
+        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-surface-canvas">
           {/* Fixed Top Notification, Concurrent Tasks & Batch Upload Queue Slot */}
           {(runningTasks.length > 0 || batchProgress || errorDiagnostic || noticeMessage) && (
             <div className="shrink-0 px-4 pt-3 space-y-2">
@@ -2196,13 +2209,13 @@ export function HomePage({
             </div>
           )}
 
-          {/* Secondary Library Toolbar (40px) */}
-          <div className="h-10 shrink-0 px-4 border-b border-paper-200/80 dark:border-slate-800/90 flex items-center justify-between gap-3 bg-paper-50/90 dark:bg-slate-950/90">
+          {/* Secondary Library Toolbar (42px) */}
+          <div className="h-[42px] shrink-0 px-4 border-b border-line-subtle flex items-center justify-between gap-3 bg-surface-canvas/95">
             <div className="flex items-center gap-2 min-w-0">
-              <h2 className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate">
+              <h2 className="text-xs font-semibold text-ink-900 truncate">
                 {currentHeading}
               </h2>
-              <span className="font-mono text-[11px] text-ink-400 dark:text-slate-500 shrink-0">
+              <span className="font-mono pp-tabular text-[11px] text-ink-400 shrink-0">
                 {filteredPapers.length}
                 {hasActiveFilter ? ` / ${papers.length}` : ''} 篇
               </span>
@@ -2210,7 +2223,7 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={resetAllFilters}
-                  className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+                  className="text-[11px] text-accent-ink hover:underline shrink-0 cursor-pointer"
                 >
                   清空筛选
                 </button>
@@ -2222,11 +2235,11 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => onStartBatchAnalysis(unanalyzedVisibleIds)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-semibold shadow-card transition-colors cursor-pointer"
                   title="同时并发解析当前列表中的未完成论文"
                 >
-                  <Zap className="w-3 h-3" />
-                  <span>并发解析 ({unanalyzedVisibleIds.length})</span>
+                  <Zap className="w-3 h-3" aria-hidden="true" />
+                  <span className="pp-tabular">并发解析 ({unanalyzedVisibleIds.length})</span>
                 </button>
               )}
 
@@ -2244,14 +2257,14 @@ export function HomePage({
                       return next;
                     });
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
                     selectMode
-                      ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200'
-                      : 'bg-white dark:bg-slate-900 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800'
+                      ? 'bg-accent-soft border-accent-border text-accent-ink'
+                      : 'bg-surface-panel border-line-subtle text-ink-600 hover:bg-surface-subtle hover:text-ink-900'
                   }`}
                   title="批量移动论文到文件夹或批量删除"
                 >
-                  <CheckSquare className="w-3.5 h-3.5" />
+                  <CheckSquare className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{selectMode ? '退出批量' : '批量管理'}</span>
                 </button>
               )}
@@ -2260,7 +2273,7 @@ export function HomePage({
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as SortMode)}
                 aria-label="排序方式"
-                className="rounded-lg border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-ink-700 dark:text-slate-300 focus:border-indigo-500 focus:outline-none"
+                className="rounded-lg border border-line-subtle bg-surface-panel px-2 py-1 text-[11px] text-ink-700 focus:border-accent focus:outline-none cursor-pointer"
               >
                 <option value="updated">最近更新</option>
                 <option value="created">最近导入</option>
@@ -2270,31 +2283,35 @@ export function HomePage({
               <div
                 role="group"
                 aria-label="视图切换"
-                className="inline-flex items-center rounded-lg border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5"
+                className="inline-flex items-center rounded-lg border border-line-subtle bg-surface-panel p-0.5"
               >
                 <button
                   type="button"
                   onClick={() => setViewMode('grid')}
                   title="卡片网格视图"
-                  className={`p-1 rounded-md transition-colors ${
+                  aria-label="卡片网格视图"
+                  aria-pressed={viewMode === 'grid'}
+                  className={`p-1 rounded-md transition-colors cursor-pointer ${
                     viewMode === 'grid'
-                      ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300'
-                      : 'text-ink-400 dark:text-slate-500 hover:text-ink-700 dark:hover:text-slate-200'
+                      ? 'bg-accent-soft text-accent-ink'
+                      : 'text-ink-400 hover:text-ink-800'
                   }`}
                 >
-                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('list')}
                   title="紧凑表格列表视图"
-                  className={`p-1 rounded-md transition-colors ${
+                  aria-label="紧凑表格列表视图"
+                  aria-pressed={viewMode === 'list'}
+                  className={`p-1 rounded-md transition-colors cursor-pointer ${
                     viewMode === 'list'
-                      ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300'
-                      : 'text-ink-400 dark:text-slate-500 hover:text-ink-700 dark:hover:text-slate-200'
+                      ? 'bg-accent-soft text-accent-ink'
+                      : 'text-ink-400 hover:text-ink-800'
                   }`}
                 >
-                  <List className="w-3.5 h-3.5" />
+                  <List className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -2454,9 +2471,9 @@ export function HomePage({
             ) : papers.length === 0 ? (
               /* Empty Library Cold-Start Workbench */
               <div className="h-full flex items-center justify-center p-4">
-                <div className="max-w-lg w-full rounded-2xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-5">
-                  <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/30 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                <div className="max-w-xl w-full rounded-2xl border border-line-subtle bg-surface-panel p-7 shadow-card space-y-5">
+                  <div className="space-y-2">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-accent-soft border border-accent-border text-[11px] font-medium text-accent-ink">
                       <img
                         src="/logo.png"
                         alt="PaperPrism"
@@ -2464,36 +2481,36 @@ export function HomePage({
                       />
                       <span>欢迎使用 PaperPrism 多学科科研工作台</span>
                     </div>
-                    <h3 className="font-serif text-lg font-semibold text-ink-900 dark:text-slate-100">
+                    <h3 className="font-serif text-xl font-semibold text-ink-900 tracking-[-0.015em]">
                       本地文库尚空，3 步开启结构化论文精读
                     </h3>
-                    <p className="text-xs text-ink-500 dark:text-slate-400 leading-relaxed">
+                    <p className="text-xs text-ink-500 leading-relaxed">
                       支持 AI / 计算机、生物医药、理化材料、工程系统与经管社科论文，自动构建可逐层展开的方法逻辑图、核心证据核验与原文精准回跳高亮。
                     </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                    <div className="rounded-xl bg-paper-50 dark:bg-slate-800/70 border border-paper-200/80 dark:border-slate-700/80 p-3 space-y-1">
-                      <span className="font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    <div className="rounded-xl bg-surface-canvas border border-line-subtle p-3 space-y-1">
+                      <span className="font-mono text-[10px] font-semibold text-accent-ink">
                         01 · 导入
                       </span>
-                      <p className="text-ink-700 dark:text-slate-300 leading-snug">
+                      <p className="text-ink-700 leading-snug">
                         拖入本地 PDF，或粘贴 arXiv / DOI / PubMed / bioRxiv 链接
                       </p>
                     </div>
-                    <div className="rounded-xl bg-paper-50 dark:bg-slate-800/70 border border-paper-200/80 dark:border-slate-700/80 p-3 space-y-1">
-                      <span className="font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    <div className="rounded-xl bg-surface-canvas border border-line-subtle p-3 space-y-1">
+                      <span className="font-mono text-[10px] font-semibold text-accent-ink">
                         02 · 解析
                       </span>
-                      <p className="text-ink-700 dark:text-slate-300 leading-snug">
+                      <p className="text-ink-700 leading-snug">
                         自动识别学科并生成交互方法图谱、创新证据链与术语表
                       </p>
                     </div>
-                    <div className="rounded-xl bg-paper-50 dark:bg-slate-800/70 border border-paper-200/80 dark:border-slate-700/80 p-3 space-y-1">
-                      <span className="font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    <div className="rounded-xl bg-surface-canvas border border-line-subtle p-3 space-y-1">
+                      <span className="font-mono text-[10px] font-semibold text-accent-ink">
                         03 · 精读与导出
                       </span>
-                      <p className="text-ink-700 dark:text-slate-300 leading-snug">
+                      <p className="text-ink-700 leading-snug">
                         点击任意节点/证据回跳 PDF 高亮原文，一键导出 MD / SVG / PNG
                       </p>
                     </div>
@@ -2501,11 +2518,11 @@ export function HomePage({
 
                   {/* 3 Cross-disciplinary Zero-Key Demo Cards */}
                   <div className="space-y-2 pt-1">
-                    <div className="text-[11px] font-semibold text-ink-600 dark:text-slate-300 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <div className="text-[11px] font-semibold text-ink-600 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                       <span>免 API Key 一键体验跨学科内置示例</span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       {effectiveDemos.map((demo) => {
                         const prof = getDomainProfile(demo.domain);
                         return (
@@ -2514,21 +2531,19 @@ export function HomePage({
                             type="button"
                             disabled={Boolean(busyAction)}
                             onClick={() => onOpenDemo(demo.id)}
-                            className="text-left rounded-xl border border-paper-200 dark:border-slate-700/90 bg-paper-50/75 dark:bg-slate-800/70 hover:border-indigo-400 dark:hover:border-indigo-500/70 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/10 p-2.5 space-y-1 transition-all disabled:opacity-50"
+                            className="text-left rounded-xl border border-line-subtle bg-surface-canvas/85 hover:border-accent-border hover:bg-accent-soft/45 p-3 space-y-1.5 transition-all disabled:opacity-50 cursor-pointer"
                           >
-                            <span
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium ${prof.badgeCls}`}
-                            >
+                            <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-ink-600">
                               <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                className="w-2 h-2 rounded-full shrink-0"
                                 style={{ backgroundColor: prof.dotColor }}
                               />
                               {demo.badge || demo.domain_label}
                             </span>
-                            <div className="text-[11.5px] font-semibold text-ink-900 dark:text-slate-100 line-clamp-1">
+                            <div className="font-serif text-[12.5px] font-semibold text-ink-900 line-clamp-1">
                               {demo.title}
                             </div>
-                            <div className="text-[10.5px] text-ink-500 dark:text-slate-400 line-clamp-2 leading-snug">
+                            <div className="text-[10.5px] text-ink-500 line-clamp-2 leading-snug">
                               {demo.summary}
                             </div>
                           </button>
@@ -2542,18 +2557,18 @@ export function HomePage({
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
                       disabled={Boolean(busyAction)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-ink-900 dark:bg-indigo-600 hover:bg-ink-700 dark:hover:bg-indigo-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-semibold shadow-card transition-colors disabled:opacity-50 cursor-pointer"
                     >
-                      <FileUp className="w-3.5 h-3.5" />
+                      <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>选择本地 PDF（支持多选）</span>
                     </button>
                     {!hasEffectiveKey && (
                       <button
                         type="button"
                         onClick={onOpenSettings}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-paper-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-ink-700 dark:text-slate-200 text-xs font-medium transition-colors"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-line-strong bg-surface-panel hover:bg-surface-subtle text-ink-700 text-xs font-medium transition-colors cursor-pointer"
                       >
-                        <KeyRound className="w-3.5 h-3.5" />
+                        <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>配置模型</span>
                       </button>
                     )}
@@ -2583,14 +2598,14 @@ export function HomePage({
                 </button>
               </div>
             ) : viewMode === 'grid' ? (
-              /* Adaptive Grid Card View */
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              /* Adaptive Editorial Grid Card View */
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                 {filteredPapers.map((item) => {
                   const domainProfile = getDomainProfile(item.domain);
                   const typeBadge = item.paper_type
                     ? PAPER_TYPE_LABELS[item.paper_type] || {
                         label: item.paper_type,
-                        cls: 'bg-paper-100 dark:bg-slate-800 text-ink-600 dark:text-slate-300 border-paper-200 dark:border-slate-700',
+                        cls: 'bg-surface-subtle text-ink-600 border-line-subtle',
                       }
                     : null;
                   const source = resolvePaperSourceDisplay(item);
@@ -2606,6 +2621,9 @@ export function HomePage({
                   const bucket = getPaperStatusBucket(item);
                   const isSelected = selectedPaperIds.has(item.id);
                   const paperFolder = item.folder_id ? folderById.get(item.folder_id) ?? null : null;
+                  const allTags = item.tags ?? [];
+                  const visibleTags = allTags.slice(0, 3);
+                  const hiddenTagCount = Math.max(0, allTags.length - visibleTags.length);
 
                   return (
                     <div
@@ -2620,16 +2638,16 @@ export function HomePage({
                         if (selectMode) togglePaperSelection(item.id);
                         else onSelectPaper(item.id);
                       }}
-                      className={`group rounded-xl border bg-white dark:bg-slate-900 hover:shadow-md transition-all p-3.5 cursor-pointer flex flex-col justify-between gap-3 ${
+                      className={`group rounded-2xl border bg-surface-panel shadow-card hover:shadow-card-hover transition-all p-4 cursor-pointer flex flex-col justify-between gap-3 ${
                         isSelected
-                          ? 'border-indigo-500 dark:border-indigo-400 ring-2 ring-indigo-500/25 bg-indigo-50/25 dark:bg-indigo-950/25'
+                          ? 'border-accent ring-2 ring-accent/25 bg-accent-soft/35'
                           : isRunning
-                            ? 'border-indigo-300 dark:border-indigo-500/60 ring-1 ring-indigo-400/20'
-                            : 'border-paper-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60'
+                            ? 'border-accent-border ring-1 ring-accent/20'
+                            : 'border-line-subtle hover:border-accent-border'
                       }`}
                     >
-                      <div className="space-y-2 min-w-0">
-                        {/* Top Badges & Favorite / Folder / Tag / Delete Actions */}
+                      <div className="space-y-2.5 min-w-0">
+                        {/* Restrained Eyebrow Metadata & Hover Action Tray */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                             {selectMode && (
@@ -2638,46 +2656,46 @@ export function HomePage({
                                 checked={isSelected}
                                 onChange={() => togglePaperSelection(item.id)}
                                 onClick={(e) => e.stopPropagation()}
-                                className="rounded border-paper-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                                className="rounded border-line-strong text-accent focus:ring-accent shrink-0"
                                 aria-label={`选择 ${item.title || item.filename}`}
                               />
                             )}
                             <span
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${domainProfile.badgeCls}`}
+                              className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-ink-600 whitespace-nowrap"
+                              title={`学科：${domainProfile.label}`}
                             >
                               <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                className="w-2 h-2 rounded-full shrink-0"
                                 style={{ backgroundColor: domainProfile.dotColor }}
                               />
-                              {domainProfile.shortLabel}
+                              <span>{domainProfile.shortLabel}</span>
                             </span>
+                            {typeBadge && (
+                              <span className="text-[10.5px] text-ink-400 whitespace-nowrap">
+                                · {typeBadge.label}
+                              </span>
+                            )}
                             {paperFolder && (
-                              <span
+                              <button
+                                type="button"
                                 onClick={(e) => {
                                   if (selectMode) return;
                                   e.stopPropagation();
                                   setFolderFilter(paperFolder.id);
                                 }}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-[10px] font-medium text-ink-600 dark:text-slate-300 max-w-[110px] truncate"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-line-subtle bg-surface-canvas text-[10px] font-medium text-ink-600 hover:border-accent-border hover:text-accent-ink max-w-[110px] truncate transition-colors cursor-pointer"
                                 title={`文件夹：${paperFolder.name}`}
                               >
-                                <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" aria-hidden="true" />
                                 <span className="truncate">{paperFolder.name}</span>
-                              </span>
-                            )}
-                            {typeBadge && (
-                              <span
-                                className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${typeBadge.cls}`}
-                              >
-                                {typeBadge.label}
-                              </span>
+                              </button>
                             )}
                             {item.is_scanned && (
                               <span
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[10px] font-medium whitespace-nowrap bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35"
                                 title="扫描版 PDF（支持视觉直读）"
                               >
-                                <ScanEye className="w-2.5 h-2.5" />
+                                <ScanEye className="w-2.5 h-2.5" aria-hidden="true" />
                                 <span>视觉直读</span>
                               </span>
                             )}
@@ -2691,15 +2709,17 @@ export function HomePage({
                                 e.stopPropagation();
                                 onToggleFavorite(item.id, !item.is_favorite);
                               }}
-                              className={`p-1 rounded-md transition-all ${
+                              className={`p-1 rounded-md transition-all cursor-pointer ${
                                 item.is_favorite
-                                  ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/15'
-                                  : 'text-ink-400 dark:text-slate-500 hover:text-amber-500 hover:bg-paper-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                  ? 'text-amber-500 hover:bg-amber-500/10'
+                                  : 'text-ink-400 hover:text-amber-500 hover:bg-surface-subtle opacity-0 group-hover:opacity-100 focus:opacity-100'
                               }`}
                               title={item.is_favorite ? '取消收藏' : '收藏论文'}
+                              aria-label={item.is_favorite ? '取消收藏' : '收藏论文'}
                             >
                               <Star
                                 className={`w-3.5 h-3.5 ${item.is_favorite ? 'fill-current' : ''}`}
+                                aria-hidden="true"
                               />
                             </button>
 
@@ -2711,14 +2731,15 @@ export function HomePage({
                                   setTagEditorPaperId(null);
                                   setFolderMenuPaperId((cur) => (cur === item.id ? null : item.id));
                                 }}
-                                className={`p-1 rounded-md transition-all ${
+                                className={`p-1 rounded-md transition-all cursor-pointer ${
                                   folderMenuPaperId === item.id
-                                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/20'
-                                    : 'text-ink-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-paper-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                    ? 'text-accent-ink bg-accent-soft'
+                                    : 'text-ink-400 hover:text-accent-ink hover:bg-surface-subtle opacity-0 group-hover:opacity-100 focus:opacity-100'
                                 }`}
                                 title="移入文件夹"
+                                aria-label="移入文件夹"
                               >
-                                <FolderInput className="w-3.5 h-3.5" />
+                                <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             )}
 
@@ -2730,14 +2751,15 @@ export function HomePage({
                                 setNewTagDraft('');
                                 setTagEditorPaperId((cur) => (cur === item.id ? null : item.id));
                               }}
-                              className={`p-1 rounded-md transition-all ${
+                              className={`p-1 rounded-md transition-all cursor-pointer ${
                                 tagEditorPaperId === item.id
-                                  ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/20'
-                                  : 'text-ink-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-paper-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                  ? 'text-accent-ink bg-accent-soft'
+                                  : 'text-ink-400 hover:text-accent-ink hover:bg-surface-subtle opacity-0 group-hover:opacity-100 focus:opacity-100'
                               }`}
                               title="管理标签"
+                              aria-label="管理标签"
                             >
-                              <Tag className="w-3.5 h-3.5" />
+                              <Tag className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
 
                             <button
@@ -2746,10 +2768,11 @@ export function HomePage({
                                 e.stopPropagation();
                                 onDeletePaper(item.id);
                               }}
-                              className="p-1 rounded-md text-ink-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+                              className="p-1 rounded-md text-ink-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all cursor-pointer"
                               title="删除论文"
+                              aria-label="删除论文"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
 
                             {renderTagPopover(item)}
@@ -2758,33 +2781,33 @@ export function HomePage({
                           )}
                         </div>
 
-                        {/* Title & Filename */}
+                        {/* Editorial Serif Title & Source */}
                         <div className="min-w-0">
-                          <h3 className="text-[13.5px] font-semibold text-ink-900 dark:text-slate-100 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors line-clamp-2 leading-snug">
+                          <h3 className="font-serif text-[15px] font-semibold text-ink-900 group-hover:text-accent-ink transition-colors line-clamp-2 leading-[1.42] tracking-[-0.01em]">
                             {item.title || item.filename}
                           </h3>
                           <p
-                            className="text-[11px] text-ink-400 dark:text-slate-500 font-mono truncate mt-1"
+                            className="text-[11px] text-ink-400 font-mono truncate mt-1.5"
                             title={item.filename}
                           >
                             {source ? source.label : item.filename}
                           </p>
                         </div>
 
-                        {/* Tag Pills Row */}
-                        {((item.tags && item.tags.length > 0) || tagEditorPaperId === item.id) && (
+                        {/* Capped Tag Pills Row (max 3 visible + overflow count) */}
+                        {(allTags.length > 0 || tagEditorPaperId === item.id) && (
                           <div className="flex items-center flex-wrap gap-1 pt-0.5">
-                            {(item.tags ?? []).map((tag) => (
+                            {visibleTags.map((tag) => (
                               <span
                                 key={tag}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setTagFilter(tagFilter === tag ? null : tag);
                                 }}
-                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] border transition-colors ${
+                                className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] border transition-colors ${
                                   tagFilter === tag
-                                    ? 'bg-indigo-600 text-white border-indigo-600'
-                                    : 'bg-paper-50 dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:border-indigo-300'
+                                    ? 'bg-accent text-accent-fg border-accent'
+                                    : 'bg-surface-canvas border-line-subtle text-ink-600 hover:border-accent-border hover:text-accent-ink'
                                 }`}
                                 title={`点击按标签 #${tag} 筛选`}
                               >
@@ -2795,13 +2818,27 @@ export function HomePage({
                                     e.stopPropagation();
                                     handleRemoveTagFromPaper(item, tag);
                                   }}
-                                  className="ml-0.5 opacity-60 hover:opacity-100 hover:text-rose-500"
+                                  className="ml-0.5 opacity-60 hover:opacity-100 hover:text-rose-500 cursor-pointer"
                                   aria-label={`移除标签 ${tag}`}
                                 >
-                                  <X className="w-2.5 h-2.5" />
+                                  <X className="w-2.5 h-2.5" aria-hidden="true" />
                                 </button>
                               </span>
                             ))}
+                            {hiddenTagCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setNewTagDraft('');
+                                  setTagEditorPaperId(item.id);
+                                }}
+                                className="px-1.5 py-0.5 rounded-full bg-surface-subtle text-[10px] font-mono pp-tabular text-ink-500 hover:text-accent-ink cursor-pointer"
+                                title={`还有 ${hiddenTagCount} 个标签：${allTags.slice(3).join(', ')}`}
+                              >
+                                +{hiddenTagCount}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2809,10 +2846,11 @@ export function HomePage({
                                 setNewTagDraft('');
                                 setTagEditorPaperId(item.id);
                               }}
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border border-dashed border-paper-300 dark:border-slate-700 text-[10px] text-ink-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-300 transition-colors"
-                              title="添加标签"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border border-dashed border-line-strong text-[10px] text-ink-400 hover:text-accent-ink hover:border-accent-border transition-colors cursor-pointer"
+                              title="添加或管理标签"
+                              aria-label="添加或管理标签"
                             >
-                              <Plus className="w-2.5 h-2.5" />
+                              <Plus className="w-2.5 h-2.5" aria-hidden="true" />
                             </button>
                           </div>
                         )}
@@ -2821,16 +2859,16 @@ export function HomePage({
                       {/* Live Concurrent Analysis Progress Bar (if running) */}
                       {isRunning && (
                         <div className="space-y-1">
-                          <div className="h-1.5 w-full rounded-full bg-indigo-100 dark:bg-indigo-900/60 overflow-hidden">
+                          <div className="h-1.5 w-full rounded-full bg-accent-soft overflow-hidden">
                             <div
-                              className="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-300"
+                              className="h-full bg-accent transition-all duration-300"
                               style={{ width: `${runningPct}%` }}
                             />
                           </div>
-                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-indigo-700/90 dark:text-indigo-300/90">
+                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-accent-ink">
                             <span className="truncate">{runningMsg}</span>
                             {typeof task?.elapsedSec === 'number' && (
-                              <span className="font-mono shrink-0">
+                              <span className="font-mono pp-tabular shrink-0">
                                 {formatElapsedTime(task.elapsedSec)}
                               </span>
                             )}
@@ -2839,10 +2877,10 @@ export function HomePage({
                       )}
 
                       {/* Bottom Meta Bar */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-paper-100 dark:border-slate-800/90 text-[11px] text-ink-500 dark:text-slate-400">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-line-subtle/80 text-[11px] text-ink-500">
+                        <div className="flex items-center gap-2 min-w-0">
                           {renderStatusPill(item)}
-                          <span className="text-[10.5px] text-ink-400 dark:text-slate-500 whitespace-nowrap">
+                          <span className="font-mono pp-tabular text-[10.5px] text-ink-400 whitespace-nowrap">
                             {item.page_count} 页
                           </span>
                         </div>
@@ -2854,10 +2892,10 @@ export function HomePage({
                                 e.stopPropagation();
                                 onStopAnalysis(item.id);
                               }}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-200 text-[10.5px] font-semibold transition-colors"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-200 text-[10.5px] font-semibold transition-colors cursor-pointer"
                               title="仅停止此论文的解析"
                             >
-                              <Square className="w-2.5 h-2.5 fill-current" />
+                              <Square className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
                               <span>停止</span>
                             </button>
                           ) : !isRunning && bucket !== 'analyzed' && onStartAnalysis ? (
@@ -2867,19 +2905,19 @@ export function HomePage({
                                 e.stopPropagation();
                                 onStartAnalysis(item.id);
                               }}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 text-[10.5px] font-semibold transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-accent-soft hover:bg-accent hover:text-accent-fg border border-accent-border text-accent-ink text-[10.5px] font-semibold transition-colors cursor-pointer"
                               title={
                                 bucket === 'partial'
                                   ? '后台并发续传此论文解析'
                                   : '后台并发开始解析此论文'
                               }
                             >
-                              <Play className="w-2.5 h-2.5 fill-current" />
+                              <Play className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
                               <span>{bucket === 'partial' ? '续传' : '开始解析'}</span>
                             </button>
                           ) : (
-                            <div className="flex items-center gap-1 text-[10.5px] text-ink-400 dark:text-slate-500 whitespace-nowrap">
-                              <Clock className="w-3 h-3" />
+                            <div className="flex items-center gap-1 font-mono pp-tabular text-[10.5px] text-ink-400 whitespace-nowrap">
+                              <Clock className="w-3 h-3" aria-hidden="true" />
                               <span>{formatCompactDate(item.updated_at || item.created_at)}</span>
                             </div>
                           )}
@@ -2891,21 +2929,21 @@ export function HomePage({
               </div>
             ) : (
               /* High-Density Desktop Table List View */
-              <div className="rounded-xl border border-paper-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
+              <div className="rounded-2xl border border-line-subtle bg-surface-panel overflow-hidden shadow-card">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-paper-200 dark:border-slate-800 bg-paper-50/90 dark:bg-slate-900/95 text-[11px] font-semibold text-ink-500 dark:text-slate-400">
-                        <th className="py-2 pl-3.5 pr-2">论文标题与来源</th>
-                        <th className="py-2 px-2 whitespace-nowrap">学科 / 类型</th>
-                        <th className="py-2 px-2 whitespace-nowrap text-right">页数</th>
-                        <th className="py-2 px-2 whitespace-nowrap">状态</th>
-                        <th className="py-2 px-2 whitespace-nowrap hidden xl:table-cell">解析模型</th>
-                        <th className="py-2 px-2 whitespace-nowrap">更新时间</th>
-                        <th className="py-2 pl-2 pr-3 w-24 text-right" />
+                      <tr className="border-b border-line-subtle bg-surface-canvas/90 text-[11px] font-semibold text-ink-500">
+                        <th className="py-2.5 pl-4 pr-2">论文标题与来源</th>
+                        <th className="py-2.5 px-2 whitespace-nowrap">学科 / 类型</th>
+                        <th className="py-2.5 px-2 whitespace-nowrap text-right">页数</th>
+                        <th className="py-2.5 px-2 whitespace-nowrap">状态</th>
+                        <th className="py-2.5 px-2 whitespace-nowrap hidden xl:table-cell">解析模型</th>
+                        <th className="py-2.5 px-2 whitespace-nowrap">更新时间</th>
+                        <th className="py-2.5 pl-2 pr-3.5 w-24 text-right" />
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-paper-100 dark:divide-slate-800/80 text-xs">
+                    <tbody className="divide-y divide-line-subtle/75 text-xs">
                       {filteredPapers.map((item) => {
                         const domainProfile = getDomainProfile(item.domain);
                         const typeLabel = item.paper_type
@@ -2931,11 +2969,11 @@ export function HomePage({
                             }}
                             className={`group cursor-pointer transition-colors ${
                               isSelected
-                                ? 'bg-indigo-50/70 dark:bg-indigo-950/35'
-                                : 'hover:bg-indigo-50/45 dark:hover:bg-slate-800/75'
+                                ? 'bg-accent-soft/65'
+                                : 'hover:bg-accent-soft/35'
                             }`}
                           >
-                            <td className="py-2 pl-3.5 pr-2 max-w-[380px]">
+                            <td className="py-2.5 pl-4 pr-2 max-w-[380px]">
                               <div className="flex items-center gap-2 min-w-0">
                                 {selectMode ? (
                                   <input
@@ -2943,7 +2981,7 @@ export function HomePage({
                                     checked={isSelected}
                                     onChange={() => togglePaperSelection(item.id)}
                                     onClick={(e) => e.stopPropagation()}
-                                    className="rounded border-paper-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                                    className="rounded border-line-strong text-accent focus:ring-accent shrink-0"
                                     aria-label={`选择 ${item.title || item.filename}`}
                                   />
                                 ) : (
@@ -2953,86 +2991,91 @@ export function HomePage({
                                       e.stopPropagation();
                                       onToggleFavorite(item.id, !item.is_favorite);
                                     }}
-                                    className={`p-0.5 rounded shrink-0 transition-colors ${
+                                    className={`p-0.5 rounded shrink-0 transition-colors cursor-pointer ${
                                       item.is_favorite
                                         ? 'text-amber-500'
-                                        : 'text-ink-300 dark:text-slate-600 hover:text-amber-500'
+                                        : 'text-ink-400/50 hover:text-amber-500'
                                     }`}
                                     title={item.is_favorite ? '取消收藏' : '收藏论文'}
+                                    aria-label={item.is_favorite ? '取消收藏' : '收藏论文'}
                                   >
                                     <Star
                                       className={`w-3.5 h-3.5 ${item.is_favorite ? 'fill-current' : ''}`}
+                                      aria-hidden="true"
                                     />
                                   </button>
                                 )}
-                                <FileText className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 shrink-0" />
+                                <FileText className="w-3.5 h-3.5 text-ink-400 group-hover:text-accent shrink-0" aria-hidden="true" />
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="font-medium text-ink-900 dark:text-slate-100 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 truncate">
+                                    <span className="font-serif text-[13.5px] font-semibold text-ink-900 group-hover:text-accent-ink truncate">
                                       {item.title || item.filename}
                                     </span>
                                     {paperFolder && (
-                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-[9.5px] font-medium text-ink-600 dark:text-slate-300 shrink-0 max-w-[96px] truncate">
-                                        <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-line-subtle bg-surface-canvas text-[9.5px] font-medium text-ink-600 shrink-0 max-w-[96px] truncate">
+                                        <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" aria-hidden="true" />
                                         <span className="truncate">{paperFolder.name}</span>
                                       </span>
                                     )}
                                     {item.is_scanned && (
                                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[9.5px] font-medium whitespace-nowrap bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35 shrink-0">
-                                        <ScanEye className="w-2.5 h-2.5" />
+                                        <ScanEye className="w-2.5 h-2.5" aria-hidden="true" />
                                         <span>视觉直读</span>
                                       </span>
                                     )}
                                   </div>
                                   <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-                                    <span className="text-[10.5px] font-mono text-ink-400 dark:text-slate-500 truncate">
+                                    <span className="text-[10.5px] font-mono text-ink-400 truncate">
                                       {source ? source.label : item.filename}
                                     </span>
-                                    {(item.tags ?? []).map((tag) => (
+                                    {(item.tags ?? []).slice(0, 3).map((tag) => (
                                       <span
                                         key={tag}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           setTagFilter(tagFilter === tag ? null : tag);
                                         }}
-                                        className="px-1.5 py-0 rounded-full bg-paper-100 dark:bg-slate-800 border border-paper-200 dark:border-slate-700 text-[9.5px] text-ink-600 dark:text-slate-300"
+                                        className="px-1.5 py-0 rounded-full bg-surface-subtle border border-line-subtle text-[9.5px] text-ink-600"
                                       >
                                         #{tag}
                                       </span>
                                     ))}
+                                    {(item.tags?.length ?? 0) > 3 && (
+                                      <span className="text-[9.5px] font-mono text-ink-400">
+                                        +{(item.tags?.length ?? 0) - 3}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               </div>
                             </td>
-                            <td className="py-2 px-2 whitespace-nowrap">
+                            <td className="py-2.5 px-2 whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
-                                <span
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium ${domainProfile.badgeCls}`}
-                                >
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-700">
                                   <span
-                                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                                    className="w-2 h-2 rounded-full shrink-0"
                                     style={{ backgroundColor: domainProfile.dotColor }}
                                   />
                                   {domainProfile.shortLabel}
                                 </span>
                                 {typeLabel && (
-                                  <span className="text-[10.5px] text-ink-500 dark:text-slate-400 hidden sm:inline">
-                                    {typeLabel}
+                                  <span className="text-[10.5px] text-ink-400 hidden sm:inline">
+                                    · {typeLabel}
                                   </span>
                                 )}
                               </div>
                             </td>
-                            <td className="py-2 px-2 text-right font-mono text-[11px] text-ink-500 dark:text-slate-400 whitespace-nowrap">
+                            <td className="py-2.5 px-2 text-right font-mono pp-tabular text-[11px] text-ink-500 whitespace-nowrap">
                               {item.page_count}
                             </td>
-                            <td className="py-2 px-2 whitespace-nowrap">{renderStatusPill(item)}</td>
-                            <td className="py-2 px-2 hidden xl:table-cell font-mono text-[11px] text-ink-500 dark:text-slate-400 max-w-[140px] truncate">
+                            <td className="py-2.5 px-2 whitespace-nowrap">{renderStatusPill(item)}</td>
+                            <td className="py-2.5 px-2 hidden xl:table-cell font-mono text-[11px] text-ink-500 max-w-[140px] truncate">
                               {item.last_model || '—'}
                             </td>
-                            <td className="py-2 px-2 font-mono text-[11px] text-ink-400 dark:text-slate-500 whitespace-nowrap">
+                            <td className="py-2.5 px-2 font-mono pp-tabular text-[11px] text-ink-400 whitespace-nowrap">
                               {formatCompactDate(item.updated_at || item.created_at)}
                             </td>
-                            <td className="py-2 pl-2 pr-3 text-right relative">
+                            <td className="py-2.5 pl-2 pr-3.5 text-right relative">
                               {!selectMode && (
                               <div className="inline-flex items-center gap-0.5">
                                 {(() => {
@@ -3047,10 +3090,11 @@ export function HomePage({
                                           e.stopPropagation();
                                           onStopAnalysis(item.id);
                                         }}
-                                        className="p-1 rounded-md text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20 transition-colors"
+                                        className="p-1 rounded-md text-rose-600 dark:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer"
                                         title="仅停止此论文解析"
+                                        aria-label="仅停止此论文解析"
                                       >
-                                        <Square className="w-3 h-3 fill-current" />
+                                        <Square className="w-3 h-3 fill-current" aria-hidden="true" />
                                       </button>
                                     );
                                   }
@@ -3062,10 +3106,11 @@ export function HomePage({
                                           e.stopPropagation();
                                           onStartAnalysis(item.id);
                                         }}
-                                        className="p-1 rounded-md text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors"
+                                        className="p-1 rounded-md text-accent-ink hover:bg-accent-soft transition-colors cursor-pointer"
                                         title={rowBucket === 'partial' ? '续传解析' : '并发开始解析'}
+                                        aria-label={rowBucket === 'partial' ? '续传解析' : '并发开始解析'}
                                       >
-                                        <Play className="w-3 h-3 fill-current" />
+                                        <Play className="w-3 h-3 fill-current" aria-hidden="true" />
                                       </button>
                                     );
                                   }
@@ -3081,10 +3126,11 @@ export function HomePage({
                                         cur === item.id ? null : item.id
                                       );
                                     }}
-                                    className="p-1 rounded-md text-ink-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-paper-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+                                    className="p-1 rounded-md text-ink-400 hover:text-accent-ink hover:bg-surface-subtle opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all cursor-pointer"
                                     title="移入文件夹"
+                                    aria-label="移入文件夹"
                                   >
-                                    <FolderInput className="w-3.5 h-3.5" />
+                                    <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
                                   </button>
                                 )}
                                 <button
@@ -3097,10 +3143,11 @@ export function HomePage({
                                       cur === item.id ? null : item.id
                                     );
                                   }}
-                                  className="p-1 rounded-md text-ink-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-paper-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+                                  className="p-1 rounded-md text-ink-400 hover:text-accent-ink hover:bg-surface-subtle opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all cursor-pointer"
                                   title="管理标签"
+                                  aria-label="管理标签"
                                 >
-                                  <Tag className="w-3.5 h-3.5" />
+                                  <Tag className="w-3.5 h-3.5" aria-hidden="true" />
                                 </button>
                                 <button
                                   type="button"
@@ -3108,10 +3155,11 @@ export function HomePage({
                                     e.stopPropagation();
                                     onDeletePaper(item.id);
                                   }}
-                                  className="p-1 rounded-md text-ink-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+                                  className="p-1 rounded-md text-ink-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all cursor-pointer"
                                   title="删除论文"
+                                  aria-label="删除论文"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                 </button>
                               </div>
                               )}

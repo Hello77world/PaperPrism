@@ -43,7 +43,7 @@ export const MacroSummaryCard = memo(function MacroSummaryCard({
       ? 'border-sky-400 dark:border-sky-400/80 ring-2 ring-sky-400/25 shadow-md'
       : traceRole === 'downstream'
         ? 'border-teal-400 dark:border-teal-400/80 ring-2 ring-teal-400/25 shadow-md'
-        : 'border-paper-300/85 dark:border-slate-700/90 hover:border-indigo-400 dark:hover:border-indigo-400 shadow-sm hover:shadow-md';
+        : 'border-line-strong/85 hover:border-accent shadow-card hover:shadow-card-hover';
 
   return (
     <div
@@ -70,7 +70,7 @@ export const MacroSummaryCard = memo(function MacroSummaryCard({
         }
         onDrilldownGroup(group.groupId);
       }}
-      className={`w-[282px] rounded-2xl bg-white dark:bg-slate-900 border transition-all duration-200 cursor-pointer overflow-hidden group ${traceRingClass} ${
+      className={`w-[282px] rounded-2xl bg-surface-panel border transition-all duration-200 cursor-pointer overflow-hidden group ${traceRingClass} ${
         isDimmed ? 'opacity-25 saturate-50' : 'opacity-100'
       }`}
     >
@@ -78,13 +78,13 @@ export const MacroSummaryCard = memo(function MacroSummaryCard({
         id="target-main"
         type="target"
         position={direction === 'LR' ? Position.Left : Position.Top}
-        className="!w-2 !h-2 !bg-indigo-400 dark:!bg-indigo-400 !border-white dark:!border-slate-900"
+        className="!w-2 !h-2 !bg-accent !border-surface-panel"
       />
       <Handle
         id="source-main"
         type="source"
         position={direction === 'LR' ? Position.Right : Position.Bottom}
-        className="!w-2 !h-2 !bg-indigo-400 dark:!bg-indigo-400 !border-white dark:!border-slate-900"
+        className="!w-2 !h-2 !bg-accent !border-surface-panel"
       />
       <Handle id="source-top" type="source" position={Position.Top} className="!w-1.5 !h-1.5 !opacity-0" />
       <Handle id="target-top" type="target" position={Position.Top} className="!w-1.5 !h-1.5 !opacity-0" />
@@ -96,12 +96,12 @@ export const MacroSummaryCard = memo(function MacroSummaryCard({
       <div className={compact ? 'p-3.5 space-y-2' : 'p-4 space-y-2.5'}>
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center flex-wrap gap-1.5">
-            <span className="px-2 py-0.5 rounded-full bg-paper-100 dark:bg-slate-800 text-[10.5px] font-medium text-ink-600 dark:text-slate-300">
+            <span className="px-2 py-0.5 rounded-full bg-surface-subtle text-[10.5px] font-medium text-ink-600 pp-tabular">
               {group.nodes.length} 个{domainProfile.graph.nodeUnitLabel}
             </span>
             {group.novelCount > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-200">
-                <Sparkles className="w-2.5 h-2.5" />
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-[10.5px] font-medium text-accent-ink pp-tabular">
+                <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
                 {domainProfile.isSurvey ? `${group.novelCount} 前沿` : `${group.novelCount} 创新`}
               </span>
             )}
@@ -118,11 +118,11 @@ export const MacroSummaryCard = memo(function MacroSummaryCard({
           )}
         </div>
 
-        <h3 className="text-[14.5px] font-semibold text-ink-900 dark:text-slate-100 leading-snug tracking-tight group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors">
+        <h3 className="font-serif text-[15px] font-semibold text-ink-900 leading-snug tracking-[-0.01em] group-hover:text-accent-ink transition-colors">
           {group.label}
         </h3>
 
-        <p className="text-xs text-ink-500 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
+        <p className="text-xs text-ink-500 leading-relaxed line-clamp-2 break-words">
           <MathText text={group.summaryText} />
         </p>
 
@@ -130,20 +130,20 @@ export const MacroSummaryCard = memo(function MacroSummaryCard({
           {visibleModules.map((m) => (
             <span
               key={m.id}
-              className="px-1.5 py-0.5 rounded-md bg-paper-50 dark:bg-slate-800/90 border border-paper-200/80 dark:border-slate-700 text-[10px] text-ink-600 dark:text-slate-300 max-w-[126px] truncate"
+              className="px-1.5 py-0.5 rounded-md bg-surface-canvas border border-line-subtle text-[10px] text-ink-600 max-w-[126px] truncate"
               title={m.label}
             >
               {m.label}
             </span>
           ))}
           {extraModules > 0 && (
-            <span className="text-[10px] text-ink-400 dark:text-slate-500 px-1">
+            <span className="text-[10px] font-mono text-ink-400 px-1">
               +{extraModules}
             </span>
           )}
         </div>
 
-        <div className="pt-2 border-t border-paper-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300">
+        <div className="pt-2 border-t border-line-subtle flex items-center justify-between gap-2 text-[11px] font-medium text-accent-ink">
           <span>{enableDrilldown ? '单击展开 · 双击钻取' : '点击展开内部流程'}</span>
           <div className="flex items-center gap-1.5">
             {enableDrilldown && (
@@ -153,13 +153,14 @@ export const MacroSummaryCard = memo(function MacroSummaryCard({
                   e.stopPropagation();
                   onDrilldownGroup(group.groupId);
                 }}
-                className="p-0.5 rounded hover:bg-indigo-50 dark:hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300"
+                className="p-0.5 rounded hover:bg-accent-soft text-accent-ink cursor-pointer"
                 title="进入独立子图钻取视图"
+                aria-label="进入独立子图钻取视图"
               >
-                <Focus className="w-3.5 h-3.5" />
+                <Focus className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
-            <PlusCircle className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
+            <PlusCircle className="w-3.5 h-3.5 transition-transform group-hover:scale-110" aria-hidden="true" />
           </div>
         </div>
       </div>

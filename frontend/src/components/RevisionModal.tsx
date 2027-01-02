@@ -385,24 +385,24 @@ export function RevisionModal({
       aria-labelledby="revision-modal-title"
     >
       <div
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-paper-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl bg-surface-panel border border-line-strong shadow-popover overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="shrink-0 px-5 py-3.5 border-b border-paper-200 dark:border-slate-800 bg-paper-50/85 dark:bg-slate-900 flex items-center justify-between gap-3">
+        <div className="shrink-0 px-5 py-3.5 border-b border-line-subtle bg-surface-canvas/90 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/35 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
-              <Wand2 className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-xl bg-accent-soft border border-accent-border flex items-center justify-center text-accent shrink-0">
+              <Wand2 className="w-4 h-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <h2
                 id="revision-modal-title"
-                className="text-sm font-semibold text-ink-900 dark:text-slate-100 leading-tight"
+                className="font-serif text-[15px] font-semibold text-ink-900 leading-tight"
               >
                 AI 局部纠错与术语补漏
               </h2>
               <p
-                className="text-[11px] text-ink-500 dark:text-slate-400 truncate mt-0.5"
+                className="text-[11px] text-ink-500 truncate mt-0.5"
                 title={paperTitle}
               >
                 仅更新选定模块，保留其余解析结果与对话记录 · {formatProviderModelLabel(settings)}
@@ -414,10 +414,10 @@ export function RevisionModal({
             type="button"
             onClick={onClose}
             disabled={submitting || undoing}
-            className="p-1.5 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-200/70 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+            className="p-1.5 rounded-lg text-ink-400 hover:text-ink-900 hover:bg-surface-subtle disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
             aria-label="关闭纠错弹窗"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -425,7 +425,7 @@ export function RevisionModal({
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* Target Module Selector */}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 dark:text-slate-400">
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
               选择需要修正的模块
             </label>
             <div
@@ -450,13 +450,13 @@ export function RevisionModal({
                       }
                       setErrorDiag(null);
                     }}
-                    className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-medium transition-all disabled:opacity-50 ${
+                    className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-medium transition-all disabled:opacity-50 cursor-pointer ${
                       active
-                        ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-500 text-indigo-800 dark:text-indigo-200 shadow-sm'
-                        : 'bg-paper-50/70 dark:bg-slate-800/70 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 hover:border-paper-300 dark:hover:border-slate-600'
+                        ? 'bg-accent-soft border-accent text-accent-ink shadow-card font-semibold'
+                        : 'bg-surface-canvas border-line-subtle text-ink-600 hover:bg-surface-panel hover:border-line-strong hover:text-ink-900'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span className="truncate">{tab.label}</span>
                   </button>
                 );

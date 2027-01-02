@@ -248,27 +248,28 @@ export const AnnotationPanel = memo(function AnnotationPanel({
   };
 
   return (
-    <div className="h-full flex flex-col bg-paper-50/70 dark:bg-slate-950 overflow-hidden">
+    <div className="h-full flex flex-col bg-surface-canvas overflow-hidden">
       {/* Compact Header Controls: Search + Color Filter + New Page Note */}
-      <div className="shrink-0 px-3.5 py-2.5 bg-white/95 dark:bg-slate-900/95 border-b border-paper-200 dark:border-slate-800 space-y-2">
+      <div className="shrink-0 px-3.5 py-2.5 bg-surface-panel border-b border-line-subtle space-y-2">
         <div className="flex items-center gap-2">
           <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索批注、摘录或页码..."
-              className="w-full rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 pl-8 pr-7 py-1 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-400 focus:outline-none"
+              aria-label="搜索批注、摘录或页码"
+              className="w-full rounded-lg border border-line-subtle bg-surface-subtle/75 pl-8 pr-7 py-1 text-xs text-ink-900 placeholder:text-ink-400 focus:bg-surface-panel focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-colors"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-800 cursor-pointer"
                 aria-label="清空搜索"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3 h-3" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -276,13 +277,13 @@ export const AnnotationPanel = memo(function AnnotationPanel({
           <button
             type="button"
             onClick={() => setCreateOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 cursor-pointer ${
               createOpen
-                ? 'bg-paper-100 dark:bg-slate-800 text-ink-700 dark:text-slate-200 border border-paper-300 dark:border-slate-600'
-                : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
+                ? 'bg-surface-subtle text-ink-700 border border-line-strong'
+                : 'bg-accent hover:bg-accent-hover text-accent-fg shadow-card'
             }`}
           >
-            {createOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            {createOpen ? <X className="w-3.5 h-3.5" aria-hidden="true" /> : <Plus className="w-3.5 h-3.5" aria-hidden="true" />}
             <span>{createOpen ? '收起' : '新建笔记'}</span>
           </button>
         </div>
@@ -293,10 +294,10 @@ export const AnnotationPanel = memo(function AnnotationPanel({
             <button
               type="button"
               onClick={() => setColorFilter('all')}
-              className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors ${
+              className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
                 colorFilter === 'all'
-                  ? 'bg-ink-900 dark:bg-indigo-500 text-white'
-                  : 'bg-paper-100 dark:bg-slate-800 text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-200'
+                  ? 'bg-accent text-accent-fg'
+                  : 'bg-surface-subtle text-ink-600 hover:text-ink-900'
               }`}
             >
               全部 ({annotations.length})

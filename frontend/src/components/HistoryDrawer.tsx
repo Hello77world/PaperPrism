@@ -104,57 +104,61 @@ export function HistoryDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex bg-ink-900/35 dark:bg-black/60 backdrop-blur-[1px]"
+      className="fixed inset-0 z-40 flex bg-ink-900/40 dark:bg-black/65 backdrop-blur-[2px]"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="本地论文库"
     >
       <div
-        className="w-80 sm:w-[340px] max-w-[88vw] h-full bg-paper-50 dark:bg-slate-900 border-r border-paper-200 dark:border-slate-800 shadow-2xl flex flex-col"
+        className="w-80 sm:w-[340px] max-w-[88vw] h-full bg-surface-canvas border-r border-line-subtle shadow-popover flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3.5 bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="px-4 py-3.5 bg-surface-panel border-b border-line-subtle flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-ink-900 dark:text-slate-100">本地论文库</h2>
+              <h2 className="font-serif text-[15px] font-semibold text-ink-900">本地论文库</h2>
               {runningCount > 0 && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/40 text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-200 shrink-0">
-                  <Loader2 className="w-3 h-3 animate-spin" />
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft border border-accent-border text-[10.5px] font-semibold text-accent-ink shrink-0 pp-tabular">
+                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                   <span>{runningCount} 篇解析中</span>
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-ink-500 dark:text-slate-400 mt-0.5">
+            <p className="text-[11px] text-ink-500 mt-0.5">
               切换论文不会中断后台解析，支持多篇并发
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 shrink-0"
+            className="p-1.5 rounded-lg text-ink-400 hover:text-ink-900 hover:bg-surface-subtle shrink-0 transition-colors cursor-pointer"
             aria-label="关闭历史抽屉"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         {/* Search box + Quick multi-PDF upload */}
-        <div className="p-2.5 bg-white/80 dark:bg-slate-900/80 border-b border-paper-200 dark:border-slate-800 space-y-2">
+        <div className="p-2.5 bg-surface-panel/90 border-b border-line-subtle space-y-2">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-ink-400 dark:text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索标题、文件名、DOI / arXiv、学科..."
-              className="w-full rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 pl-8 pr-7 py-1.5 text-xs text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-400 focus:outline-none"
+              aria-label="搜索本地论文库"
+              className="w-full rounded-lg border border-line-subtle bg-surface-subtle/75 pl-8 pr-7 py-1.5 text-xs text-ink-900 placeholder:text-ink-400 focus:bg-surface-panel focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-colors"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 dark:text-slate-400 hover:text-ink-700 dark:hover:text-slate-200"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-800 cursor-pointer"
                 aria-label="清空搜索"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3 h-3" aria-hidden="true" />
               </button>
             )}
           </div>

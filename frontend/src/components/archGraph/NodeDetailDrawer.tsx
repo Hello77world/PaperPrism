@@ -73,8 +73,8 @@ export function NodeDetailDrawer({
   );
 
   return (
-    <div className="absolute top-3 right-3 z-20 w-[340px] max-w-[calc(100%-24px)] max-h-[calc(100%-24px)] flex flex-col rounded-2xl bg-white/[0.98] dark:bg-slate-900/[0.98] border border-paper-300 dark:border-slate-700 shadow-xl overflow-hidden">
-      <div className="px-4 py-3 border-b border-paper-200 dark:border-slate-800 flex items-start justify-between gap-2.5 bg-paper-50/85 dark:bg-slate-800/75">
+    <div className="absolute top-3 right-3 z-20 w-[340px] max-w-[calc(100%-24px)] max-h-[calc(100%-24px)] flex flex-col rounded-2xl bg-surface-elevated/[0.98] border border-line-strong shadow-popover overflow-hidden">
+      <div className="px-4 py-3 border-b border-line-subtle flex items-start justify-between gap-2.5 bg-surface-canvas/85">
         <div className="min-w-0 flex-1">
           <div className="flex items-center flex-wrap gap-1.5 mb-1.5">
             <span
@@ -179,16 +179,16 @@ export function NodeDetailDrawer({
         )}
 
         {formulaRef && (
-          <div className="rounded-xl bg-indigo-50/55 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/30 px-3 py-2.5 overflow-x-auto">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700/80 dark:text-indigo-300 mb-1">
+          <div className="rounded-xl bg-accent-soft/75 border border-accent-border px-3 py-2.5 overflow-x-auto">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-accent-ink mb-1">
               {formulaRef.title}
             </div>
-            <div className="text-[12.5px] text-ink-900 dark:text-slate-100 leading-relaxed">
+            <div className="text-[12.5px] text-ink-900 leading-relaxed">
               {formulaRef.renderAsMath ? (
                 <MathFormula expr={formulaRef.text} />
               ) : (
                 <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-800/90 border border-indigo-200/75 dark:border-indigo-500/35 text-[12px] font-medium text-indigo-900 dark:text-indigo-200 ${
+                  className={`inline-flex items-center px-2 py-0.5 rounded-md bg-surface-panel border border-accent-border text-[12px] font-medium text-accent-ink ${
                     containsCjk(formulaRef.text) ? 'font-sans' : 'font-mono'
                   }`}
                 >
@@ -233,8 +233,8 @@ export function NodeDetailDrawer({
 
         {relatedInnovations.length > 0 && (
           <div>
-            <div className="text-[11px] font-semibold text-ink-700 dark:text-slate-300 mb-1.5 flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+            <div className="text-[11px] font-semibold text-ink-700 mb-1.5 flex items-center gap-1">
+              <Sparkles className="w-3 h-3 text-accent" aria-hidden="true" />
               <span>{domainProfile.isSurvey ? '关联综述洞察' : '关联创新点'}</span>
             </div>
             <div className="space-y-1.5">
@@ -246,7 +246,7 @@ export function NodeDetailDrawer({
                     if (isFullscreen) onToggleFullscreen();
                     onSelectInnovation(inn.id);
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-500/15 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/25 border border-indigo-200/70 dark:border-indigo-500/30 text-[11px] font-medium text-indigo-900 dark:text-indigo-200 transition-colors break-words"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg bg-accent-soft hover:bg-accent hover:text-accent-fg border border-accent-border text-[11px] font-medium text-accent-ink transition-colors break-words cursor-pointer"
                 >
                   <MathText text={inn.title} />
                 </button>

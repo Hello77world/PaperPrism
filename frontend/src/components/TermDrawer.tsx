@@ -149,13 +149,13 @@ export const TermDrawer = memo(function TermDrawer({
   return (
     <aside
       style={{ width: `var(--pp-drawer-width, ${width}px)` }}
-      className="pp-analysis-scope pp-pane-shell pp-resize-pane-content shrink-0 h-full bg-white dark:bg-slate-900 border-l border-paper-200 dark:border-slate-800 flex flex-col overflow-hidden z-10"
+      className="pp-analysis-scope pp-pane-shell pp-resize-pane-content shrink-0 h-full bg-surface-panel border-l border-line-subtle flex flex-col overflow-hidden z-10"
     >
       {/* Drawer Header */}
-      <div className="px-3.5 py-2.5 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-paper-50/80 dark:bg-slate-900">
+      <div className="px-3.5 py-2.5 border-b border-line-subtle flex items-center justify-between gap-2 bg-surface-canvas/90">
         <div className="flex items-center gap-1.5 min-w-0">
-          <BookOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-          <h3 className="text-xs font-semibold text-ink-900 dark:text-slate-100 truncate">
+          <BookOpen className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+          <h3 className="text-xs font-semibold text-ink-900 truncate">
             {profile.glossary.drawerTitle}
           </h3>
         </div>
@@ -165,17 +165,17 @@ export const TermDrawer = memo(function TermDrawer({
               type="button"
               onClick={() => setSupplementPanelOpen((v) => !v)}
               disabled={supplementing || undoing}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-medium disabled:opacity-45 transition-colors ${
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-medium disabled:opacity-45 transition-colors cursor-pointer ${
                 supplementPanelOpen
-                  ? 'border-indigo-300 dark:border-indigo-500/60 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
-                  : 'border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:text-indigo-700 dark:hover:text-indigo-300 text-ink-600 dark:text-slate-300'
+                  ? 'border-accent-border bg-accent-soft text-accent-ink'
+                  : 'border-line-subtle bg-surface-panel hover:border-accent-border hover:text-accent-ink text-ink-600'
               }`}
               title="按需展开术语补漏面板（支持 AI 全文扫描补漏或手动补充指定术语）"
             >
               {supplementing ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
+                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
               ) : (
-                <PlusCircle className="w-3 h-3" />
+                <PlusCircle className="w-3 h-3" aria-hidden="true" />
               )}
               <span>补漏</span>
             </button>
@@ -183,34 +183,35 @@ export const TermDrawer = memo(function TermDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-200/70 dark:hover:bg-slate-800"
+            className="p-1 rounded-lg text-ink-400 hover:text-ink-900 hover:bg-surface-subtle transition-colors cursor-pointer"
             title="收起抽屉"
+            aria-label="收起抽屉"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
 
       {/* Collapsible On-Demand Term Supplement Panel */}
       {canRevise && !isStreaming && onQuickSupplementTerms && (supplementPanelOpen || drawerNotice) && (
-        <div className="px-2.5 py-2 border-b border-paper-200/80 dark:border-slate-800 bg-indigo-50/45 dark:bg-indigo-950/25 space-y-2">
+        <div className="px-2.5 py-2 border-b border-line-subtle bg-accent-soft/45 space-y-2">
           {supplementPanelOpen && (
             <>
               <button
                 type="button"
                 onClick={() => void handleQuickSupplement([])}
                 disabled={supplementing || undoing}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium shadow-sm disabled:opacity-55 transition-colors whitespace-nowrap"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium shadow-card disabled:opacity-55 transition-colors whitespace-nowrap cursor-pointer"
                 title="让 AI 扫描全文自动补漏遗漏的关键专业术语与数学符号（保留已有条目）"
               >
                 {supplementing ? (
                   <>
-                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
                     <span>补漏扫描中...</span>
                   </>
                 ) : (
                   <>
-                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>AI 扫描全文自动补漏</span>
                   </>
                 )}
@@ -224,19 +225,19 @@ export const TermDrawer = memo(function TermDrawer({
                     onChange={(e) => setQuickTermsInput(e.target.value)}
                     disabled={supplementing}
                     placeholder="或手动输入术语，如 KV Cache, RoPE..."
-                    className="flex-1 min-w-0 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] text-ink-900 dark:text-slate-100 placeholder:text-ink-400 dark:placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="flex-1 min-w-0 rounded-lg border border-accent-border bg-surface-panel px-2.5 py-1 text-[11px] text-ink-900 placeholder:text-ink-400 focus:border-accent focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={!quickTermsInput.trim() || supplementing}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium disabled:opacity-45 shrink-0 transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium disabled:opacity-45 shrink-0 transition-colors cursor-pointer"
                     title="补充输入的术语"
                   >
-                    <Send className="w-3 h-3" />
+                    <Send className="w-3 h-3" aria-hidden="true" />
                     <span>补充</span>
                   </button>
                 </div>
-                <p className="text-[10px] text-ink-500 dark:text-slate-400 px-0.5">
+                <p className="text-[10px] text-ink-500 px-0.5">
                   逗号分隔可一次补充多个术语，AI 将结合原文补齐释义与出处
                 </p>
               </form>

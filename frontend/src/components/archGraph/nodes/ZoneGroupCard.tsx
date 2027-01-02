@@ -42,10 +42,10 @@ export const ZoneGroupCard = memo(function ZoneGroupCard({ data }: NodeProps<Zon
                 e.stopPropagation();
                 data.onDrilldownGroup(data.groupId);
               }}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50/95 dark:bg-indigo-500/25 hover:bg-indigo-100 dark:hover:bg-indigo-500/35 border border-indigo-200/90 dark:border-indigo-500/40 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-200 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft hover:bg-accent hover:text-accent-fg border border-accent-border text-[10.5px] font-medium text-accent-ink shadow-card transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="进入独立子图钻取视图"
             >
-              <Focus className="w-3 h-3 shrink-0" />
+              <Focus className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>钻取</span>
             </button>
           )}
@@ -55,10 +55,10 @@ export const ZoneGroupCard = memo(function ZoneGroupCard({ data }: NodeProps<Zon
               e.stopPropagation();
               data.onCollapseGroup(data.groupId);
             }}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/95 dark:bg-slate-800/95 hover:bg-white dark:hover:bg-slate-700 border border-paper-300 dark:border-slate-600 text-[10.5px] font-medium text-ink-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface-panel/95 hover:bg-surface-panel border border-line-strong text-[10.5px] font-medium text-ink-700 hover:text-accent-ink shadow-card transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="收起为阶段总结"
           >
-            <MinusCircle className="w-3 h-3 shrink-0" />
+            <MinusCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>{compactCollapse ? '收起' : '收起阶段'}</span>
           </button>
         </div>

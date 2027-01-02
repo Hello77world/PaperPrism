@@ -208,19 +208,19 @@ export function TopBar({
       : badgeRunningCount + (stageState.running ? 1 : 0);
 
   return (
-    <header className="h-[52px] shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-paper-200 dark:border-slate-800 px-3.5 flex items-center justify-between gap-2.5 z-30">
+    <header className="h-12 shrink-0 bg-surface-panel/95 backdrop-blur border-b border-line-subtle px-3 flex items-center justify-between gap-2.5 z-30">
       {/* Left: Core Navigation, Favorite, Title & Live Analysis Progress */}
-      <div className="flex items-center gap-2 min-w-0 flex-1">
+      <div className="flex items-center gap-1.5 min-w-0 flex-1">
         <button
           type="button"
           onClick={onGoHome}
-          className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-white transition-colors shrink-0"
+          className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium text-ink-600 hover:bg-surface-subtle hover:text-ink-900 transition-colors shrink-0 cursor-pointer"
           title="返回 PaperPrism 首页"
         >
           <img
             src="/logo.png"
             alt="PaperPrism"
-            className="w-5 h-5 rounded object-contain shrink-0"
+            className="w-5 h-5 rounded-md object-contain shrink-0"
           />
           <span className={stageState.running ? 'hidden xl:inline' : 'hidden sm:inline'}>首页</span>
         </button>
@@ -228,43 +228,43 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenHistory}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-700 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-white transition-colors shrink-0"
+          className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium text-ink-600 hover:bg-surface-subtle hover:text-ink-900 transition-colors shrink-0 cursor-pointer"
           title={
             badgeRunningCount > 0
               ? `切换历史论文（后台另有 ${badgeRunningCount} 篇正在解析，共 ${totalRunningTasks} 篇并行解析中）`
               : '切换历史论文'
           }
         >
-          <Library className="w-3.5 h-3.5" />
-          <span className={stageState.running ? 'hidden xl:inline' : 'hidden md:inline'}>历史</span>
+          <Library className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className={stageState.running ? 'hidden xl:inline' : 'hidden md:inline'}>文库</span>
           {badgeRunningCount > 0 && (
-            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[10px] font-mono font-semibold leading-none shrink-0">
-              <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-accent-soft border border-accent-border text-accent-ink text-[10px] font-mono pp-tabular font-semibold leading-none shrink-0">
+              <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" aria-hidden="true" />
               <span>{badgeRunningCount}</span>
             </span>
           )}
         </button>
 
-        <div className="h-4 w-px bg-paper-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+        <div className="h-4 w-px bg-line-subtle mx-1 shrink-0" aria-hidden="true" />
 
         {paper && onToggleFavorite && (
           <button
             type="button"
             onClick={onToggleFavorite}
-            className={`p-1 rounded-lg transition-colors shrink-0 ${
+            className={`p-1.5 rounded-lg transition-colors shrink-0 cursor-pointer ${
               paper.is_favorite
-                ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/15'
-                : 'text-ink-400 dark:text-slate-500 hover:text-amber-500 hover:bg-paper-100 dark:hover:bg-slate-800'
+                ? 'text-amber-500 hover:bg-amber-500/10'
+                : 'text-ink-400 hover:text-amber-500 hover:bg-surface-subtle'
             }`}
             title={paper.is_favorite ? '取消收藏' : '收藏论文'}
             aria-label={paper.is_favorite ? '取消收藏' : '收藏论文'}
           >
-            <Star className={`w-3.5 h-3.5 ${paper.is_favorite ? 'fill-current' : ''}`} />
+            <Star className={`w-3.5 h-3.5 ${paper.is_favorite ? 'fill-current' : ''}`} aria-hidden="true" />
           </button>
         )}
 
         <h1
-          className="text-sm font-semibold text-ink-900 dark:text-slate-100 truncate font-serif tracking-tight min-w-0 shrink"
+          className="text-[14.5px] font-semibold text-ink-900 truncate font-serif tracking-[-0.01em] min-w-0 shrink"
           title={displayTitle}
         >
           {displayTitle}
@@ -275,28 +275,29 @@ export function TopBar({
             className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-medium whitespace-nowrap shrink-0 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/35"
             title="该 PDF 为扫描图像版，支持视觉直读模式解析"
           >
-            <ScanEye className="w-3 h-3 shrink-0" />
+            <ScanEye className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>扫描版</span>
           </span>
         )}
 
         {/* Live SSE stage + Elapsed Time + Stop Button */}
         {stageState.running && (
-          <div className="flex items-center gap-1.5 min-w-0 shrink">
+          <div className="flex items-center gap-1.5 min-w-0 shrink ml-1">
             <div
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 text-indigo-800 dark:text-indigo-200 text-xs min-w-0 max-w-full overflow-hidden"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent-soft border border-accent-border text-accent-ink text-xs min-w-0 max-w-full overflow-hidden"
               title={stageState.message || '正在流式解析...'}
+              aria-live="polite"
             >
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" aria-hidden="true" />
               <span className="min-w-0 truncate max-w-[180px] xl:max-w-[260px]">
                 {stageState.message || '正在流式解析...'}
               </span>
               {typeof stageState.progress === 'number' && (
-                <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-300 font-semibold shrink-0">
+                <span className="font-mono pp-tabular text-[11px] font-semibold shrink-0">
                   {Math.round(stageState.progress)}%
                 </span>
               )}
-              <span className="hidden xl:inline font-mono text-[11px] text-indigo-700/85 dark:text-indigo-300/90 border-l border-indigo-200 dark:border-indigo-500/40 pl-1.5 whitespace-nowrap shrink-0">
+              <span className="hidden xl:inline font-mono pp-tabular text-[11px] opacity-80 border-l border-accent-border pl-1.5 whitespace-nowrap shrink-0">
                 {formatElapsedTime(stageState.elapsedSec)}
               </span>
             </div>
@@ -304,10 +305,10 @@ export function TopBar({
             <button
               type="button"
               onClick={onStopAnalysis}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="立即中断本次 AI 解析"
             >
-              <Square className="w-3 h-3 fill-current" />
+              <Square className="w-3 h-3 fill-current" aria-hidden="true" />
               <span className="hidden sm:inline">停止解析</span>
             </button>
           </div>
@@ -315,17 +316,17 @@ export function TopBar({
       </div>
 
       {/* Right: Streamlined Paper Actions, Compact Token Pill, Single Theme Toggle & Settings */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
           onClick={onReanalyze}
           disabled={stageState.running || !paper}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-600 hover:text-ink-900 hover:bg-surface-subtle disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
           title="使用当前模型强制重新解析"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${stageState.running ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${stageState.running ? 'animate-spin' : ''}`} aria-hidden="true" />
           <span className={stageState.running ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
-            重新解析
+            重析
           </span>
         </button>
 
@@ -333,10 +334,10 @@ export function TopBar({
           <button
             type="button"
             onClick={onOpenRevision}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-indigo-200/90 dark:border-indigo-500/40 bg-indigo-50/80 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-accent-border bg-accent-soft text-accent-ink hover:bg-accent hover:text-accent-fg hover:border-accent transition-colors cursor-pointer"
             title="AI 局部纠错与术语补漏（只修正指定模块，无需整篇重跑）"
           >
-            <Wand2 className="w-3.5 h-3.5 shrink-0" />
+            <Wand2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden lg:inline">AI 纠错</span>
           </button>
         )}
@@ -347,30 +348,30 @@ export function TopBar({
             type="button"
             disabled={!paper}
             onClick={() => setExportMenuOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer ${
               exportMenuOpen || bibtexCopied
-                ? 'border-indigo-300 dark:border-indigo-500/50 bg-indigo-50/80 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
-                : 'border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700'
+                ? 'bg-accent-soft text-accent-ink'
+                : 'text-ink-600 hover:text-ink-900 hover:bg-surface-subtle'
             }`}
             title="导出 Markdown 笔记或复制 BibTeX 引用"
             aria-expanded={exportMenuOpen}
             aria-haspopup="menu"
           >
             {bibtexCopied ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
             ) : (
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
             )}
             <span className={stageState.running ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
               {bibtexCopied ? '已复制' : '导出'}
             </span>
-            <ChevronDown className="w-3 h-3 opacity-70" />
+            <ChevronDown className="w-3 h-3 opacity-65" aria-hidden="true" />
           </button>
 
           {exportMenuOpen && (
             <div
               role="menu"
-              className="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl p-1.5 z-40 space-y-0.5"
+              className="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-surface-elevated border border-line-strong shadow-popover p-1.5 z-40 space-y-0.5"
             >
               <button
                 type="button"
@@ -380,9 +381,9 @@ export function TopBar({
                   setExportMenuOpen(false);
                   onExportMarkdown();
                 }}
-                className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium text-ink-800 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-2 transition-colors"
+                className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium text-ink-800 hover:bg-surface-subtle disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-2 transition-colors cursor-pointer"
               >
-                <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <FileText className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
                 <span>导出 Markdown 笔记</span>
               </button>
 
@@ -399,9 +400,9 @@ export function TopBar({
                       window.setTimeout(() => setBibtexCopied(false), 1800);
                     }
                   }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium text-ink-800 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-2 transition-colors"
+                  className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium text-ink-800 hover:bg-surface-subtle disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-2 transition-colors cursor-pointer"
                 >
-                  <Quote className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <Quote className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
                   <span>复制 BibTeX 引用</span>
                 </button>
               )}
@@ -412,23 +413,24 @@ export function TopBar({
         <button
           type="button"
           onClick={onToggleTermDrawer}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+          aria-pressed={termDrawerOpen}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
             termDrawerOpen
-              ? 'bg-ink-900 dark:bg-indigo-600 text-white border-ink-900 dark:border-indigo-500'
-              : 'bg-paper-50 dark:bg-slate-800 text-ink-700 dark:text-slate-200 border-paper-200 dark:border-slate-700 hover:bg-paper-100 dark:hover:bg-slate-700'
+              ? 'bg-accent text-accent-fg border-accent shadow-card'
+              : 'border-transparent text-ink-600 hover:text-ink-900 hover:bg-surface-subtle'
           }`}
           title="展开/折叠术语与数学符号抽屉"
         >
-          <BookOpen className="w-3.5 h-3.5" />
+          <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
           <span className={stageState.running ? 'hidden xl:inline' : 'hidden md:inline'}>
             {domainProfile.glossary.topBarBtnLabel}
           </span>
           {termCount > 0 && (
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none ${
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono pp-tabular leading-none ${
                 termDrawerOpen
                   ? 'bg-white/20 text-white'
-                  : 'bg-paper-200 dark:bg-slate-700 text-ink-700 dark:text-slate-200'
+                  : 'bg-surface-subtle text-ink-600'
               }`}
             >
               {termCount}
@@ -436,21 +438,24 @@ export function TopBar({
           )}
         </button>
 
+        <div className="h-4 w-px bg-line-subtle mx-0.5 hidden sm:block shrink-0" aria-hidden="true" />
+
         {/* Minimal Compact Token Pill (Click to Expand Full Breakdown Popover) */}
         {showUsagePill && (
           <div ref={usageRef} className="relative hidden sm:flex items-center">
             <button
               type="button"
               onClick={() => setUsageOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap ${
+              aria-expanded={usageOpen}
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 usageOpen
-                  ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/40 text-indigo-900 dark:text-indigo-200'
-                  : 'bg-paper-50 dark:bg-slate-800 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700 hover:text-ink-900 dark:hover:text-slate-100'
+                  ? 'bg-accent-soft text-accent-ink'
+                  : 'text-ink-500 hover:bg-surface-subtle hover:text-ink-900'
               }`}
               title={`当前论文累计消耗 ${combinedTotalTokens.toLocaleString()} tokens（点击展开明细）`}
             >
-              <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="font-mono">
+              <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+              <span className="font-mono pp-tabular">
                 {formatCompactUsagePill(usageStats, interactionUsage)}
               </span>
               {isReasoningDegraded && (
@@ -462,13 +467,13 @@ export function TopBar({
             </button>
 
             {usageOpen && (
-              <div className="absolute right-0 top-full mt-2 w-80 rounded-xl bg-white dark:bg-slate-900 border border-paper-300 dark:border-slate-700 shadow-xl p-3.5 text-xs z-40 space-y-2.5">
-                <div className="flex items-center justify-between border-b border-paper-100 dark:border-slate-800 pb-2">
-                  <span className="font-semibold text-ink-900 dark:text-slate-100">
+              <div className="absolute right-0 top-full mt-2 w-80 rounded-2xl bg-surface-elevated border border-line-strong shadow-popover p-4 text-xs z-40 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-line-subtle pb-2">
+                  <span className="font-semibold text-ink-900">
                     Token 消耗与执行明细
                   </span>
                   {usageStats && (
-                    <span className="font-mono text-[10.5px] text-ink-400 dark:text-slate-400">
+                    <span className="font-mono pp-tabular text-[10.5px] text-ink-400">
                       解析 {usageStats.duration_sec.toFixed(1)}s
                     </span>
                   )}
@@ -477,9 +482,9 @@ export function TopBar({
                 {usageStats && (
                   <div className="space-y-1.5 text-[11.5px]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-ink-500 dark:text-slate-400">解析模型</span>
+                      <span className="text-ink-500">解析模型</span>
                       <span
-                        className="font-mono text-ink-900 dark:text-slate-100 truncate max-w-[175px]"
+                        className="font-mono text-ink-900 truncate max-w-[175px]"
                         title={usageStats.model}
                       >
                         {usageStats.model || usageStats.provider}
@@ -488,27 +493,27 @@ export function TopBar({
 
                     {(usageStats.requested_reasoning_effort ||
                       usageStats.actual_reasoning_effort) && (
-                      <div className="rounded-lg bg-paper-50 dark:bg-slate-800/80 border border-paper-200/80 dark:border-slate-700/80 px-2.5 py-2 space-y-1">
+                      <div className="rounded-xl bg-surface-subtle/75 border border-line-subtle px-2.5 py-2 space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-ink-500 dark:text-slate-400">请求思考强度</span>
-                          <span className="font-medium text-ink-800 dark:text-slate-200">
+                          <span className="text-ink-500">请求思考强度</span>
+                          <span className="font-medium text-ink-800">
                             {formatEffortZh(usageStats.requested_reasoning_effort)}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-ink-500 dark:text-slate-400">实际生效强度</span>
+                          <span className="text-ink-500">实际生效强度</span>
                           <span
                             className={`font-semibold ${
                               isReasoningDegraded
                                 ? 'text-amber-700 dark:text-amber-300'
-                                : 'text-emerald-700 dark:text-emerald-300'
+                                : 'text-teal-700 dark:text-teal-300'
                             }`}
                           >
                             {formatEffortZh(usageStats.actual_reasoning_effort)}
                           </span>
                         </div>
                         {usageStats.reasoning_fallback_reason && (
-                          <p className="text-[11px] leading-relaxed pt-1 border-t border-paper-200/70 dark:border-slate-700 text-amber-800 dark:text-amber-200">
+                          <p className="text-[11px] leading-relaxed pt-1 border-t border-line-subtle text-amber-800 dark:text-amber-200">
                             {usageStats.reasoning_fallback_reason}
                           </p>
                         )}
@@ -516,29 +521,29 @@ export function TopBar({
                     )}
 
                     <div className="flex items-center justify-between">
-                      <span className="text-ink-500 dark:text-slate-400">解析输入 Token</span>
-                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                      <span className="text-ink-500">解析输入 Token</span>
+                      <span className="font-mono pp-tabular text-ink-800">
                         {usageStats.prompt_tokens.toLocaleString()}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-ink-500 dark:text-slate-400">解析输出 Token</span>
-                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                      <span className="text-ink-500">解析输出 Token</span>
+                      <span className="font-mono pp-tabular text-ink-800">
                         {usageStats.completion_tokens.toLocaleString()}
                       </span>
                     </div>
                     {usageStats.reasoning_tokens > 0 && (
                       <div className="flex items-center justify-between">
-                        <span className="text-ink-500 dark:text-slate-400">深度思考 Token</span>
-                        <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                        <span className="text-ink-500">深度思考 Token</span>
+                        <span className="font-mono pp-tabular text-accent-ink">
                           {usageStats.reasoning_tokens.toLocaleString()}
                         </span>
                       </div>
                     )}
                     {usageStats.cached_tokens > 0 && (
                       <div className="flex items-center justify-between">
-                        <span className="text-ink-500 dark:text-slate-400">缓存命中 Token</span>
-                        <span className="font-mono text-emerald-700 dark:text-emerald-300">
+                        <span className="text-ink-500">缓存命中 Token</span>
+                        <span className="font-mono pp-tabular text-teal-700 dark:text-teal-300">
                           {usageStats.cached_tokens.toLocaleString()}
                         </span>
                       </div>
@@ -547,20 +552,20 @@ export function TopBar({
                 )}
 
                 {hasInteractionUsage && interactionUsage && (
-                  <div className="rounded-lg bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 px-2.5 py-2 space-y-1 text-[11.5px]">
+                  <div className="rounded-xl bg-accent-soft/75 border border-accent-border px-2.5 py-2 space-y-1 text-[11.5px]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                      <span className="font-semibold text-accent-ink">
                         追问 / 划词 / 纠错消耗
                       </span>
-                      <span className="text-[10.5px] text-indigo-700 dark:text-indigo-300">
+                      <span className="text-[10.5px] text-accent-ink/85">
                         {interactionBreakdownLabel}
                       </span>
                     </div>
                     {interactionUsage.last_model && (
                       <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-ink-500 dark:text-slate-400">最近模型</span>
+                        <span className="text-ink-500">最近模型</span>
                         <span
-                          className="font-mono text-ink-800 dark:text-slate-200 truncate max-w-[160px]"
+                          className="font-mono text-ink-800 truncate max-w-[160px]"
                           title={interactionUsage.last_model}
                         >
                           {interactionUsage.last_model}
@@ -568,48 +573,48 @@ export function TopBar({
                       </div>
                     )}
                     <div className="flex items-center justify-between">
-                      <span className="text-ink-500 dark:text-slate-400">交互输入 Token</span>
-                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                      <span className="text-ink-500">交互输入 Token</span>
+                      <span className="font-mono pp-tabular text-ink-800">
                         {interactionUsage.prompt_tokens.toLocaleString()}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-ink-500 dark:text-slate-400">交互输出 Token</span>
-                      <span className="font-mono text-ink-800 dark:text-slate-200">
+                      <span className="text-ink-500">交互输出 Token</span>
+                      <span className="font-mono pp-tabular text-ink-800">
                         {interactionUsage.completion_tokens.toLocaleString()}
                       </span>
                     </div>
                     {interactionUsage.reasoning_tokens > 0 && (
                       <div className="flex items-center justify-between">
-                        <span className="text-ink-500 dark:text-slate-400">交互思考 Token</span>
-                        <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                        <span className="text-ink-500">交互思考 Token</span>
+                        <span className="font-mono pp-tabular text-accent-ink">
                           {interactionUsage.reasoning_tokens.toLocaleString()}
                         </span>
                       </div>
                     )}
-                    <div className="flex items-center justify-between pt-1 border-t border-indigo-200/60 dark:border-indigo-500/25 font-medium">
-                      <span className="text-indigo-900 dark:text-indigo-200">交互小计</span>
-                      <span className="font-mono text-indigo-900 dark:text-indigo-100">
+                    <div className="flex items-center justify-between pt-1 border-t border-accent-border/70 font-medium">
+                      <span className="text-accent-ink">交互小计</span>
+                      <span className="font-mono pp-tabular text-accent-ink">
                         {interactionUsage.total_tokens.toLocaleString()}
                       </span>
                     </div>
                   </div>
                 )}
 
-                <div className="flex items-center justify-between pt-1.5 border-t border-paper-200 dark:border-slate-800 font-semibold text-[12px]">
-                  <span className="text-ink-800 dark:text-slate-100">当前论文累计总计 Token</span>
-                  <span className="font-mono text-ink-900 dark:text-white">
+                <div className="flex items-center justify-between pt-1.5 border-t border-line-subtle font-semibold text-[12px]">
+                  <span className="text-ink-800">当前论文累计总计 Token</span>
+                  <span className="font-mono pp-tabular text-ink-900">
                     {combinedTotalTokens.toLocaleString()}
                   </span>
                 </div>
 
                 {actualSpent && paper && actualSpent.paperId === paper.id && (
-                  <div className="rounded-lg bg-emerald-50/85 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30 px-2.5 py-2 space-y-0.5">
+                  <div className="rounded-xl bg-teal-50/85 dark:bg-teal-500/15 border border-teal-200/80 dark:border-teal-500/30 px-2.5 py-2 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-emerald-900 dark:text-emerald-200 font-medium">
+                      <span className="text-teal-900 dark:text-teal-200 font-medium">
                         本次余额实扣
                       </span>
-                      <span className="font-mono font-semibold text-emerald-950 dark:text-emerald-100">
+                      <span className="font-mono pp-tabular font-semibold text-teal-950 dark:text-teal-100">
                         {formatCurrencySymbol(actualSpent.currency)}
                         {actualSpent.amount < 0.01
                           ? actualSpent.amount.toFixed(4)
@@ -617,14 +622,14 @@ export function TopBar({
                         {actualSpent.currency}
                       </span>
                     </div>
-                    <p className="text-[10px] text-emerald-700/85 dark:text-emerald-300/80">
+                    <p className="text-[10px] text-teal-700/85 dark:text-teal-300/80">
                       按解析前后接口实时余额差值精确计算
                     </p>
                   </div>
                 )}
 
                 <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <p className="text-[10.5px] text-ink-400 dark:text-slate-400 leading-relaxed flex-1">
+                  <p className="text-[10.5px] text-ink-400 leading-relaxed flex-1">
                     {hasInteractionUsage
                       ? '已自动累计解析、追问、划词与纠错消耗。'
                       : usageStats?.pricing_note || '仅展示接口返回的精确 Token 统计。'}
@@ -636,7 +641,7 @@ export function TopBar({
                         setUsageOpen(false);
                         onOpenUsageSettings();
                       }}
-                      className="text-[10.5px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+                      className="text-[10.5px] font-medium text-accent-ink hover:underline shrink-0 cursor-pointer"
                     >
                       设置中心 →
                     </button>
@@ -654,7 +659,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-paper-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-ink-700 dark:text-slate-200 hover:bg-paper-100 dark:hover:bg-slate-700 transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-line-subtle bg-surface-subtle/50 text-ink-700 hover:bg-surface-subtle hover:border-line-strong hover:text-ink-900 transition-colors cursor-pointer"
           title={`设置中心（${providerPreset.name}${
             settings.model ? ` · ${settings.model}` : ''
           }${
@@ -664,9 +669,9 @@ export function TopBar({
           }）`}
         >
           {settings.provider === 'gemini' ? (
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
           ) : (
-            <Settings2 className="w-3.5 h-3.5 text-ink-500 dark:text-slate-400 shrink-0" />
+            <Settings2 className="w-3.5 h-3.5 text-ink-500 shrink-0" aria-hidden="true" />
           )}
           <span className="hidden 2xl:inline max-w-[160px] truncate">
             {formatProviderModelLabel(settings)}

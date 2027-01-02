@@ -35,9 +35,9 @@ export function ThemeToggle({
         onClick={() => onChange(next.value)}
         title={`当前主题：${current.label}（点击切换为${next.label}）`}
         aria-label={`当前主题：${current.label}，点击切换为${next.label}`}
-        className="inline-flex items-center justify-center p-1.5 rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-800 text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-700 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors shrink-0"
+        className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-ink-500 hover:text-ink-900 hover:bg-surface-subtle transition-colors shrink-0 cursor-pointer"
       >
-        <Icon className="w-3.5 h-3.5 shrink-0" />
+        <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
       </button>
     );
   }
@@ -46,7 +46,7 @@ export function ThemeToggle({
     <div
       role="radiogroup"
       aria-label="颜色主题"
-      className="inline-flex items-center rounded-lg border border-paper-200 dark:border-slate-700 bg-paper-100/85 dark:bg-slate-800/90 p-0.5"
+      className="inline-flex items-center rounded-lg border border-line-subtle bg-surface-subtle p-0.5"
     >
       {OPTIONS.map((opt) => {
         const Icon = opt.icon;
@@ -59,15 +59,15 @@ export function ThemeToggle({
             aria-checked={active}
             onClick={() => onChange(opt.value)}
             title={`主题：${opt.label}`}
-            className={`inline-flex items-center justify-center gap-1 rounded-md transition-all ${
-              showLabels ? 'px-2.5 py-1 text-xs font-medium' : 'px-1.5 py-1 text-[11px]'
+            className={`inline-flex items-center justify-center gap-1.5 rounded-md transition-all cursor-pointer ${
+              showLabels ? 'px-2.5 py-1 text-xs font-medium' : 'px-2 py-1 text-[11px]'
             } ${
               active
-                ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-sm'
-                : 'text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-200'
+                ? 'bg-surface-panel text-accent-ink shadow-card font-semibold'
+                : 'text-ink-500 hover:text-ink-900'
             }`}
           >
-            <Icon className="w-3.5 h-3.5 shrink-0" />
+            <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             {showLabels && <span>{opt.label}</span>}
           </button>
         );

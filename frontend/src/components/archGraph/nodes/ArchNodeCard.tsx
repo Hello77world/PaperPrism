@@ -45,14 +45,14 @@ export const ArchNodeCard = memo(function ArchNodeCard({ data }: NodeProps<ArchF
     .join('\n');
 
   const ringClass = isSelected
-    ? 'border-indigo-500 dark:border-indigo-400 ring-[3px] ring-indigo-500/25 dark:ring-indigo-400/30 shadow-lg'
+    ? 'border-accent ring-[3px] ring-accent/25 shadow-card-hover'
     : isHighlighted
-      ? 'border-amber-500 dark:border-amber-400 ring-[3px] ring-amber-400/35 shadow-lg'
+      ? 'border-amber-500 dark:border-amber-400 ring-[3px] ring-amber-400/35 shadow-card-hover'
       : traceRole === 'upstream'
         ? 'border-sky-400 dark:border-sky-400/80 ring-2 ring-sky-400/25 shadow-md'
         : traceRole === 'downstream'
           ? 'border-teal-400 dark:border-teal-400/80 ring-2 ring-teal-400/25 shadow-md'
-          : `${style.cardSurface} hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-400/80`;
+          : `${style.cardSurface} hover:shadow-card-hover hover:border-accent-border`;
 
   return (
     <div
@@ -125,7 +125,7 @@ export const ArchNodeCard = memo(function ArchNodeCard({ data }: NodeProps<ArchF
             )}
             {formulaPill && traceRole === 'none' && (
               <span
-                className="px-1.5 py-0.5 rounded bg-paper-100/90 dark:bg-slate-800 text-ink-500 dark:text-slate-400 font-mono text-[9.5px] whitespace-nowrap"
+                className="px-1.5 py-0.5 rounded bg-surface-subtle text-ink-500 font-mono text-[9.5px] whitespace-nowrap"
                 title={archNode.formula_ref ?? undefined}
               >
                 fx
@@ -136,10 +136,10 @@ export const ArchNodeCard = memo(function ArchNodeCard({ data }: NodeProps<ArchF
 
         {/* Primary Title */}
         <div
-          className={`text-[13.5px] leading-[1.35] line-clamp-2 break-words ${
+          className={`text-[13.5px] leading-[1.38] line-clamp-2 break-words ${
             tier === 'primary'
-              ? 'font-semibold text-ink-900 dark:text-slate-100'
-              : 'font-medium text-ink-800 dark:text-slate-200'
+              ? 'font-semibold text-ink-900'
+              : 'font-medium text-ink-800'
           }`}
         >
           <MathText text={archNode.label} />
@@ -147,7 +147,7 @@ export const ArchNodeCard = memo(function ArchNodeCard({ data }: NodeProps<ArchF
 
         {/* Single-line core role summary */}
         {oneLineRole && (
-          <p className="text-[11.5px] leading-snug text-ink-500 dark:text-slate-400 line-clamp-1 break-words">
+          <p className="text-[11.5px] leading-snug text-ink-500 line-clamp-1 break-words">
             <MathText text={oneLineRole} />
           </p>
         )}

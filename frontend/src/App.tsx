@@ -1634,7 +1634,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden flex flex-col bg-paper-50 dark:bg-slate-950 text-ink-900 dark:text-slate-100">
+    <div className="relative h-screen w-screen overflow-hidden flex flex-col bg-surface-canvas text-ink-900">
       <ContextMenu
         onExplainPdfSelection={activePaperDetail ? handleContextExplainPdf : undefined}
         onNotify={showWorkbenchToast}
@@ -1642,15 +1642,15 @@ export default function App() {
 
       {/* Full-Window Drop Overlay on Home View */}
       {windowFileDragOver && !activePaperDetail && (
-        <div className="fixed inset-0 z-50 bg-indigo-950/35 dark:bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
-          <div className="rounded-2xl border-2 border-dashed border-indigo-400 dark:border-indigo-400 bg-white/95 dark:bg-slate-900/95 px-10 py-8 shadow-2xl text-center space-y-2.5 max-w-md">
-            <div className="mx-auto w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-500/40 flex items-center justify-center text-indigo-600 dark:text-indigo-300">
-              <FileUp className="w-6 h-6" />
+        <div className="fixed inset-0 z-50 bg-ink-900/35 dark:bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
+          <div className="rounded-2xl border-2 border-dashed border-accent bg-surface-elevated/95 px-10 py-8 shadow-popover text-center space-y-2.5 max-w-md">
+            <div className="mx-auto w-12 h-12 rounded-2xl bg-accent-soft border border-accent-border flex items-center justify-center text-accent">
+              <FileUp className="w-6 h-6" aria-hidden="true" />
             </div>
-            <p className="text-base font-semibold text-ink-900 dark:text-slate-100">
+            <p className="text-base font-serif font-semibold text-ink-900">
               松开鼠标即可导入 PDF 论文（支持一次拖入多篇）
             </p>
-            <p className="text-xs text-ink-500 dark:text-slate-400">
+            <p className="text-xs text-ink-500 leading-relaxed">
               单篇将自动打开并按「
               {DOMAIN_PRESET_OPTIONS.find((d) => d.id === domainPreset)?.shortLabel || '自动识别'}
               {importSurveyMode ? ' · 综述模式' : ''}
@@ -1894,27 +1894,27 @@ export default function App() {
                   onMouseDown={handlePdfSplitterMouseDown}
                   onDoubleClick={resetPdfWidth}
                   title="左右拖动调节 PDF 宽度（双击恢复默认）"
-                  className="w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30"
+                  className="w-[5px] shrink-0 cursor-col-resize relative group flex items-center justify-center transition-colors bg-line-subtle/80 hover:bg-accent-soft"
                 >
                   <div
                     data-splitter-bar=""
-                    className="w-[2px] h-full transition-colors bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400"
+                    className="w-[1px] h-full transition-colors bg-line-strong/70 group-hover:w-[2px] group-hover:bg-accent"
                   />
-                  <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
+                  <div className="pointer-events-none absolute w-1 h-8 rounded-full bg-line-strong opacity-60 group-hover:opacity-100 group-hover:bg-accent transition-all" />
                 </div>
               )}
 
               {/* Middle Pane: Compact Tab Switcher (结构化精读 | 论文追问 | 批注笔记) */}
-              <div className="flex-1 min-w-[280px] h-full flex flex-col overflow-hidden">
-                <div className="h-9 shrink-0 px-3 bg-white/95 dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex-1 min-w-[280px] h-full flex flex-col overflow-hidden bg-surface-panel">
+                <div className="h-10 shrink-0 px-3 bg-surface-panel border-b border-line-subtle flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <button
                       type="button"
                       onClick={() => setPdfCollapsed((v) => !v)}
-                      className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11.5px] font-medium transition-colors shrink-0 ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] font-medium transition-colors shrink-0 cursor-pointer ${
                         pdfCollapsed
-                          ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-300 dark:border-indigo-500/45 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 shadow-sm'
-                          : 'bg-white dark:bg-slate-800/80 border-paper-200 dark:border-slate-700 text-ink-600 dark:text-slate-300 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800'
+                          ? 'bg-accent-soft border-accent-border text-accent-ink hover:bg-accent hover:text-accent-fg hover:border-accent shadow-card'
+                          : 'border-transparent text-ink-600 hover:text-ink-900 hover:bg-surface-subtle'
                       }`}
                       title={
                         pdfCollapsed
@@ -1924,12 +1924,12 @@ export default function App() {
                     >
                       {pdfCollapsed ? (
                         <>
-                          <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
+                          <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           <span>展开 PDF</span>
                         </>
                       ) : (
                         <>
-                          <PanelLeftClose className="w-3.5 h-3.5 shrink-0" />
+                          <PanelLeftClose className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           <span className="hidden sm:inline">隐藏 PDF</span>
                         </>
                       )}
@@ -1938,20 +1938,20 @@ export default function App() {
                     <div
                       role="tablist"
                       aria-label="分析视图切换"
-                      className="inline-flex items-center rounded-lg bg-paper-100/90 dark:bg-slate-800/90 p-0.5 border border-paper-200/80 dark:border-slate-700"
+                      className="inline-flex items-center rounded-lg bg-surface-subtle p-0.5 border border-line-subtle"
                     >
                       <button
                         type="button"
                         role="tab"
                         aria-selected={rightPaneTab === 'reading'}
                         onClick={() => setRightPaneTab('reading')}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all cursor-pointer ${
                           rightPaneTab === 'reading'
-                            ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                            : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                            ? 'bg-surface-panel text-accent-ink shadow-card font-semibold'
+                            : 'text-ink-600 hover:text-ink-900'
                         }`}
                       >
-                        <LayoutPanelTop className="w-3.5 h-3.5" />
+                        <LayoutPanelTop className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>结构化精读</span>
                       </button>
                       <button
@@ -1959,13 +1959,13 @@ export default function App() {
                         role="tab"
                         aria-selected={rightPaneTab === 'chat'}
                         onClick={() => setRightPaneTab('chat')}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all cursor-pointer ${
                           rightPaneTab === 'chat'
-                            ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                            : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                            ? 'bg-surface-panel text-accent-ink shadow-card font-semibold'
+                            : 'text-ink-600 hover:text-ink-900'
                         }`}
                       >
-                        <MessageSquareText className="w-3.5 h-3.5" />
+                        <MessageSquareText className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>论文追问</span>
                       </button>
                       <button
@@ -1973,16 +1973,16 @@ export default function App() {
                         role="tab"
                         aria-selected={rightPaneTab === 'annotations'}
                         onClick={() => setRightPaneTab('annotations')}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-all cursor-pointer ${
                           rightPaneTab === 'annotations'
-                            ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                            : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                            ? 'bg-surface-panel text-accent-ink shadow-card font-semibold'
+                            : 'text-ink-600 hover:text-ink-900'
                         }`}
                       >
-                        <StickyNote className="w-3.5 h-3.5" />
+                        <StickyNote className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>批注笔记</span>
                         {annotations.length > 0 && (
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 leading-none rounded-full bg-indigo-100/90 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200">
+                          <span className="font-mono pp-tabular text-[10px] px-1.5 py-0.5 leading-none rounded-full bg-accent-soft text-accent-ink">
                             {annotations.length}
                           </span>
                         )}
@@ -1992,7 +1992,7 @@ export default function App() {
 
                   {activePaperDetail.paper.is_scanned && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/35 shrink-0">
-                      <ScanEye className="w-3 h-3" />
+                      <ScanEye className="w-3 h-3" aria-hidden="true" />
                       <span>扫描版 · 视觉直读</span>
                     </span>
                   )}
@@ -2094,10 +2094,10 @@ export default function App() {
                         data-splitter="graph"
                         onMouseDown={handleResizeMouseDown}
                         onDoubleClick={resetGraphRatio}
-                        className="h-2 shrink-0 bg-paper-100 dark:bg-slate-800/95 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border-y border-paper-200 dark:border-slate-700 cursor-row-resize flex items-center justify-center transition-colors group"
+                        className="h-2 shrink-0 bg-surface-subtle/80 hover:bg-accent-soft border-y border-line-subtle cursor-row-resize flex items-center justify-center transition-colors group"
                         title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
                       >
-                        <GripHorizontal className="w-4 h-3 text-ink-400 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-300" />
+                        <GripHorizontal className="w-4 h-3 text-ink-400 group-hover:text-accent transition-colors" aria-hidden="true" />
                       </div>
                     )}
 
@@ -2219,20 +2219,20 @@ export default function App() {
                   onMouseDown={handleDrawerSplitterMouseDown}
                   onDoubleClick={resetTermDrawerWidth}
                   title="左右拖动调节术语抽屉宽度（双击恢复默认）"
-                  className="w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30"
+                  className="w-[5px] shrink-0 cursor-col-resize relative group flex items-center justify-center transition-colors bg-line-subtle/80 hover:bg-accent-soft"
                 >
                   <div
                     data-splitter-bar=""
-                    className="w-[2px] h-full transition-colors bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400"
+                    className="w-[1px] h-full transition-colors bg-line-strong/70 group-hover:w-[2px] group-hover:bg-accent"
                   />
-                  <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
+                  <div className="pointer-events-none absolute w-1 h-8 rounded-full bg-line-strong opacity-60 group-hover:opacity-100 group-hover:bg-accent transition-all" />
                 </div>
 
                 <Suspense
                   fallback={
                     <div
                       style={{ width: `var(--pp-drawer-width, ${termDrawerWidth}px)` }}
-                      className="shrink-0 h-full bg-white dark:bg-slate-900 border-l border-paper-200 dark:border-slate-800"
+                      className="shrink-0 h-full bg-surface-panel border-l border-line-subtle"
                     >
                       <WorkbenchPaneSkeleton label="正在加载术语与符号抽屉..." />
                     </div>

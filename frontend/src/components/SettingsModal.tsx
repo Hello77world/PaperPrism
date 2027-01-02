@@ -680,44 +680,49 @@ export function SettingsModal({
 
   return (
     /* Backdrop intentionally has NO onClick so accidental outside clicks never close SettingsModal */
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 dark:bg-black/65 backdrop-blur-[2px] p-4">
-      <div className="relative w-full max-w-[700px] h-[min(720px,86vh)] rounded-2xl bg-paper-50 dark:bg-slate-900 border border-paper-200 dark:border-slate-700/90 shadow-2xl overflow-hidden flex flex-col">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 dark:bg-black/70 backdrop-blur-[2px] p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-modal-title"
+    >
+      <div className="relative w-full max-w-[700px] h-[min(720px,86vh)] rounded-2xl bg-surface-canvas border border-line-strong shadow-popover overflow-hidden flex flex-col">
         {/* Header + 4-Tab Switcher (Pinned) */}
-        <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-paper-200 dark:border-slate-800">
+        <div className="shrink-0 bg-surface-panel border-b border-line-subtle">
           <div className="flex items-center justify-between px-6 pt-4 pb-3">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-700 dark:text-indigo-300">
+              <div className="w-8 h-8 rounded-xl bg-accent-soft border border-accent-border flex items-center justify-center text-accent">
                 {activeTab === 'reading' ? (
-                  <SlidersHorizontal className="w-4 h-4" />
+                  <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
                 ) : activeTab === 'graph' ? (
-                  <GitBranch className="w-4 h-4" />
+                  <GitBranch className="w-4 h-4" aria-hidden="true" />
                 ) : activeTab === 'usage' ? (
-                  <Coins className="w-4 h-4" />
+                  <Coins className="w-4 h-4" aria-hidden="true" />
                 ) : (
-                  <KeyRound className="w-4 h-4" />
+                  <KeyRound className="w-4 h-4" aria-hidden="true" />
                 )}
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h2 className="text-base font-semibold text-ink-900 dark:text-slate-100">
+                  <h2 id="settings-modal-title" className="font-serif text-[17px] font-semibold text-ink-900">
                     设置中心
                   </h2>
                   {isDirty && (
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-500/30 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
+                    <span className="px-2 py-0.5 rounded-full bg-accent-soft border border-accent-border text-[10.5px] font-medium text-accent-ink">
                       模型配置未保存
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-ink-500 dark:text-slate-400">{tabSubtitle}</p>
+                <p className="text-xs text-ink-500">{tabSubtitle}</p>
               </div>
             </div>
             <button
               type="button"
               onClick={handleRequestClose}
-              className="p-1.5 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-ink-400 hover:text-ink-900 hover:bg-surface-subtle transition-colors cursor-pointer"
               aria-label="关闭设置"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -725,20 +730,20 @@ export function SettingsModal({
             <div
               role="tablist"
               aria-label="设置分类"
-              className="inline-flex items-center rounded-xl bg-paper-100 dark:bg-slate-800/90 p-1 border border-paper-200/80 dark:border-slate-700 gap-0.5"
+              className="inline-flex items-center rounded-xl bg-surface-subtle p-1 border border-line-subtle gap-0.5"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'model'}
                 onClick={() => setActiveTab('model')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                   activeTab === 'model'
-                    ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                    : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                    ? 'bg-surface-panel text-accent-ink shadow-card font-semibold'
+                    : 'text-ink-600 hover:text-ink-900'
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" />
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>模型与 API</span>
               </button>
               <button
@@ -746,13 +751,13 @@ export function SettingsModal({
                 role="tab"
                 aria-selected={activeTab === 'reading'}
                 onClick={() => setActiveTab('reading')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                   activeTab === 'reading'
-                    ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
-                    : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                    ? 'bg-surface-panel text-accent-ink shadow-card font-semibold'
+                    : 'text-ink-600 hover:text-ink-900'
                 }`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>阅读与解析</span>
               </button>
               {graphSettings && onChangeGraphSettings && (

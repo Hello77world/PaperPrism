@@ -56,25 +56,25 @@ export function DeletePaperModal({
       aria-labelledby="delete-paper-modal-title"
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-paper-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+        className="w-full max-w-md rounded-2xl bg-surface-panel border border-line-strong shadow-popover overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/35 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
-              <AlertTriangle className="w-5 h-5" />
+              <AlertTriangle className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <h3
                 id="delete-paper-modal-title"
-                className="text-sm font-semibold text-ink-900 dark:text-slate-100"
+                className="font-serif text-[15px] font-semibold text-ink-900"
               >
                 确认删除这篇论文？
               </h3>
-              <p className="text-xs text-ink-500 dark:text-slate-400 mt-1 leading-relaxed">
+              <p className="text-xs text-ink-500 mt-1 leading-relaxed">
                 删除后不可恢复，该论文的
-                <span className="font-medium text-ink-700 dark:text-slate-200">
+                <span className="font-medium text-ink-800">
                   全部解析结果（方法图谱、创新核验、术语表）与所有追问对话历史
                 </span>
                 将被永久清除。
@@ -85,16 +85,16 @@ export function DeletePaperModal({
             type="button"
             onClick={onCancel}
             disabled={deleting}
-            className="p-1 rounded-lg text-ink-400 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-paper-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+            className="p-1 rounded-lg text-ink-400 hover:text-ink-900 hover:bg-surface-subtle disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
             aria-label="关闭确认弹窗"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         {/* Target Paper Summary Card */}
         <div className="px-5 pb-4 space-y-3">
-          <div className="rounded-xl bg-paper-50 dark:bg-slate-800/80 border border-paper-200 dark:border-slate-700 px-3.5 py-3 space-y-2">
+          <div className="rounded-xl bg-surface-canvas border border-line-subtle px-3.5 py-3 space-y-2">
             <div className="flex items-start gap-2.5 min-w-0">
               <FileText className="w-4 h-4 text-ink-400 dark:text-slate-400 shrink-0 mt-0.5" />
               <div className="min-w-0 flex-1">
