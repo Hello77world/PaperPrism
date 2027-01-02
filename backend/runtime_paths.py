@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
+from functools import lru_cache
 from pathlib import Path
 
 APP_DIR_NAME = "PaperPrism"
@@ -10,6 +12,8 @@ LEGACY_APP_DIR_NAME = "PaperLens"
 PORTABLE_FLAG_NAME = "portable.flag"
 STANDALONE_FLAG_NAME = "standalone.flag"
 PORTABLE_DATA_DIR_NAME = ".paperprism_user_data"
+PACKAGING_MANIFEST_NAME = "packaging_manifest.json"
+DEFAULT_APP_VERSION = "1.4.1"
 
 _MIGRATION_LOCK = threading.Lock()
 _MIGRATION_CHECKED = False
@@ -60,6 +64,25 @@ def get_frontend_dist_dir() -> Path:
 def get_assets_dir() -> Path:
     """Return the read-only static assets directory."""
     return get_app_root() / "assets"
+
+
+@lru_cache(maxsize=1)
+def get_app_version() -> str:
+    """Read the canonical application version from ``packaging_manifest.json``."""
+    candidates = (
+        get_app_root() / PACKAGING_MANIFEST_NAME,
+        get_executable_dir() / PACKAGING_MANIFEST_NAME,
+    )
+    for manifest_path in candidates:
+        try:
+            if manifest_path.is_file():
+                payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+                version = str(payload.get("version") or "").strip()
+                if version:
+                    return version
+        except Exception:
+            continue
+    return DEFAULT_APP_VERSION
 
 
 def _get_explicit_env_data_dir() -> Path | None:

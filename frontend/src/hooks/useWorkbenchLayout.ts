@@ -13,7 +13,81 @@ const DEFAULT_PDF_WIDTH_PCT = 43;
 const DEFAULT_DRAWER_WIDTH_PX = 310;
 const DEFAULT_GRAPH_RATIO = 64;
 
+export const PANE_RESIZE_CLASS = 'pp-pane-resizing';
+export const PANE_RESIZE_SPLITTER_ATTR = 'data-resizing-splitter';
+export const PANE_RESIZE_END_EVENT = 'paperprism:pane-resize-end';
+
 export type ActiveSplitter = 'pdf' | 'drawer' | 'graph' | null;
+
+export function isPaneResizing(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.documentElement.classList.contains(PANE_RESIZE_CLASS)
+  );
+}
+
+export function clampPdfWidthPct(rawPct: number, containerWidth: number): number {
+  let minPct = 22;
+  let maxPct = 68;
+  if (containerWidth > 0) {
+    const computedMin = Math.max(22, (240 / containerWidth) * 100);
+    const computedMax = Math.min(68, ((containerWidth - 280 - 6) / containerWidth) * 100);
+    if (computedMax >= computedMin) {
+      minPct = computedMin;
+      maxPct = computedMax;
+    }
+  }
+  return Number(Math.min(maxPct, Math.max(minPct, rawPct)).toFixed(2));
+}
+
+export function clampDrawerWidthPx(rawWidth: number, workbenchWidth: number): number {
+  const maxPx =
+    workbenchWidth > 0 ? Math.min(520, Math.max(240, workbenchWidth - 360)) : 520;
+  return Math.round(Math.min(maxPx, Math.max(240, rawWidth)));
+}
+
+export function clampGraphRatioPct(rawRatio: number, containerHeight: number): number {
+  let minPct = 35;
+  let maxPct = 82;
+  if (containerHeight > 0) {
+    const computedMin = Math.max(28, (180 / containerHeight) * 100);
+    const computedMax = Math.min(84, ((containerHeight - 88) / containerHeight) * 100);
+    if (computedMax >= computedMin) {
+      minPct = computedMin;
+      maxPct = computedMax;
+    }
+  }
+  return Number(Math.min(maxPct, Math.max(minPct, rawRatio)).toFixed(2));
+}
+
+function applyLayoutCssVars(
+  el: HTMLElement | null,
+  pdfWidthPct: number,
+  drawerWidthPx: number,
+  graphRatio: number
+): void {
+  if (!el) return;
+  el.style.setProperty('--pp-pdf-width', `${pdfWidthPct}%`);
+  el.style.setProperty('--pp-drawer-width', `${drawerWidthPx}px`);
+  el.style.setProperty('--pp-graph-ratio', `${graphRatio}%`);
+}
+
+function setGlobalResizingState(splitter: ActiveSplitter): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (splitter) {
+    root.classList.add(PANE_RESIZE_CLASS);
+    root.setAttribute(PANE_RESIZE_SPLITTER_ATTR, splitter);
+  } else {
+    root.classList.remove(PANE_RESIZE_CLASS);
+    root.removeAttribute(PANE_RESIZE_SPLITTER_ATTR);
+  }
+}
+
+function emitPaneResizeEnd(splitter: Exclude<ActiveSplitter, null>): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(PANE_RESIZE_END_EVENT, { detail: { splitter } }));
+}
 
 function loadBoolPref(key: string, legacyKey: string, defaultVal = false): boolean {
   try {
@@ -82,7 +156,6 @@ export function useWorkbenchLayout() {
   const initialLayout = useMemo(() => loadLayoutPrefs(), []);
   const [pdfWidthPct, setPdfWidthPct] = useState<number>(initialLayout.pdfWidthPct);
   const [termDrawerWidth, setTermDrawerWidth] = useState<number>(initialLayout.drawerWidth);
-  const [activeSplitter, setActiveSplitter] = useState<ActiveSplitter>(null);
 
   const pdfCollapsedRef = useRef(pdfCollapsed);
   pdfCollapsedRef.current = pdfCollapsed;
@@ -93,9 +166,28 @@ export function useWorkbenchLayout() {
   const graphRatioRef = useRef(graphRatio);
   graphRatioRef.current = graphRatio;
 
+  const workbenchRef = useRef<HTMLDivElement | null>(null);
   const mainColumnsRef = useRef<HTMLDivElement | null>(null);
   const rightColRef = useRef<HTMLDivElement | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
+
+  const setWorkbenchEl = useCallback((el: HTMLDivElement | null) => {
+    workbenchRef.current = el;
+    if (el) {
+      applyLayoutCssVars(
+        el,
+        pdfWidthPctRef.current,
+        termDrawerWidthRef.current,
+        graphRatioRef.current
+      );
+    }
+  }, []);
+
+  // Keep CSS custom properties synchronized when React state changes (e.g. double-click reset)
+  useEffect(() => {
+    if (isPaneResizing()) return;
+    applyLayoutCssVars(workbenchRef.current, pdfWidthPct, termDrawerWidth, graphRatio);
+  }, [pdfWidthPct, termDrawerWidth, graphRatio]);
 
   // Persist pdfCollapsed (#8.2)
   useEffect(() => {
@@ -116,43 +208,57 @@ export function useWorkbenchLayout() {
   }, []);
 
   const resetPdfWidth = useCallback(() => {
+    pdfWidthPctRef.current = DEFAULT_PDF_WIDTH_PCT;
+    workbenchRef.current?.style.setProperty('--pp-pdf-width', `${DEFAULT_PDF_WIDTH_PCT}%`);
     setPdfWidthPct(DEFAULT_PDF_WIDTH_PCT);
     saveLayoutPrefs(DEFAULT_PDF_WIDTH_PCT, termDrawerWidthRef.current);
+    emitPaneResizeEnd('pdf');
   }, []);
 
   const resetTermDrawerWidth = useCallback(() => {
+    termDrawerWidthRef.current = DEFAULT_DRAWER_WIDTH_PX;
+    workbenchRef.current?.style.setProperty('--pp-drawer-width', `${DEFAULT_DRAWER_WIDTH_PX}px`);
     setTermDrawerWidth(DEFAULT_DRAWER_WIDTH_PX);
     saveLayoutPrefs(pdfWidthPctRef.current, DEFAULT_DRAWER_WIDTH_PX);
+    emitPaneResizeEnd('drawer');
   }, []);
 
   const resetGraphRatio = useCallback(() => {
+    graphRatioRef.current = DEFAULT_GRAPH_RATIO;
+    workbenchRef.current?.style.setProperty('--pp-graph-ratio', `${DEFAULT_GRAPH_RATIO}%`);
     setGraphRatio(DEFAULT_GRAPH_RATIO);
+    emitPaneResizeEnd('graph');
   }, []);
 
   const handlePdfSplitterMouseDown = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     const container = mainColumnsRef.current;
-    if (!container) return;
+    const workbenchEl = workbenchRef.current;
+    if (!container || !workbenchEl) return;
 
     activeDragCleanupRef.current?.();
 
     const startX = e.clientX;
-    const startPct = pdfWidthPctRef.current;
     const totalWidth = Math.max(container.getBoundingClientRect().width, 400);
+    const startPct = clampPdfWidthPct(pdfWidthPctRef.current, totalWidth);
     let latestPct = startPct;
     let rafId: number | null = null;
 
-    setActiveSplitter('pdf');
+    setGlobalResizingState('pdf');
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'col-resize';
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPct = ((moveEvent.clientX - startX) / totalWidth) * 100;
-      latestPct = Number(Math.min(68, Math.max(22, startPct + deltaPct)).toFixed(2));
+      const nextPct = clampPdfWidthPct(startPct + deltaPct, totalWidth);
+      if (nextPct === latestPct) return;
+      latestPct = nextPct;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          setPdfWidthPct(latestPct);
+          pdfWidthPctRef.current = latestPct;
+          workbenchEl.style.setProperty('--pp-pdf-width', `${latestPct}%`);
         });
       }
     };
@@ -162,10 +268,12 @@ export function useWorkbenchLayout() {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      setGlobalResizingState(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', onMouseUp);
       if (activeDragCleanupRef.current === cleanup) {
         activeDragCleanupRef.current = null;
       }
@@ -173,36 +281,47 @@ export function useWorkbenchLayout() {
 
     const onMouseUp = () => {
       cleanup();
+      pdfWidthPctRef.current = latestPct;
+      workbenchEl.style.setProperty('--pp-pdf-width', `${latestPct}%`);
       setPdfWidthPct(latestPct);
       saveLayoutPrefs(latestPct, termDrawerWidthRef.current);
-      setActiveSplitter(null);
+      emitPaneResizeEnd('pdf');
     };
 
     activeDragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', onMouseUp);
   }, []);
 
   const handleDrawerSplitterMouseDown = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
+    const workbenchEl = workbenchRef.current;
+    if (!workbenchEl) return;
+
     activeDragCleanupRef.current?.();
 
     const startX = e.clientX;
-    const startWidth = termDrawerWidthRef.current;
+    const workbenchWidth = workbenchEl.getBoundingClientRect().width;
+    const startWidth = clampDrawerWidthPx(termDrawerWidthRef.current, workbenchWidth);
     let latestWidth = startWidth;
     let rafId: number | null = null;
 
-    setActiveSplitter('drawer');
+    setGlobalResizingState('drawer');
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'col-resize';
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPx = startX - moveEvent.clientX;
-      latestWidth = Math.round(Math.min(520, Math.max(240, startWidth + deltaPx)));
+      const nextWidth = clampDrawerWidthPx(startWidth + deltaPx, workbenchWidth);
+      if (nextWidth === latestWidth) return;
+      latestWidth = nextWidth;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          setTermDrawerWidth(latestWidth);
+          termDrawerWidthRef.current = latestWidth;
+          workbenchEl.style.setProperty('--pp-drawer-width', `${latestWidth}px`);
         });
       }
     };
@@ -212,10 +331,12 @@ export function useWorkbenchLayout() {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      setGlobalResizingState(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', onMouseUp);
       if (activeDragCleanupRef.current === cleanup) {
         activeDragCleanupRef.current = null;
       }
@@ -223,41 +344,49 @@ export function useWorkbenchLayout() {
 
     const onMouseUp = () => {
       cleanup();
+      termDrawerWidthRef.current = latestWidth;
+      workbenchEl.style.setProperty('--pp-drawer-width', `${latestWidth}px`);
       setTermDrawerWidth(latestWidth);
       saveLayoutPrefs(pdfWidthPctRef.current, latestWidth);
-      setActiveSplitter(null);
+      emitPaneResizeEnd('drawer');
     };
 
     activeDragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', onMouseUp);
   }, []);
 
   const handleResizeMouseDown = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     const container = rightColRef.current;
-    if (!container) return;
+    const workbenchEl = workbenchRef.current;
+    if (!container || !workbenchEl) return;
 
     activeDragCleanupRef.current?.();
 
     const startY = e.clientY;
-    const startRatio = graphRatioRef.current;
     const rect = container.getBoundingClientRect();
     const totalHeight = Math.max(rect.height, 300);
+    const startRatio = clampGraphRatioPct(graphRatioRef.current, totalHeight);
     let latestRatio = startRatio;
     let rafId: number | null = null;
 
-    setActiveSplitter('graph');
+    setGlobalResizingState('graph');
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'row-resize';
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPct = ((moveEvent.clientY - startY) / totalHeight) * 100;
-      latestRatio = Math.min(82, Math.max(35, startRatio + deltaPct));
+      const nextRatio = clampGraphRatioPct(startRatio + deltaPct, totalHeight);
+      if (nextRatio === latestRatio) return;
+      latestRatio = nextRatio;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          setGraphRatio(latestRatio);
+          graphRatioRef.current = latestRatio;
+          workbenchEl.style.setProperty('--pp-graph-ratio', `${latestRatio}%`);
         });
       }
     };
@@ -267,10 +396,12 @@ export function useWorkbenchLayout() {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      setGlobalResizingState(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', onMouseUp);
       if (activeDragCleanupRef.current === cleanup) {
         activeDragCleanupRef.current = null;
       }
@@ -278,13 +409,16 @@ export function useWorkbenchLayout() {
 
     const onMouseUp = () => {
       cleanup();
+      graphRatioRef.current = latestRatio;
+      workbenchEl.style.setProperty('--pp-graph-ratio', `${latestRatio}%`);
       setGraphRatio(latestRatio);
-      setActiveSplitter(null);
+      emitPaneResizeEnd('graph');
     };
 
     activeDragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', onMouseUp);
   }, []);
 
   return {
@@ -300,7 +434,7 @@ export function useWorkbenchLayout() {
     graphRatio,
     pdfWidthPct,
     termDrawerWidth,
-    activeSplitter,
+    setWorkbenchEl,
     mainColumnsRef,
     rightColRef,
     handlePdfSplitterMouseDown,

@@ -1,7 +1,7 @@
 ﻿param(
     [switch]$SkipFrontendBuild,
     [switch]$SkipSmokeTest,
-    [string]$Version = "1.3"
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -9,6 +9,14 @@ $ProgressPreference = "SilentlyContinue"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$ManifestPath = Join-Path $RootDir "packaging_manifest.json"
+if (-not (Test-Path $ManifestPath -PathType Leaf)) {
+    throw "缺少共享打包清单: $ManifestPath"
+}
+$Manifest = Get-Content -Path $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = [string]$Manifest.version
+}
 $VenvPython = Join-Path $RootDir "backend\.venv\Scripts\python.exe"
 if (-not (Test-Path $VenvPython)) {
     $VenvPython = "python"
@@ -101,58 +109,40 @@ Write-Host "[2/5] Copying strictly whitelisted clean source + frontend/dist + as
 Remove-IfExists $StageRoot
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-# Root files
-foreach ($rootFile in @(
-    "desktop_app.py",
-    "create_shortcut.ps1",
-    "README.md",
-    "start.ps1",
-    ".gitignore",
-    "paperprism.spec"
-)) {
-    Copy-WhitelistedFile -RelPath $rootFile
+# Root files (from shared packaging_manifest.json)
+foreach ($rootFile in @($Manifest.portable_source_root_files)) {
+    Copy-WhitelistedFile -RelPath (([string]$rootFile).Replace("/", "\"))
 }
 
 # Backend root files (NEVER .env, .venv, data, tests)
-foreach ($backendFile in @(
-    "backend\__init__.py",
-    "backend\config.py",
-    "backend\runtime_paths.py",
-    "backend\main.py",
-    "backend\schemas.py",
-    "backend\requirements.txt",
-    "backend\.env.example"
-)) {
-    Copy-WhitelistedFile -RelPath $backendFile
+foreach ($backendFile in @($Manifest.backend_root_files)) {
+    Copy-WhitelistedFile -RelPath (([string]$backendFile).Replace("/", "\"))
 }
 
 # Backend source packages (strictly *.py, excluding __pycache__)
-foreach ($pkgDir in @(
-    "backend\parsers",
-    "backend\pipeline",
-    "backend\routers",
-    "backend\services",
-    "backend\storage",
-    "backend\scripts"
-)) {
-    Copy-WhitelistedPythonDir -RelDir $pkgDir
+foreach ($pkgDir in @($Manifest.backend_packages)) {
+    Copy-WhitelistedPythonDir -RelDir (([string]$pkgDir).Replace("/", "\"))
 }
 
-# Static JSON data for demo papers
-$DemoDataSrc = Join-Path $RootDir "backend\services\demo_data"
-if (-not (Test-Path $DemoDataSrc -PathType Container) -or -not (Get-ChildItem -Path $DemoDataSrc -Filter "*.json" -File)) {
-    throw "缺少示例论文静态 JSON 数据目录: $DemoDataSrc"
+# Static data directories (e.g. demo paper JSON payloads)
+foreach ($staticDir in @($Manifest.static_data_dirs)) {
+    $srcRel = ([string]$staticDir.src).Replace("/", "\")
+    $dstRel = ([string]$staticDir.dest).Replace("/", "\")
+    $globPat = if ($staticDir.glob) { [string]$staticDir.glob } else { "*" }
+    $minFiles = if ($staticDir.required_min_files) { [int]$staticDir.required_min_files } else { 1 }
+    $srcFull = Join-Path $RootDir $srcRel
+    $matched = if (Test-Path $srcFull -PathType Container) { @(Get-ChildItem -Path $srcFull -Filter $globPat -File) } else { @() }
+    if ($matched.Count -lt $minFiles) {
+        throw "缺少必需静态数据文件: $srcFull (pattern=$globPat, found=$($matched.Count), required>=$minFiles)"
+    }
+    $dstFull = Join-Path $StageDir $dstRel
+    New-Item -ItemType Directory -Path $dstFull -Force | Out-Null
+    Copy-Item -Path (Join-Path $srcFull $globPat) -Destination $dstFull -Force
 }
-$DemoDataDst = Join-Path $StageDir "backend\services\demo_data"
-New-Item -ItemType Directory -Path $DemoDataDst -Force | Out-Null
-Copy-Item -Path (Join-Path $DemoDataSrc "*.json") -Destination $DemoDataDst -Force
 
 # Scripts for recipient setup & privacy verification
-foreach ($scriptFile in @(
-    "scripts\install_and_run.ps1",
-    "scripts\privacy_gate.py"
-)) {
-    Copy-WhitelistedFile -RelPath $scriptFile
+foreach ($scriptFile in @($Manifest.portable_source_scripts)) {
+    Copy-WhitelistedFile -RelPath (([string]$scriptFile).Replace("/", "\"))
 }
 
 # Assets (icon)

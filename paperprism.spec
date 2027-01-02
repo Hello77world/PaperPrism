@@ -8,6 +8,7 @@ Security invariants:
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from PyInstaller.utils.hooks import (
     collect_data_files,
@@ -16,9 +17,13 @@ from PyInstaller.utils.hooks import (
 )
 
 PROJECT_ROOT = Path(SPECPATH).resolve()
+MANIFEST_PATH = PROJECT_ROOT / "packaging_manifest.json"
+if not MANIFEST_PATH.is_file():
+    raise SystemExit(f"Missing shared packaging manifest: {MANIFEST_PATH}")
+MANIFEST = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 ASSETS_DIR = PROJECT_ROOT / "assets"
-DEMO_DATA_DIR = PROJECT_ROOT / "backend" / "services" / "demo_data"
 ICON_FILE = ASSETS_DIR / "paperprism.ico"
 
 if not (FRONTEND_DIST / "index.html").is_file():
@@ -30,15 +35,23 @@ if not (FRONTEND_DIST / "index.html").is_file():
 if not ICON_FILE.is_file():
     raise SystemExit(f"Missing application icon: {ICON_FILE}")
 
-if not DEMO_DATA_DIR.is_dir() or not any(DEMO_DATA_DIR.glob("*.json")):
-    raise SystemExit(f"Missing demo paper static JSON data: {DEMO_DATA_DIR}")
-
-# Read-only static assets only (explicit whitelist)
+# Read-only static assets only (driven by shared packaging_manifest.json)
 datas = [
+    (str(MANIFEST_PATH), "."),
     (str(FRONTEND_DIST), "frontend/dist"),
     (str(ASSETS_DIR), "assets"),
-    (str(DEMO_DATA_DIR), "backend/services/demo_data"),
 ]
+for static_dir in MANIFEST.get("static_data_dirs", []):
+    src_dir = PROJECT_ROOT / static_dir["src"]
+    glob_pat = static_dir.get("glob", "*")
+    min_files = int(static_dir.get("required_min_files", 1))
+    matched = list(src_dir.glob(glob_pat)) if src_dir.is_dir() else []
+    if len(matched) < min_files:
+        raise SystemExit(
+            f"Missing required static data files in {src_dir} "
+            f"(pattern={glob_pat!r}, found={len(matched)}, required>={min_files})"
+        )
+    datas.append((str(src_dir), static_dir["dest"]))
 datas += collect_data_files("webview")
 datas += collect_data_files("certifi")
 datas += collect_data_files("clr_loader")
@@ -56,6 +69,14 @@ hiddenimports = [
     "backend.config",
     "backend.schemas",
     "backend.main",
+    "backend.routers",
+    "backend.routers.analysis",
+    "backend.routers.annotations",
+    "backend.routers.chats",
+    "backend.routers.deps",
+    "backend.routers.folders",
+    "backend.routers.papers",
+    "backend.routers.system",
     "backend.pipeline.domain_profiles",
     "backend.pipeline.extractor",
     "backend.pipeline.prompts",

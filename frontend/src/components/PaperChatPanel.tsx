@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -1175,7 +1175,7 @@ export function RichMathMarkdown({
   );
 }
 
-export function PaperChatPanel({
+export const PaperChatPanel = memo(function PaperChatPanel({
   paperId,
   paperTitle: _paperTitle,
   pageCount,
@@ -2771,4 +2771,4 @@ export function PaperChatPanel({
       )}
     </div>
   );
-}
+});

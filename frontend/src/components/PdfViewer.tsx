@@ -58,6 +58,8 @@ import {
 } from '../utils/pdfTextMatch';
 import { copyTextReliable } from './ContextMenu';
 import { RichMathMarkdown } from './PaperChatPanel';
+import { getPdfNightModeButtonMeta } from './pdf/pdfToolbarMeta';
+import { isPaneResizing, PANE_RESIZE_END_EVENT } from '../hooks/useWorkbenchLayout';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -860,10 +862,26 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             </div>
           )}
           {renderError && (
-            <div className="absolute inset-0 z-[22] flex flex-col items-center justify-center gap-2 p-4 bg-white/95 text-center">
+            <div
+              className={`absolute inset-0 z-[22] flex flex-col items-center justify-center gap-2 p-4 text-center ${
+                nightMode ? 'bg-slate-900/95' : 'bg-white/95 dark:bg-slate-900/95'
+              }`}
+            >
               <AlertCircle className="w-5 h-5 text-rose-500" />
-              <p className="text-xs font-medium text-ink-800">第 {pageNumber} 页渲染失败</p>
-              <p className="text-[11px] text-ink-500 max-w-xs break-words">{renderError}</p>
+              <p
+                className={`text-xs font-medium ${
+                  nightMode ? 'text-slate-100' : 'text-ink-800 dark:text-slate-100'
+                }`}
+              >
+                第 {pageNumber} 页渲染失败
+              </p>
+              <p
+                className={`text-[11px] max-w-xs break-words ${
+                  nightMode ? 'text-slate-400' : 'text-ink-500 dark:text-slate-400'
+                }`}
+              >
+                {renderError}
+              </p>
               <button
                 type="button"
                 onClick={() => setRetryNonce((n) => n + 1)}
@@ -1336,7 +1354,7 @@ function findFallbackBlocksByQuote(
   return best && bestScore >= Math.min(2, tokens.length) ? [best] : [];
 }
 
-export function PdfViewer({
+export const PdfViewer = memo(function PdfViewer({
   paperId,
   pdfUrl,
   blocks,
@@ -2279,20 +2297,49 @@ export function PdfViewer({
     const el = scrollContainerRef.current;
     if (!el) return;
     let timer: number | null = null;
+    let pendingWidth: number | null = null;
+
+    const commitWidth = (rounded: number) => {
+      if (rounded <= 100) return;
+      setContainerWidth((prev) => (Math.abs(prev - rounded) >= 4 ? rounded : prev));
+    };
+
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width;
       if (width && width > 100) {
         const rounded = Math.floor(width);
+        if (isPaneResizing()) {
+          pendingWidth = rounded;
+          if (timer !== null) {
+            window.clearTimeout(timer);
+            timer = null;
+          }
+          return;
+        }
         if (timer !== null) window.clearTimeout(timer);
         timer = window.setTimeout(() => {
-          setContainerWidth((prev) => (Math.abs(prev - rounded) >= 4 ? rounded : prev));
+          timer = null;
+          commitWidth(rounded);
         }, 70);
       }
     });
+
+    const handlePaneResizeEnd = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      const next = pendingWidth ?? Math.floor(el.clientWidth || 0);
+      pendingWidth = null;
+      commitWidth(next);
+    };
+
     observer.observe(el);
+    window.addEventListener(PANE_RESIZE_END_EVENT, handlePaneResizeEnd);
     setContainerWidth(Math.floor(el.clientWidth || 520));
     return () => {
       if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener(PANE_RESIZE_END_EVENT, handlePaneResizeEnd);
       observer.disconnect();
     };
   }, []);
@@ -2828,28 +2875,29 @@ export function PdfViewer({
           )}
 
           {/* Toggle PDF Night Reading / Soft Invert Filter */}
-          <button
-            type="button"
-            onClick={handleToggleNightMode}
-            className={`p-1 rounded transition-colors ${
-              effectiveNightMode
-                ? 'bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300'
-                : 'text-ink-500 dark:text-slate-400 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-800 dark:hover:text-slate-200'
-            }`}
-            title={
-              effectiveNightMode
-                ? '关闭 PDF 夜读反色滤镜（恢复原纸白底）'
-                : '开启 PDF 夜读反色 / 护眼滤镜（不影响高亮、选词与页边笔记图标）'
-            }
-            aria-label={effectiveNightMode ? '关闭 PDF 夜读反色' : '开启 PDF 夜读反色'}
-            aria-pressed={effectiveNightMode}
-          >
-            {effectiveNightMode ? (
-              <Sun className="w-3.5 h-3.5" />
-            ) : (
-              <Moon className="w-3.5 h-3.5" />
-            )}
-          </button>
+          {(() => {
+            const nightMeta = getPdfNightModeButtonMeta(effectiveNightMode);
+            return (
+              <button
+                type="button"
+                onClick={handleToggleNightMode}
+                className={`p-1 rounded-md transition-colors ${
+                  effectiveNightMode
+                    ? 'bg-indigo-100 dark:bg-indigo-500/30 text-indigo-700 dark:text-indigo-200 ring-1 ring-indigo-300/70 dark:ring-indigo-400/40 hover:bg-indigo-200/80 dark:hover:bg-indigo-500/40'
+                    : 'text-ink-600 dark:text-slate-300 hover:bg-paper-100 dark:hover:bg-slate-800 hover:text-ink-900 dark:hover:text-slate-100'
+                }`}
+                title={nightMeta.title}
+                aria-label={nightMeta.ariaLabel}
+                aria-pressed={nightMeta.ariaPressed}
+              >
+                {nightMeta.icon === 'moon' ? (
+                  <Moon className="w-3.5 h-3.5" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5" />
+                )}
+              </button>
+            );
+          })()}
 
           {/* Toggle PDF Outer-Margin Note Icons */}
           <button
@@ -4002,4 +4050,4 @@ export function PdfViewer({
       )}
     </div>
   );
-}
+});

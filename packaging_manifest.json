@@ -1,0 +1,68 @@
+{
+  "version": "1.4.1",
+  "python_embeddable_version": "3.13.5",
+  "runtime_packages": [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "httptools>=0.6.4",
+    "python-multipart>=0.0.12",
+    "pymupdf>=1.25.0,<2.0.0",
+    "pydantic>=2.10.0",
+    "httpx>=0.28.0",
+    "openai>=1.58.0",
+    "python-dotenv>=1.0.1",
+    "pywebview>=6.0.0",
+    "certifi"
+  ],
+  "backend_root_files": [
+    "backend/__init__.py",
+    "backend/config.py",
+    "backend/runtime_paths.py",
+    "backend/main.py",
+    "backend/schemas.py",
+    "backend/requirements.txt",
+    "backend/.env.example"
+  ],
+  "backend_packages": [
+    "backend/parsers",
+    "backend/pipeline",
+    "backend/routers",
+    "backend/services",
+    "backend/storage",
+    "backend/scripts"
+  ],
+  "static_data_dirs": [
+    {
+      "src": "backend/services/demo_data",
+      "dest": "backend/services/demo_data",
+      "glob": "*.json",
+      "required_min_files": 3
+    }
+  ],
+  "installer_root_files": [
+    "packaging_manifest.json",
+    "desktop_app.py",
+    "create_shortcut.ps1",
+    "README.md",
+    "assets/paperprism.ico",
+    "assets/paperprism.png"
+  ],
+  "portable_source_root_files": [
+    "packaging_manifest.json",
+    "desktop_app.py",
+    "create_shortcut.ps1",
+    "README.md",
+    "start.ps1",
+    ".gitignore",
+    "paperprism.spec"
+  ],
+  "portable_source_scripts": [
+    "scripts/install_and_run.ps1",
+    "scripts/privacy_gate.py"
+  ],
+  "demo_required_ids": [
+    "demo-gsca-v1",
+    "demo-biomed-v1",
+    "demo-econ-v1"
+  ]
+}

@@ -3,8 +3,8 @@
     [switch]$SkipSmokeTest,
     [switch]$SkipInstaller,
     [switch]$SkipZip,
-    [string]$Version = "1.4.0",
-    [string]$PythonVersion = "3.13.5"
+    [string]$Version = "",
+    [string]$PythonVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,6 +12,17 @@ $ProgressPreference = "SilentlyContinue"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$ManifestPath = Join-Path $RootDir "packaging_manifest.json"
+if (-not (Test-Path $ManifestPath -PathType Leaf)) {
+    throw "缺少共享打包清单: $ManifestPath"
+}
+$Manifest = Get-Content -Path $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = [string]$Manifest.version
+}
+if ([string]::IsNullOrWhiteSpace($PythonVersion)) {
+    $PythonVersion = [string]$Manifest.python_embeddable_version
+}
 $VenvPython = Join-Path $RootDir "backend\.venv\Scripts\python.exe"
 if (-not (Test-Path $VenvPython)) {
     $VenvPython = "python"
@@ -36,20 +47,8 @@ $SetupExeName = "PaperPrism-v$Version-win64-setup.exe"
 $SetupExePath = Join-Path $ReleaseDir $SetupExeName
 $ChecksumsPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
 
-# Production-only runtime dependencies (excludes pytest, pygments, setuptools, watchfiles, websockets, yaml)
-$RuntimePackages = @(
-    "fastapi>=0.115.0",
-    "uvicorn>=0.32.0",
-    "httptools>=0.6.4",
-    "python-multipart>=0.0.12",
-    "pymupdf>=1.25.0,<2.0.0",
-    "pydantic>=2.10.0",
-    "httpx>=0.28.0",
-    "openai>=1.58.0",
-    "python-dotenv>=1.0.1",
-    "pywebview>=6.0.0",
-    "certifi"
-)
+# Production-only runtime dependencies read from shared packaging_manifest.json
+$RuntimePackages = @($Manifest.runtime_packages)
 
 function Remove-IfExists {
     param([string]$PathToRemove)
@@ -193,6 +192,8 @@ $PthContent = @(
 Set-Content -Path $PthFile -Value $PthContent -Encoding ASCII
 
 # 4. Install pure production dependencies into runtime\Lib\site-packages
+# Pass --no-warn-conflicts so dev-only packages in backend\.venv (e.g. pymupdf4llm / pymupdf-layout)
+# never trigger spurious red conflict warnings when installing into the isolated --target directory.
 Write-Host "[4/8] Installing production Python dependencies into runtime\Lib\site-packages..." -ForegroundColor Cyan
 $SitePackagesDir = Join-Path $RuntimeDir "Lib\site-packages"
 New-Item -ItemType Directory -Path $SitePackagesDir -Force | Out-Null
@@ -200,6 +201,8 @@ New-Item -ItemType Directory -Path $SitePackagesDir -Force | Out-Null
     --no-compile `
     --prefer-binary `
     --upgrade `
+    --no-warn-conflicts `
+    --disable-pip-version-check `
     --target $SitePackagesDir `
     @RuntimePackages
 if ($LASTEXITCODE -ne 0) {
@@ -213,21 +216,26 @@ Get-ChildItem -Path $RuntimeDir -File -Recurse -Include "*.pyc", "*.pyo" -ErrorA
     Remove-Item -Force -ErrorAction SilentlyContinue
 Remove-IfExists (Join-Path $SitePackagesDir "bin")
 
-# 5. Copy strictly whitelisted application code, frontend/dist, and static assets
+# 5. Copy strictly whitelisted application code, frontend/dist, and static assets (from packaging_manifest.json)
 Write-Host "[5/8] Assembling clean PaperPrism application directory..." -ForegroundColor Cyan
 Copy-WhitelistedPythonDir -RelDir "backend" -DestRoot $StageDir
-$DemoDataSrc = Join-Path $RootDir "backend\services\demo_data"
-if (-not (Test-Path $DemoDataSrc -PathType Container) -or -not (Get-ChildItem -Path $DemoDataSrc -Filter "*.json" -File)) {
-    throw "缺少示例论文静态 JSON 数据目录: $DemoDataSrc"
+foreach ($staticDir in @($Manifest.static_data_dirs)) {
+    $srcRel = ([string]$staticDir.src).Replace("/", "\")
+    $dstRel = ([string]$staticDir.dest).Replace("/", "\")
+    $globPat = if ($staticDir.glob) { [string]$staticDir.glob } else { "*" }
+    $minFiles = if ($staticDir.required_min_files) { [int]$staticDir.required_min_files } else { 1 }
+    $srcFull = Join-Path $RootDir $srcRel
+    $matched = if (Test-Path $srcFull -PathType Container) { @(Get-ChildItem -Path $srcFull -Filter $globPat -File) } else { @() }
+    if ($matched.Count -lt $minFiles) {
+        throw "缺少必需静态数据文件: $srcFull (pattern=$globPat, found=$($matched.Count), required>=$minFiles)"
+    }
+    $dstFull = Join-Path $StageDir $dstRel
+    New-Item -ItemType Directory -Path $dstFull -Force | Out-Null
+    Copy-Item -Path (Join-Path $srcFull $globPat) -Destination $dstFull -Force
 }
-$DemoDataDst = Join-Path $StageDir "backend\services\demo_data"
-New-Item -ItemType Directory -Path $DemoDataDst -Force | Out-Null
-Copy-Item -Path (Join-Path $DemoDataSrc "*.json") -Destination $DemoDataDst -Force
-Copy-WhitelistedFile -RelPath "desktop_app.py" -DestRoot $StageDir
-Copy-WhitelistedFile -RelPath "create_shortcut.ps1" -DestRoot $StageDir
-Copy-WhitelistedFile -RelPath "README.md" -DestRoot $StageDir
-Copy-WhitelistedFile -RelPath "assets\paperprism.ico" -DestRoot $StageDir
-Copy-WhitelistedFile -RelPath "assets\paperprism.png" -DestRoot $StageDir
+foreach ($rootFile in @($Manifest.installer_root_files)) {
+    Copy-WhitelistedFile -RelPath (([string]$rootFile).Replace("/", "\")) -DestRoot $StageDir
+}
 
 $DstFrontendDist = Join-Path $StageDir "frontend\dist"
 New-Item -ItemType Directory -Path $DstFrontendDist -Force | Out-Null

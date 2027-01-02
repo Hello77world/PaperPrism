@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Check,
@@ -102,7 +102,7 @@ function formatAnnotationTime(iso: string): string {
   }
 }
 
-export function AnnotationPanel({
+export const AnnotationPanel = memo(function AnnotationPanel({
   annotations,
   loading = false,
   pageCount,
@@ -623,4 +623,4 @@ export function AnnotationPanel({
       </div>
     </div>
   );
-}
+});

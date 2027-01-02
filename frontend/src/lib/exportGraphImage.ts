@@ -29,19 +29,66 @@ export interface GraphExportResult {
   method: 'desktop' | 'browser';
 }
 
-const DIFF_COLORS: Record<DiffTag, { bar: string; badgeBg: string; badgeText: string }> = {
-  proposed: { bar: '#4f46e5', badgeBg: '#eef2ff', badgeText: '#4338ca' },
-  modified: { bar: '#d97706', badgeBg: '#fffbeb', badgeText: '#b45309' },
-  backbone: { bar: '#64748b', badgeBg: '#f1f5f9', badgeText: '#475569' },
-  loss: { bar: '#e11d48', badgeBg: '#fff1f2', badgeText: '#be123c' },
-  io: { bar: '#0d9488', badgeBg: '#f0fdfa', badgeText: '#0f766e' },
+const DIFF_COLORS: Record<
+  DiffTag,
+  {
+    bar: string;
+    cardBg: string;
+    cardStroke: string;
+    cardDash?: string;
+    badgeBg: string;
+    badgeText: string;
+    primary: boolean;
+  }
+> = {
+  proposed: {
+    bar: '#4f46e5',
+    cardBg: '#ffffff',
+    cardStroke: '#c7d2fe',
+    badgeBg: '#eef2ff',
+    badgeText: '#4338ca',
+    primary: true,
+  },
+  modified: {
+    bar: '#d97706',
+    cardBg: '#ffffff',
+    cardStroke: '#fde68a',
+    badgeBg: '#fffbeb',
+    badgeText: '#b45309',
+    primary: true,
+  },
+  io: {
+    bar: '#0d9488',
+    cardBg: '#ffffff',
+    cardStroke: '#99f6e4',
+    badgeBg: '#f0fdfa',
+    badgeText: '#0f766e',
+    primary: true,
+  },
+  backbone: {
+    bar: '#94a3b8',
+    cardBg: '#faf9f6',
+    cardStroke: '#d6cec0',
+    badgeBg: '#f1f5f9',
+    badgeText: '#475569',
+    primary: false,
+  },
+  loss: {
+    bar: '#e11d48',
+    cardBg: '#fff8f9',
+    cardStroke: '#fda4af',
+    cardDash: '5 3',
+    badgeBg: '#fff1f2',
+    badgeText: '#be123c',
+    primary: false,
+  },
 };
 
-const EDGE_COLORS: Record<EdgeKind, { stroke: string; dash: string }> = {
-  flow: { stroke: '#64748b', dash: '' },
-  skip: { stroke: '#6366f1', dash: '6 4' },
-  cross: { stroke: '#0d9488', dash: '4 4' },
-  loss: { stroke: '#e11d48', dash: '5 4' },
+const EDGE_COLORS: Record<EdgeKind, { stroke: string; dash: string; width: number }> = {
+  flow: { stroke: '#475569', dash: '', width: 2.1 },
+  skip: { stroke: '#6366f1', dash: '6 4', width: 1.65 },
+  cross: { stroke: '#0d9488', dash: '3 3', width: 1.65 },
+  loss: { stroke: '#e11d48', dash: '4 4', width: 1.6 },
 };
 
 function escXml(str: string): string {
@@ -54,7 +101,15 @@ function escXml(str: string): string {
 }
 
 function truncateChars(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  const clean = s.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function cleanOneLineSummary(summary?: string | null, max = 30): string {
+  const raw = (summary || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  const first = raw.split(/[。！？\n]/)[0]?.trim() || raw;
+  return truncateChars(first.replace(/[；;,，:：]+$/g, ''), max);
 }
 
 export function buildArchitectureSvgString(params: {
@@ -88,16 +143,18 @@ export function buildArchitectureSvgString(params: {
     maxY = Math.max(maxY, n.y + n.height);
   }
 
-  const pad = 42;
-  const headerH = title ? 42 : 12;
-  const width = Math.max(400, Math.ceil(maxX - minX + pad * 2));
-  const height = Math.max(260, Math.ceil(maxY - minY + pad * 2 + headerH));
+  const pad = 48;
+  const headerH = title ? 48 : 14;
+  const footerH = 38;
+  const width = Math.max(480, Math.ceil(maxX - minX + pad * 2));
+  const height = Math.max(300, Math.ceil(maxY - minY + pad * 2 + headerH + footerH));
   const offsetX = pad - minX;
   const offsetY = pad + headerH - minY;
 
   const nodeById = new Map<string, ExportNodeRect>();
   for (const n of nodes) nodeById.set(n.node.id, n);
 
+  const fontStack = 'Inter, Microsoft YaHei UI, Segoe UI, sans-serif';
   const lines: string[] = [];
   lines.push(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`
@@ -109,16 +166,20 @@ export function buildArchitectureSvgString(params: {
     );
   }
   lines.push(
-    '  <filter id="card-shadow" x="-8%" y="-8%" width="116%" height="124%"><feDropShadow dx="0" dy="2" stdDeviation="3.5" flood-color="#1a1c1e" flood-opacity="0.08"/></filter>'
+    '  <filter id="card-shadow" x="-8%" y="-8%" width="116%" height="124%"><feDropShadow dx="0" dy="2" stdDeviation="3.5" flood-color="#1a1c1e" flood-opacity="0.07"/></filter>'
   );
   lines.push('</defs>');
 
-  // Archival paper background
+  // Archival paper canvas background
   lines.push(`<rect x="0" y="0" width="${width}" height="${height}" fill="#FAF9F6"/>`);
 
+  // Title bar
   if (title) {
     lines.push(
-      `<text x="${pad}" y="${pad - 6}" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#1A1C1E">${escXml(title)}</text>`
+      `<text x="${pad}" y="${pad - 6}" font-family="${fontStack}" font-size="16" font-weight="700" fill="#1A1C1E">${escXml(title)}</text>`
+    );
+    lines.push(
+      `<line x1="${pad}" y1="${pad + 10}" x2="${width - pad}" y2="${pad + 10}" stroke="#E8E3D9" stroke-width="1"/>`
     );
   }
 
@@ -127,19 +188,19 @@ export function buildArchitectureSvgString(params: {
     const zx = z.x + offsetX;
     const zy = z.y + offsetY;
     lines.push(
-      `<rect x="${zx}" y="${zy}" width="${z.width}" height="${z.height}" rx="16" fill="${z.tintFill}" stroke="${z.tintStroke}" stroke-width="1.5" stroke-dasharray="6 4"/>`
+      `<rect x="${zx}" y="${zy}" width="${z.width}" height="${z.height}" rx="16" fill="${z.tintFill}" stroke="${z.tintStroke}" stroke-width="1.4" stroke-dasharray="6 4"/>`
     );
     const labelText = truncateChars(z.label, 28);
-    const pillW = Math.min(z.width - 24, Math.max(82, labelText.length * 10 + 22));
+    const pillW = Math.min(z.width - 28, Math.max(88, labelText.length * 10.5 + 24));
     lines.push(
-      `<rect x="${zx + 12}" y="${zy + 10}" width="${pillW}" height="22" rx="11" fill="${z.badgeBg}" stroke="${z.tintStroke}" stroke-width="1"/>`
+      `<rect x="${zx + 14}" y="${zy + 12}" width="${pillW}" height="24" rx="12" fill="${z.badgeBg}" stroke="${z.tintStroke}" stroke-width="1"/>`
     );
     lines.push(
-      `<text x="${zx + 22}" y="${zy + 25}" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="11" font-weight="600" fill="${z.badgeText}">${escXml(labelText)}</text>`
+      `<text x="${zx + 25}" y="${zy + 28}" font-family="${fontStack}" font-size="11" font-weight="600" fill="${z.badgeText}">${escXml(labelText)}</text>`
     );
   }
 
-  // Edges (clean orthogonal smooth paths)
+  // Edges (smooth cubic flow curves differentiated by primary vs auxiliary stroke weights)
   for (const e of edges) {
     const src = nodeById.get(e.source);
     const dst = nodeById.get(e.target);
@@ -163,7 +224,7 @@ export function buildArchitectureSvgString(params: {
     }
 
     lines.push(
-      `<path d="${d}" fill="none" stroke="${style.stroke}" stroke-width="1.8" ${
+      `<path d="${d}" fill="none" stroke="${style.stroke}" stroke-width="${style.width}" ${
         style.dash ? `stroke-dasharray="${style.dash}"` : ''
       } marker-end="url(#arrow-${e.kind})"/>`
     );
@@ -172,71 +233,66 @@ export function buildArchitectureSvgString(params: {
       const lx = (sx + tx) / 2;
       const ly = (sy + ty) / 2;
       const lbl = truncateChars(e.label, 20);
-      const bw = Math.max(44, lbl.length * 7.2 + 12);
+      const bw = Math.max(46, lbl.length * 7.4 + 14);
       lines.push(
-        `<rect x="${lx - bw / 2}" y="${ly - 10}" width="${bw}" height="19" rx="6" fill="#FFFFFF" fill-opacity="0.95" stroke="#E8E3D9" stroke-width="1"/>`
+        `<rect x="${lx - bw / 2}" y="${ly - 10}" width="${bw}" height="19" rx="9.5" fill="#FFFFFF" fill-opacity="0.96" stroke="#E2DCD2" stroke-width="1"/>`
       );
       lines.push(
-        `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="10" font-weight="600" fill="${style.stroke}">${escXml(lbl)}</text>`
+        `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-family="${fontStack}" font-size="10" font-weight="600" fill="${style.stroke}">${escXml(lbl)}</text>`
       );
     }
   }
 
-  // Nodes
+  // Low-density Node Cards (accent bar + semantic badge + primary title + 1-line core role)
   for (const item of nodes) {
     const { node, width: nw, height: nh } = item;
     const nx = item.x + offsetX;
     const ny = item.y + offsetY;
     const c = DIFF_COLORS[node.diff_tag] ?? DIFF_COLORS.backbone;
     const tagLabel = profile.graph.diffTags[node.diff_tag]?.label ?? node.diff_tag;
+    const barW = c.primary ? 4 : 2.5;
 
     lines.push(
-      `<g filter="url(#card-shadow)"><rect x="${nx}" y="${ny}" width="${nw}" height="${nh}" rx="12" fill="#FFFFFF" stroke="#E2DCD2" stroke-width="1.2"/></g>`
+      `<g${c.primary ? ' filter="url(#card-shadow)"' : ''}><rect x="${nx}" y="${ny}" width="${nw}" height="${nh}" rx="12" fill="${c.cardBg}" stroke="${c.cardStroke}" stroke-width="${c.primary ? 1.3 : 1.1}"${c.cardDash ? ` stroke-dasharray="${c.cardDash}"` : ''}/></g>`
     );
-    // 3px top accent bar
+    // Left vertical accent indicator
     lines.push(
-      `<path d="M ${nx + 10} ${ny + 1.5} H ${nx + nw - 10}" stroke="${c.bar}" stroke-width="3.5" stroke-linecap="round"/>`
+      `<rect x="${nx}" y="${ny + 8}" width="${barW}" height="${Math.max(16, nh - 16)}" rx="${barW / 2}" fill="${c.bar}"/>`
     );
-    // Diff badge
-    const badgeW = Math.max(54, tagLabel.length * 10.5 + 14);
+    // Restrained semantic tag
+    const badgeW = Math.max(52, tagLabel.length * 10 + 14);
     lines.push(
-      `<rect x="${nx + 12}" y="${ny + 12}" width="${badgeW}" height="18" rx="5" fill="${c.badgeBg}"/>`
+      `<rect x="${nx + 14}" y="${ny + 11}" width="${badgeW}" height="18" rx="5" fill="${c.badgeBg}"/>`
     );
     lines.push(
-      `<text x="${nx + 12 + badgeW / 2}" y="${ny + 24.5}" text-anchor="middle" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="10" font-weight="700" fill="${c.badgeText}">${escXml(tagLabel)}</text>`
+      `<text x="${nx + 14 + badgeW / 2}" y="${ny + 23.5}" text-anchor="middle" font-family="${fontStack}" font-size="9.5" font-weight="600" fill="${c.badgeText}">${escXml(tagLabel)}</text>`
     );
-    // Param state (only for ai_cs)
-    if (profile.isAiCs && (node.param_state === 'trainable' || node.param_state === 'frozen')) {
-      const pLabel = node.param_state === 'trainable' ? '可训练' : '冻结';
-      const pBg = node.param_state === 'trainable' ? '#FFF7ED' : '#F0F9FF';
-      const pColor = node.param_state === 'trainable' ? '#C2410C' : '#0369A1';
-      const px = nx + 18 + badgeW;
-      lines.push(
-        `<rect x="${px}" y="${ny + 12}" width="42" height="18" rx="5" fill="${pBg}"/>`
-      );
-      lines.push(
-        `<text x="${px + 21}" y="${ny + 24.5}" text-anchor="middle" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="9.5" font-weight="600" fill="${pColor}">${pLabel}</text>`
-      );
-    }
-    // Label
+    // Primary Title
     const titleStr = truncateChars(node.label, 24);
     lines.push(
-      `<text x="${nx + 12}" y="${ny + 54}" font-family="Inter, Microsoft YaHei UI, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#1A1C1E">${escXml(titleStr)}</text>`
+      `<text x="${nx + 14}" y="${ny + 52}" font-family="${fontStack}" font-size="13" font-weight="${c.primary ? 700 : 600}" fill="#1A1C1E">${escXml(titleStr)}</text>`
     );
-    // Tensor / IO shape strip
-    const hasShapes =
-      (node.in_shape && node.in_shape !== 'N/A') || (node.out_shape && node.out_shape !== 'N/A');
-    if (hasShapes || profile.isAiCs) {
-      const shapeStr = hasShapes
-        ? truncateChars(`${node.in_shape || 'N/A'} → ${node.out_shape || 'N/A'}`, 32)
-        : 'Shape: N/A';
+    // One-line core role summary
+    const roleStr = cleanOneLineSummary(node.summary, 28);
+    if (roleStr && nh >= 82) {
       lines.push(
-        `<rect x="${nx + 12}" y="${ny + nh - 32}" width="${nw - 24}" height="22" rx="6" fill="#F1F5F9"/>`
-      );
-      lines.push(
-        `<text x="${nx + 18}" y="${ny + nh - 17}" font-family="Cascadia Mono, Consolas, monospace" font-size="10" fill="#334155">${escXml(shapeStr)}</text>`
+        `<text x="${nx + 14}" y="${ny + 74}" font-family="${fontStack}" font-size="11" font-weight="400" fill="#5C646E">${escXml(roleStr)}</text>`
       );
     }
+  }
+
+  // Subtle editorial legend footer
+  const footerY = height - 16;
+  const legendTags: DiffTag[] = ['proposed', 'modified', 'io', 'backbone', 'loss'];
+  let lx = pad;
+  for (const tag of legendTags) {
+    const c = DIFF_COLORS[tag];
+    const lbl = profile.graph.diffTags[tag]?.label ?? tag;
+    lines.push(`<circle cx="${lx + 4}" cy="${footerY - 3.5}" r="3.5" fill="${c.bar}"/>`);
+    lines.push(
+      `<text x="${lx + 12}" y="${footerY}" font-family="${fontStack}" font-size="10" fill="#64748B">${escXml(lbl)}</text>`
+    );
+    lx += lbl.length * 10.5 + 26;
   }
 
   lines.push('</svg>');
@@ -251,7 +307,6 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  // Delay revokeObjectURL to avoid race with OS SaveFileDialog in WebView2 / browsers
   window.setTimeout(() => {
     URL.revokeObjectURL(url);
   }, 15000);

@@ -285,10 +285,10 @@ export default function App() {
     setTermDrawerOpen,
     innovationCollapsed,
     setInnovationCollapsed,
-    graphRatio,
-    pdfWidthPct,
+    graphRatio: _graphRatio,
+    pdfWidthPct: _pdfWidthPct,
     termDrawerWidth,
-    activeSplitter,
+    setWorkbenchEl,
     mainColumnsRef,
     rightColRef,
     handlePdfSplitterMouseDown,
@@ -2434,6 +2434,37 @@ export default function App() {
     handleOpenRevision('flow_graph');
   }, [handleOpenRevision]);
 
+  const handleReviseSummary = useCallback(() => {
+    handleOpenRevision('summary');
+  }, [handleOpenRevision]);
+
+  const handleToggleInnovationCollapse = useCallback(() => {
+    setInnovationCollapsed((v) => !v);
+  }, [setInnovationCollapsed]);
+
+  const handleReviseInnovations = useCallback(() => {
+    handleOpenRevision('innovations');
+  }, [handleOpenRevision]);
+
+  const handleReviseSurveyOverview = useCallback(() => {
+    if (effectiveSurveyOverview) {
+      handleOpenRevision('survey_overview');
+    } else {
+      handleOpenGenerateSurveyOverview();
+    }
+  }, [effectiveSurveyOverview, handleOpenRevision, handleOpenGenerateSurveyOverview]);
+
+  const handleCloseTermDrawer = useCallback(() => {
+    setTermDrawerOpen(false);
+  }, [setTermDrawerOpen]);
+
+  const handleOpenTermsRevision = useCallback(
+    (mode?: RevisionMode) => {
+      handleOpenRevision('terms', mode);
+    },
+    [handleOpenRevision]
+  );
+
   const handleResumeCurrentPaperAnalysis = useCallback(() => {
     const pid = activePaperIdRef.current;
     if (!pid) return;
@@ -2794,13 +2825,15 @@ export default function App() {
           )}
 
           {/* Core Resizable 3-Pane Workbench */}
-          <div className="flex-1 flex min-h-0 overflow-hidden">
+          <div ref={setWorkbenchEl} className="flex-1 flex min-h-0 overflow-hidden">
             <div ref={mainColumnsRef} className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
               {/* Left Pane: PDF Viewer (Lazy Loaded, Collapsible) */}
               <div
-                style={pdfCollapsed ? undefined : { width: `${pdfWidthPct}%` }}
+                style={pdfCollapsed ? undefined : { width: 'var(--pp-pdf-width, 43%)' }}
                 className={
-                  pdfCollapsed ? 'hidden' : 'min-w-[240px] h-full shrink-0 overflow-hidden'
+                  pdfCollapsed
+                    ? 'hidden'
+                    : 'pp-pane-shell pp-resize-pane-content min-w-[240px] h-full shrink-0 overflow-hidden'
                 }
               >
                 <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载 PDF 原文阅读器..." />}>
@@ -2835,21 +2868,15 @@ export default function App() {
               {/* Vertical Drag Splitter 1 */}
               {!pdfCollapsed && (
                 <div
+                  data-splitter="pdf"
                   onMouseDown={handlePdfSplitterMouseDown}
                   onDoubleClick={resetPdfWidth}
                   title="左右拖动调节 PDF 宽度（双击恢复默认）"
-                  className={`w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors ${
-                    activeSplitter === 'pdf'
-                      ? 'bg-indigo-200/80 dark:bg-indigo-500/40'
-                      : 'bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30'
-                  }`}
+                  className="w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30"
                 >
                   <div
-                    className={`w-[2px] h-full transition-colors ${
-                      activeSplitter === 'pdf'
-                        ? 'bg-indigo-500 dark:bg-indigo-400'
-                        : 'bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400'
-                    }`}
+                    data-splitter-bar=""
+                    className="w-[2px] h-full transition-colors bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400"
                   />
                   <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
                 </div>
@@ -2973,7 +3000,7 @@ export default function App() {
                           }
                           onReviseSummary={
                             activePaperDetail.analysis && !stageState.running
-                              ? () => handleOpenRevision('summary')
+                              ? handleReviseSummary
                               : undefined
                           }
                         />
@@ -2984,9 +3011,11 @@ export default function App() {
                   <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
                     <div
                       style={{
-                        height: innovationCollapsed ? 'calc(100% - 40px)' : `${graphRatio}%`,
+                        height: innovationCollapsed
+                          ? 'calc(100% - 40px)'
+                          : 'var(--pp-graph-ratio, 64%)',
                       }}
-                      className="min-h-[180px] overflow-hidden"
+                      className="pp-pane-shell pp-resize-pane-content shrink-0 min-h-[180px] overflow-hidden"
                     >
                       <Suspense
                         fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
@@ -3033,6 +3062,7 @@ export default function App() {
 
                     {!innovationCollapsed && (
                       <div
+                        data-splitter="graph"
                         onMouseDown={handleResizeMouseDown}
                         onDoubleClick={resetGraphRatio}
                         className="h-2 shrink-0 bg-paper-100 dark:bg-slate-800/95 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border-y border-paper-200 dark:border-slate-700 cursor-row-resize flex items-center justify-center transition-colors group"
@@ -3043,10 +3073,12 @@ export default function App() {
                     )}
 
                     <div
-                      style={{
-                        height: innovationCollapsed ? '40px' : `${100 - graphRatio}%`,
-                      }}
-                      className="pp-analysis-scope min-h-[40px] flex-1 overflow-hidden"
+                      style={innovationCollapsed ? { height: '40px' } : undefined}
+                      className={
+                        innovationCollapsed
+                          ? 'pp-analysis-scope pp-pane-shell pp-resize-pane-content shrink-0 overflow-hidden'
+                          : 'pp-analysis-scope pp-pane-shell pp-resize-pane-content min-h-[40px] flex-1 overflow-hidden'
+                      }
                     >
                       <Suspense
                         fallback={<WorkbenchPaneSkeleton label="正在加载创新与证据核验面板..." />}
@@ -3057,7 +3089,7 @@ export default function App() {
                           paperType={effectivePaperTypeForUi}
                           surveyOverview={effectiveSurveyOverview}
                           collapsed={innovationCollapsed}
-                          onToggleCollapse={() => setInnovationCollapsed((v) => !v)}
+                          onToggleCollapse={handleToggleInnovationCollapse}
                           selectedInnovationId={selectedInnovationId}
                           activeHighlightKey={activeHighlight?.highlightKey ?? null}
                           activeNodeGroupKey={highlightedNodeGroupKey}
@@ -3067,15 +3099,12 @@ export default function App() {
                           onLocateSurveyAnchor={handleLocateSurveyAnchor}
                           onReviseInnovations={
                             activePaperDetail.analysis && !stageState.running
-                              ? () => handleOpenRevision('innovations')
+                              ? handleReviseInnovations
                               : undefined
                           }
                           onReviseSurveyOverview={
                             activePaperDetail.analysis && !stageState.running
-                              ? () =>
-                                  effectiveSurveyOverview
-                                    ? handleOpenRevision('survey_overview')
-                                    : handleOpenGenerateSurveyOverview()
+                              ? handleReviseSurveyOverview
                               : undefined
                           }
                           isStreaming={stageState.running}
@@ -3088,7 +3117,7 @@ export default function App() {
                 <div
                   className={
                     rightPaneTab === 'chat'
-                      ? 'pp-analysis-scope flex-1 min-h-0 overflow-hidden'
+                      ? 'pp-analysis-scope pp-pane-shell pp-resize-pane-content flex-1 min-h-0 overflow-hidden'
                       : 'hidden'
                   }
                 >
@@ -3120,7 +3149,9 @@ export default function App() {
 
                 <div
                   className={
-                    rightPaneTab === 'annotations' ? 'flex-1 min-h-0 overflow-hidden' : 'hidden'
+                    rightPaneTab === 'annotations'
+                      ? 'pp-pane-shell pp-resize-pane-content flex-1 min-h-0 overflow-hidden'
+                      : 'hidden'
                   }
                 >
                   <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载批注与笔记面板..." />}>
@@ -3141,21 +3172,15 @@ export default function App() {
 
             {termDrawerOpen && (
               <div
+                data-splitter="drawer"
                 onMouseDown={handleDrawerSplitterMouseDown}
                 onDoubleClick={resetTermDrawerWidth}
                 title="左右拖动调节术语抽屉宽度（双击恢复默认）"
-                className={`w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors ${
-                  activeSplitter === 'drawer'
-                    ? 'bg-indigo-200/80 dark:bg-indigo-500/40'
-                    : 'bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30'
-                }`}
+                className="w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30"
               >
                 <div
-                  className={`w-[2px] h-full transition-colors ${
-                    activeSplitter === 'drawer'
-                      ? 'bg-indigo-500 dark:bg-indigo-400'
-                      : 'bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400'
-                  }`}
+                  data-splitter-bar=""
+                  className="w-[2px] h-full transition-colors bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400"
                 />
                 <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
               </div>
@@ -3165,7 +3190,7 @@ export default function App() {
               <Suspense
                 fallback={
                   <div
-                    style={{ width: `${termDrawerWidth}px` }}
+                    style={{ width: `var(--pp-drawer-width, ${termDrawerWidth}px)` }}
                     className="shrink-0 h-full border-l border-paper-200 dark:border-slate-800"
                   >
                     <WorkbenchPaneSkeleton label="正在加载术语与符号抽屉..." />
@@ -3176,20 +3201,20 @@ export default function App() {
                   key={activePaperDetail.paper.id}
                   open={termDrawerOpen}
                   width={termDrawerWidth}
-                  onClose={() => setTermDrawerOpen(false)}
+                  onClose={handleCloseTermDrawer}
                   items={effectiveGlossary}
                   domain={effectiveDomain}
                   activeHighlightKey={activeHighlight?.highlightKey ?? null}
                   onLocateTerm={handleLocateTerm}
-                  onClearHighlight={() => setActiveHighlight(null)}
+                  onClearHighlight={handleClearHighlight}
                   isStreaming={stageState.running}
                   canRevise={Boolean(activePaperDetail.analysis)}
                   canUndo={Boolean(activePaperDetail.can_undo)}
                   undoing={undoingRevision}
                   onQuickSupplementTerms={handleQuickSupplementTerms}
-                  onOpenRevision={(mode) => handleOpenRevision('terms', mode)}
+                  onOpenRevision={handleOpenTermsRevision}
                   onUndoRevision={handleUndoRevision}
-                  onOpenSettings={() => setSettingsOpen(true)}
+                  onOpenSettings={handleOpenSettings}
                 />
               </Suspense>
             )}

@@ -1,8 +1,8 @@
 ; Inno Setup 6 Script for PaperPrism (PSF-Signed Embeddable Python Runtime)
-; Build via: .\scripts\build_installer.ps1 -Version 1.4.0
+; Build via: .\scripts\build_installer.ps1 (reads version from packaging_manifest.json)
 
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.4.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\PaperPrism"

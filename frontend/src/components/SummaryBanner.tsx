@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   BookOpenCheck,
   ChevronDown,
@@ -23,7 +23,7 @@ interface SummaryBannerProps {
   onCollapsedChange?: (collapsed: boolean) => void;
 }
 
-export function SummaryBanner({
+export const SummaryBanner = memo(function SummaryBanner({
   meta,
   paper,
   paperType,
@@ -197,4 +197,4 @@ export function SummaryBanner({
       </div>
     </section>
   );
-}
+});

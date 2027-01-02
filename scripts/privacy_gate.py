@@ -622,6 +622,121 @@ def run_smoke_test(target: Path) -> list[Finding]:
                             )
                 except Exception as exc:
                     findings.append(Finding("SMOKE_SPA", str(release_dir), f"Root SPA request failed: {exc}"))
+
+                # Verify static demo JSON assets are bundled and actually loadable via backend endpoints
+                manifest_candidates = (
+                    release_dir / "packaging_manifest.json",
+                    release_dir / "_internal" / "packaging_manifest.json",
+                    REPO_ROOT / "packaging_manifest.json",
+                )
+                expected_demo_ids = ["demo-gsca-v1", "demo-biomed-v1", "demo-econ-v1"]
+                for mp in manifest_candidates:
+                    if mp.is_file():
+                        try:
+                            m_data = json.loads(mp.read_text(encoding="utf-8"))
+                            ids = m_data.get("demo_required_ids")
+                            if isinstance(ids, list) and ids:
+                                expected_demo_ids = [str(x) for x in ids]
+                                break
+                        except Exception:
+                            pass
+
+                demo_data_candidates = (
+                    release_dir / "backend" / "services" / "demo_data",
+                    release_dir / "_internal" / "backend" / "services" / "demo_data",
+                )
+                demo_data_dir = next((d for d in demo_data_candidates if d.is_dir()), None)
+                if demo_data_dir is None:
+                    findings.append(
+                        Finding(
+                            "SMOKE_DEMO_DATA",
+                            str(release_dir),
+                            "Bundled backend/services/demo_data directory is missing from release artifact",
+                        )
+                    )
+                else:
+                    json_files = sorted(demo_data_dir.glob("*.json"))
+                    if len(json_files) < len(expected_demo_ids):
+                        findings.append(
+                            Finding(
+                                "SMOKE_DEMO_DATA",
+                                str(demo_data_dir),
+                                f"Expected >= {len(expected_demo_ids)} demo JSON files, found {len(json_files)}",
+                            )
+                        )
+                    else:
+                        for jf in json_files:
+                            try:
+                                json.loads(jf.read_text(encoding="utf-8"))
+                            except Exception as exc:
+                                findings.append(
+                                    Finding("SMOKE_DEMO_DATA", str(jf), f"Invalid demo JSON file: {exc}")
+                                )
+
+                demos_list_url = f"http://127.0.0.1:{port}/api/papers/demos"
+                try:
+                    with no_proxy_opener.open(demos_list_url, timeout=4.0) as resp:
+                        demos_payload = json.loads(resp.read().decode("utf-8"))
+                    if resp.status != 200 or not isinstance(demos_payload, list):
+                        findings.append(
+                            Finding("SMOKE_DEMO_API", str(release_dir), f"Unexpected /api/papers/demos response: {demos_payload!r}")
+                        )
+                    else:
+                        returned_ids = {str(item.get("id", "")) for item in demos_payload if isinstance(item, dict)}
+                        missing_ids = [did for did in expected_demo_ids if did not in returned_ids]
+                        if missing_ids:
+                            findings.append(
+                                Finding(
+                                    "SMOKE_DEMO_API",
+                                    str(release_dir),
+                                    f"/api/papers/demos missing expected demo IDs: {missing_ids}",
+                                )
+                            )
+                except Exception as exc:
+                    findings.append(Finding("SMOKE_DEMO_API", str(release_dir), f"/api/papers/demos failed: {exc}"))
+
+                primary_demo_id = expected_demo_ids[0]
+                demo_load_url = f"http://127.0.0.1:{port}/api/papers/demo"
+                try:
+                    req = urllib.request.Request(
+                        demo_load_url,
+                        data=json.dumps({"demo_id": primary_demo_id}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with no_proxy_opener.open(req, timeout=10.0) as resp:
+                        load_payload = json.loads(resp.read().decode("utf-8"))
+                    if resp.status != 200 or load_payload.get("id") != primary_demo_id:
+                        findings.append(
+                            Finding(
+                                "SMOKE_DEMO_LOAD",
+                                str(release_dir),
+                                f"POST /api/papers/demo failed for {primary_demo_id}: {load_payload!r}",
+                            )
+                        )
+                    else:
+                        detail_url = f"http://127.0.0.1:{port}/api/papers/{primary_demo_id}"
+                        with no_proxy_opener.open(detail_url, timeout=6.0) as dresp:
+                            detail_payload = json.loads(dresp.read().decode("utf-8"))
+                        analysis = detail_payload.get("analysis") if isinstance(detail_payload, dict) else None
+                        nodes = (
+                            analysis.get("architecture_graph", {}).get("nodes", [])
+                            if isinstance(analysis, dict)
+                            else []
+                        )
+                        innovations = analysis.get("innovations", []) if isinstance(analysis, dict) else []
+                        if not nodes or not innovations:
+                            findings.append(
+                                Finding(
+                                    "SMOKE_DEMO_LOAD",
+                                    str(release_dir),
+                                    f"Loaded demo {primary_demo_id} missing graph nodes ({len(nodes)}) or innovations ({len(innovations)})",
+                                )
+                            )
+                except Exception as exc:
+                    findings.append(
+                        Finding("SMOKE_DEMO_LOAD", str(release_dir), f"Demo paper runtime load check failed: {exc}")
+                    )
             finally:
                 if proc.poll() is None:
                     proc.terminate()

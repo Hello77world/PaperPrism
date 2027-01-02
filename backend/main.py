@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 import backend.config as backend_config
 from backend.config import PROJECT_ROOT, ensure_data_dirs
+from backend.runtime_paths import get_app_version
 from backend.routers import (
     analysis_router,
     annotations_router,
@@ -89,7 +90,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="PaperPrism - Multi-Disciplinary Academic Paper Workbench API",
-    version="1.3.0",
+    version=get_app_version(),
     lifespan=lifespan,
 )
 

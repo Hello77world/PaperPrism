@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -50,7 +50,7 @@ function formatFirstAnchorLabel(anchor?: string | null): string {
   return '全文语境';
 }
 
-export function TermDrawer({
+export const TermDrawer = memo(function TermDrawer({
   open,
   width,
   onClose,
@@ -148,8 +148,8 @@ export function TermDrawer({
 
   return (
     <aside
-      style={{ width: `${width}px` }}
-      className="pp-analysis-scope shrink-0 h-full bg-white dark:bg-slate-900 border-l border-paper-200 dark:border-slate-800 flex flex-col overflow-hidden z-10"
+      style={{ width: `var(--pp-drawer-width, ${width}px)` }}
+      className="pp-analysis-scope pp-pane-shell pp-resize-pane-content shrink-0 h-full bg-white dark:bg-slate-900 border-l border-paper-200 dark:border-slate-800 flex flex-col overflow-hidden z-10"
     >
       {/* Drawer Header */}
       <div className="px-3.5 py-2.5 border-b border-paper-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-paper-50/80 dark:bg-slate-900">
@@ -479,4 +479,4 @@ export function TermDrawer({
       </div>
     </aside>
   );
-}
+});

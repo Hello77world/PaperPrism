@@ -32,6 +32,7 @@ if str(_INITIAL_APP_ROOT) not in sys.path:
 from backend.runtime_paths import (  # noqa: E402
     ensure_user_data_dirs,
     get_app_root,
+    get_app_version,
     get_assets_dir,
     get_edge_profile_dir,
     get_frontend_dist_dir,
@@ -53,7 +54,7 @@ EDGE_PROFILE_DIR = get_edge_profile_dir()
 APP_TITLE = "PaperPrism — 多学科论文精读工作台"
 APP_TITLE_PREFIX = "PaperPrism"
 APP_USER_MODEL_ID = "PaperPrism.Desktop.V1.3"
-APP_VERSION = "1.3.0"
+APP_VERSION = get_app_version()
 PREFERRED_HOST = "127.0.0.1"
 PREFERRED_PORT = 8765
 PORT_CANDIDATES: tuple[int, ...] = (8765, 8766, 8767)

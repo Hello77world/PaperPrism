@@ -2,7 +2,7 @@
     [switch]$SkipFrontendBuild,
     [switch]$InstallPyInstaller,
     [switch]$SkipSmokeTest,
-    [string]$Version = "1.3"
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,6 +10,14 @@ $ProgressPreference = "SilentlyContinue"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$ManifestPath = Join-Path $RootDir "packaging_manifest.json"
+if (-not (Test-Path $ManifestPath -PathType Leaf)) {
+    throw "缺少共享打包清单: $ManifestPath"
+}
+$Manifest = Get-Content -Path $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = [string]$Manifest.version
+}
 $VenvPython = Join-Path $RootDir "backend\.venv\Scripts\python.exe"
 $FrontendDir = Join-Path $RootDir "frontend"
 $FrontendIndex = Join-Path $RootDir "frontend\dist\index.html"
