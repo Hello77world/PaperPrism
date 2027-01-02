@@ -89,8 +89,8 @@ export function HistoryDrawer({
     });
     // Float actively analyzing papers to the top for instant multi-paper visibility
     return [...list].sort((a, b) => {
-      const aRun = Boolean(analysisTasksByPaperId?.[a.id]?.running || a.active_stage) ? 1 : 0;
-      const bRun = Boolean(analysisTasksByPaperId?.[b.id]?.running || b.active_stage) ? 1 : 0;
+      const aRun = analysisTasksByPaperId?.[a.id]?.running || a.active_stage ? 1 : 0;
+      const bRun = analysisTasksByPaperId?.[b.id]?.running || b.active_stage ? 1 : 0;
       return bRun - aRun;
     });
   }, [papers, query, folderFilter, analysisTasksByPaperId]);

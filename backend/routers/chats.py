@@ -84,7 +84,8 @@ async def explain_selection(
         )
         raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
 
-    interaction_usage = db.record_interaction_usage(
+    interaction_usage = await asyncio.to_thread(
+        db.record_interaction_usage,
         paper_id,
         kind="explain",
         usage=result.get("usage"),
@@ -100,7 +101,7 @@ async def list_paper_chats(paper_id: str) -> list[ChatSessionItem]:
     record = await asyncio.to_thread(_ensure_fresh_demo_or_get, paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
-    sessions = db.list_chat_sessions(paper_id)
+    sessions = await asyncio.to_thread(db.list_chat_sessions, paper_id)
     return [ChatSessionItem(**s) for s in sessions]
 
 
@@ -112,7 +113,8 @@ async def create_paper_chat_session(
     record = await asyncio.to_thread(_ensure_fresh_demo_or_get, paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
-    session = db.create_chat_session(
+    session = await asyncio.to_thread(
+        db.create_chat_session,
         paper_id,
         title=payload.title if payload else None,
     )
@@ -121,7 +123,7 @@ async def create_paper_chat_session(
 
 @router.delete("/api/papers/{paper_id}/chats/{session_id}")
 async def delete_paper_chat_session(paper_id: str, session_id: str) -> dict[str, Any]:
-    deleted = db.delete_chat_session(paper_id, session_id)
+    deleted = await asyncio.to_thread(db.delete_chat_session, paper_id, session_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="对话记录不存在。")
     return {"deleted": True, "id": session_id}
@@ -167,7 +169,7 @@ async def paper_chat(
     # If client passed session_id without history, load persisted session history automatically
     history_dicts = [item.model_dump() for item in payload.history]
     if not history_dicts and payload.session_id and not payload.ignore_session_history:
-        existing_session = db.get_chat_session(paper_id, payload.session_id)
+        existing_session = await asyncio.to_thread(db.get_chat_session, paper_id, payload.session_id)
         if existing_session:
             history_dicts = [
                 {"role": m["role"], "content": m["content"]}
@@ -195,7 +197,8 @@ async def paper_chat(
         )
         raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
 
-    session = db.append_chat_turn(
+    session = await asyncio.to_thread(
+        db.append_chat_turn,
         paper_id,
         session_id=payload.session_id,
         question=question_text,
@@ -206,7 +209,8 @@ async def paper_chat(
         context_coverage=result.get("context_coverage"),
         usage=result.get("usage"),
     )
-    interaction_usage = db.record_interaction_usage(
+    interaction_usage = await asyncio.to_thread(
+        db.record_interaction_usage,
         paper_id,
         kind="chat",
         usage=result.get("usage"),
@@ -249,7 +253,7 @@ async def paper_chat_stream(
 
     history_dicts = [item.model_dump() for item in payload.history]
     if not history_dicts and payload.session_id and not payload.ignore_session_history:
-        existing_session = db.get_chat_session(paper_id, payload.session_id)
+        existing_session = await asyncio.to_thread(db.get_chat_session, paper_id, payload.session_id)
         if existing_session:
             history_dicts = [
                 {"role": m["role"], "content": m["content"]}
@@ -290,7 +294,8 @@ async def paper_chat_stream(
                 elif event_name == "final":
                     if await request.is_disconnected():
                         return
-                    session = db.append_chat_turn(
+                    session = await asyncio.to_thread(
+                        db.append_chat_turn,
                         paper_id,
                         session_id=payload.session_id,
                         question=question_text,
@@ -301,7 +306,8 @@ async def paper_chat_stream(
                         context_coverage=event_data.get("context_coverage"),
                         usage=event_data.get("usage"),
                     )
-                    interaction_usage = db.record_interaction_usage(
+                    interaction_usage = await asyncio.to_thread(
+                        db.record_interaction_usage,
                         paper_id,
                         kind="chat",
                         usage=event_data.get("usage"),
@@ -399,7 +405,8 @@ async def get_or_generate_suggested_questions(
         )
         raise AppDiagnosticError(status_code=status_code, diagnostic=diagnostic) from exc
 
-    interaction_usage = db.record_interaction_usage(
+    interaction_usage = await asyncio.to_thread(
+        db.record_interaction_usage,
         paper_id,
         kind="chat",
         usage=result.get("usage"),

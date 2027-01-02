@@ -16,13 +16,13 @@
 - `scripts/`：打包发布、安装运行与隐私门禁脚本（含 `privacy_gate.py`）
 
 ## 超大文件提醒（修改时请局部读取，避免整文件加载）
-- 前端：`App.tsx` (~3949 行)、`PdfViewer.tsx` (~3752 行)、`ArchGraph.tsx` (~3640 行)、`HomePage.tsx` (~2831 行)、`PaperChatPanel.tsx` (~2231 行)、`SettingsModal.tsx` (~2203 行)
-- 后端：`extractor.py` (~3742 行)、`demo_paper.py` (~2321 行)、`db.py` (~1672 行)、`main.py` (~1536 行)
+- 前端：`PdfViewer.tsx` (~3779 行)、`App.tsx` (~3607 行)、`HomePage.tsx` (~2977 行)、`PaperChatPanel.tsx` (~2617 行)、`SettingsModal.tsx` (~2169 行)、`pdfTextMatch.ts` (~1545 行)
+- 后端与桌面壳：`extractor.py` (~4021 行)、`db.py` (~1878 行)、`llm_client.py` (~1590 行)、`desktop_app.py` (~1256 行)
 
 ## 常用验证命令
-- **前端类型检查与构建**：
+- **前端类型检查、单测与构建**：
   ```powershell
-  cd frontend && npx tsc --noEmit && npm run build
+  cd frontend; npx tsc --noEmit; npm test; npm run build
   ```
 - **后端测试**：
   ```powershell

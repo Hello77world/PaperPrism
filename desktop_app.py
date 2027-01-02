@@ -53,8 +53,8 @@ EDGE_PROFILE_DIR = get_edge_profile_dir()
 
 APP_TITLE = "PaperPrism — 多学科论文精读工作台"
 APP_TITLE_PREFIX = "PaperPrism"
-APP_USER_MODEL_ID = "PaperPrism.Desktop.V1.3"
 APP_VERSION = get_app_version()
+APP_USER_MODEL_ID = f"PaperPrism.Desktop.V{APP_VERSION}"
 PREFERRED_HOST = "127.0.0.1"
 PREFERRED_PORT = 8765
 PORT_CANDIDATES: tuple[int, ...] = (8765, 8766, 8767)

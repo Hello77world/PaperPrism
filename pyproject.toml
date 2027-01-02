@@ -1,0 +1,34 @@
+[project]
+name = "paperprism"
+version = "1.4.1"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [
+    ".git",
+    ".venv",
+    "backend/.venv",
+    "backend/data",
+    "build",
+    "dist",
+    "frontend",
+    "logs",
+    "release",
+    "_github_refs",
+]
+
+[tool.ruff.lint]
+# Focus on real bugs, undefined names, unused imports/variables, and async pitfalls
+# without forcing noisy stylistic rewrites across legacy files.
+select = ["E9", "F", "B", "ASYNC"]
+ignore = [
+    "B008",  # FastAPI Depends()/Body()/Query()/File() in function defaults
+    "B904",  # raise without from inside legacy error handlers
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/pipeline/extractor.py" = ["F401"]
+"backend/main.py" = ["F401"]
+"backend/tests/**/*.py" = ["B011", "B017", "F841"]

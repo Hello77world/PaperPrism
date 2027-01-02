@@ -65,6 +65,11 @@ class _ActiveAnalysisTask:
     model: str = ""
     started_at: str = field(default_factory=db.utc_now_iso)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    runner_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    last_partial_chunk: str | None = field(default=None, repr=False)
+    terminal_chunk: str | None = field(default=None, repr=False)
+    finished: bool = field(default=False, repr=False)
+    subscribers: set[asyncio.Queue[str | None]] = field(default_factory=set, repr=False)
 
     def to_item(self) -> ActiveAnalysisTaskItem:
         return ActiveAnalysisTaskItem(
@@ -77,6 +82,57 @@ class _ActiveAnalysisTask:
             model=self.model,
             started_at=self.started_at,
         )
+
+    def snapshot_chunks(self) -> list[str]:
+        chunks = [
+            _format_sse(
+                "stage",
+                {
+                    "stage": self.stage,
+                    "message": self.message,
+                    "progress": self.progress,
+                },
+            )
+        ]
+        if self.last_partial_chunk:
+            chunks.append(self.last_partial_chunk)
+        return chunks
+
+    def publish(self, chunk: str) -> None:
+        if self.finished:
+            return
+        _update_task_from_sse_chunk(self, chunk)
+        if chunk.startswith("event: partial"):
+            self.last_partial_chunk = chunk
+        for q in list(self.subscribers):
+            q.put_nowait(chunk)
+
+    def subscribe(self, *, replay_snapshot: bool = True) -> tuple[list[str], asyncio.Queue[str | None]]:
+        q: asyncio.Queue[str | None] = asyncio.Queue()
+        if self.finished:
+            chunks = [self.terminal_chunk] if self.terminal_chunk else []
+            q.put_nowait(None)
+            return chunks, q
+        snapshots = self.snapshot_chunks() if replay_snapshot else []
+        self.subscribers.add(q)
+        return snapshots, q
+
+    def unsubscribe(self, q: asyncio.Queue[str | None]) -> None:
+        self.subscribers.discard(q)
+
+    def finish(self, terminal_chunk: str | None = None) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        self.terminal_chunk = terminal_chunk
+        for q in list(self.subscribers):
+            if terminal_chunk is not None:
+                q.put_nowait(terminal_chunk)
+            q.put_nowait(None)
+        self.subscribers.clear()
+
+    def request_cancel(self) -> None:
+        self.cancel_event.set()
 
 
 # Per-paper concurrent analysis registry (keyed strictly by paper_id so multiple papers run independently)
@@ -96,10 +152,16 @@ async def _ingest_pdf_bytes(
     if not pdf_bytes or not pdf_bytes.lstrip().startswith(b"%PDF"):
         raise diag_pdf_invalid_type(filename)
 
-    ensure_data_dirs()
+    def _lookup_existing_by_sha() -> dict[str, Any] | None:
+        ensure_data_dirs()
+        rec = db.get_paper_by_sha256(sha256)
+        if rec is not None and db.resolve_pdf_path(rec.get("pdf_path"), rec["id"]).exists():
+            return rec
+        return None
+
     sha256 = hashlib.sha256(pdf_bytes).hexdigest()
-    existing = db.get_paper_by_sha256(sha256)
-    if existing is not None and db.resolve_pdf_path(existing.get("pdf_path"), existing["id"]).exists():
+    existing = await asyncio.to_thread(_lookup_existing_by_sha)
+    if existing is not None:
         return existing
 
     paper_id = sha256[:16]
@@ -112,8 +174,8 @@ async def _ingest_pdf_bytes(
 
     async with _PDF_INGEST_SEMAPHORE:
         # Re-check deduplication after acquiring semaphore in case an identical PDF finished concurrently
-        existing_after = db.get_paper_by_sha256(sha256)
-        if existing_after is not None and db.resolve_pdf_path(existing_after.get("pdf_path"), existing_after["id"]).exists():
+        existing_after = await asyncio.to_thread(_lookup_existing_by_sha)
+        if existing_after is not None:
             return existing_after
 
         await asyncio.to_thread(_write_pdf_atomic, pdf_path, pdf_bytes)
@@ -131,13 +193,13 @@ async def _ingest_pdf_bytes(
         try:
             parsed = await asyncio.to_thread(_get_parser().parse, pdf_path, paper_id=paper_id, figures_dir=fig_dir)
         except PDFEncryptedError as exc:
-            _safe_unlink(pdf_path)
+            await asyncio.to_thread(_safe_unlink, pdf_path)
             raise diag_pdf_encrypted(filename) from exc
         except PDFCorruptedError as exc:
-            _safe_unlink(pdf_path)
+            await asyncio.to_thread(_safe_unlink, pdf_path)
             raise diag_pdf_corrupted(filename, str(exc)) from exc
         except Exception as exc:
-            _safe_unlink(pdf_path)
+            await asyncio.to_thread(_safe_unlink, pdf_path)
             raise diag_pdf_corrupted(filename, str(exc)) from exc
 
     blocks_map = {b.block_id: b.model_dump() for b in parsed.blocks}
@@ -148,7 +210,8 @@ async def _ingest_pdf_bytes(
         source_id = source_id or arxiv_id
         source_url = source_url or f"https://arxiv.org/abs/{arxiv_id}"
 
-    return db.upsert_paper(
+    return await asyncio.to_thread(
+        db.upsert_paper,
         paper_id=paper_id,
         sha256=sha256,
         title=parsed.title,

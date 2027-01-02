@@ -17,12 +17,12 @@ router = APIRouter()
 
 
 @router.get("/api/folders", response_model=list[PaperFolderItem])
-async def list_folders() -> list[PaperFolderItem]:
+def list_folders() -> list[PaperFolderItem]:
     return [PaperFolderItem(**f) for f in db.list_folders()]
 
 
 @router.post("/api/folders", response_model=PaperFolderItem)
-async def create_folder(payload: PaperFolderCreateRequest) -> PaperFolderItem:
+def create_folder(payload: PaperFolderCreateRequest) -> PaperFolderItem:
     try:
         folder = db.create_folder(name=payload.name, color=payload.color)
     except ValueError as exc:
@@ -31,7 +31,7 @@ async def create_folder(payload: PaperFolderCreateRequest) -> PaperFolderItem:
 
 
 @router.patch("/api/folders/{folder_id}", response_model=PaperFolderItem)
-async def update_folder(
+def update_folder(
     folder_id: str,
     payload: PaperFolderUpdateRequest,
 ) -> PaperFolderItem:
@@ -50,7 +50,7 @@ async def update_folder(
 
 
 @router.delete("/api/folders/{folder_id}")
-async def delete_folder(folder_id: str) -> dict[str, Any]:
+def delete_folder(folder_id: str) -> dict[str, Any]:
     deleted = db.delete_folder(folder_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="文件夹不存在。")
@@ -58,7 +58,7 @@ async def delete_folder(folder_id: str) -> dict[str, Any]:
 
 
 @router.post("/api/papers/batch-folder", response_model=PaperBatchFolderResponse)
-async def batch_assign_paper_folder(
+def batch_assign_paper_folder(
     payload: PaperBatchFolderRequest,
 ) -> PaperBatchFolderResponse:
     clean_folder_id = (payload.folder_id or "").strip() or None

@@ -26,9 +26,15 @@ def test_single_version_source_across_repo() -> None:
     match = re.search(r'#define\s+AppVersion\s+"([^"]+)"', iss_text)
     assert match is not None, "installer/paperprism.iss missing default AppVersion define"
     assert match.group(1) == expected_version
+    assert 'AppUserModelID: "PaperPrism.Desktop.V{#AppVersion}"' in iss_text
+
+    import desktop_app
+    from backend.services import paper_importer
 
     desktop_src = (REPO_ROOT / "desktop_app.py").read_text(encoding="utf-8")
     assert "APP_VERSION = get_app_version()" in desktop_src
+    assert desktop_app.APP_USER_MODEL_ID == f"PaperPrism.Desktop.V{expected_version}"
+    assert paper_importer._USER_AGENT.startswith(f"PaperPrism/{expected_version} ")
 
 
 def test_packaging_manifest_whitelists_and_demo_json_assets_exist() -> None:

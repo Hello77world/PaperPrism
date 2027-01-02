@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import httpx
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
 
 from backend.config import PROVIDER_DEFAULTS, get_env_api_key
 from backend.schemas import (
@@ -1109,6 +1110,13 @@ def _is_bad_request_error(exc: Exception) -> bool:
     ) or _is_vision_unsupported_error(exc)
 
 
+_LLM_TRANSIENT_MAX_RETRIES = 2
+_LLM_RETRY_BASE_DELAY_SEC = 0.8
+_LLM_RETRY_CANCEL_POLL_SEC = 0.1
+_RETRYABLE_HTTP_STATUS_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
+_NON_RETRYABLE_HTTP_STATUS_CODES: frozenset[int] = frozenset({400, 401, 402, 403, 404, 422})
+
+
 async def _is_cancelled(cancel_check: Callable[[], Awaitable[bool] | bool] | None) -> bool:
     if cancel_check is None:
         return False
@@ -1116,6 +1124,113 @@ async def _is_cancelled(cancel_check: Callable[[], Awaitable[bool] | bool] | Non
     if inspect.isawaitable(res):
         return bool(await res)
     return bool(res)
+
+
+def _extract_http_status_code(exc: Exception) -> int | None:
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        return int(exc.response.status_code)
+    resp = getattr(exc, "response", None)
+    resp_code = getattr(resp, "status_code", None)
+    if isinstance(resp_code, int):
+        return resp_code
+    return None
+
+
+def _is_retryable_transient_error(exc: Exception) -> bool:
+    """Return True only for transient upstream/network faults (429/502/503/504/connection reset/timeout)."""
+    if isinstance(
+        exc,
+        (
+            AnalysisCancelledError,
+            asyncio.CancelledError,
+            LLMConfigurationError,
+            LLMAuthError,
+            LLMJsonParseError,
+            json.JSONDecodeError,
+            ValueError,
+            TypeError,
+        ),
+    ):
+        return False
+
+    status_code = _extract_http_status_code(exc)
+    if status_code is not None:
+        if status_code in _NON_RETRYABLE_HTTP_STATUS_CODES:
+            return False
+        if status_code in _RETRYABLE_HTTP_STATUS_CODES:
+            low_msg = str(exc).lower()
+            if status_code == 429 and any(
+                tok in low_msg for tok in ("insufficient_balance", "credit balance is too low")
+            ):
+                return False
+            return True
+        return False
+
+    if isinstance(
+        exc,
+        (
+            APIConnectionError,
+            APITimeoutError,
+            httpx.TransportError,
+            httpx.TimeoutException,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+            TimeoutError,
+        ),
+    ):
+        return True
+
+    if _is_bad_request_error(exc):
+        return False
+
+    low_msg = str(exc).lower()
+    if any(
+        tok in low_msg
+        for tok in ("error code: 400", "error code: 401", "error code: 403", "error code: 404")
+    ):
+        return False
+    return any(
+        tok in low_msg
+        for tok in (
+            "connection reset",
+            "remoteprotocolerror",
+            "server disconnected",
+            "connection aborted",
+            "broken pipe",
+            "eof occurred",
+            "temporarily unavailable",
+            "bad gateway",
+            "service unavailable",
+            "gateway timeout",
+            "error code: 429",
+            "error code: 502",
+            "error code: 503",
+            "error code: 504",
+        )
+    )
+
+
+async def _sleep_with_cancel(
+    delay_sec: float,
+    cancel_check: Callable[[], Awaitable[bool] | bool] | None,
+) -> None:
+    """Sleep for delay_sec while honoring cancel_check promptly."""
+    if await _is_cancelled(cancel_check):
+        raise AnalysisCancelledError("客户端已取消请求")
+    remaining = float(delay_sec)
+    if remaining <= 0:
+        return
+    step = max(0.01, float(_LLM_RETRY_CANCEL_POLL_SEC))
+    while remaining > 0:
+        chunk = min(remaining, step)
+        await asyncio.sleep(chunk)
+        remaining -= chunk
+        if await _is_cancelled(cancel_check):
+            raise AnalysisCancelledError("客户端已取消请求")
 
 
 def create_openai_client(config: LLMConfig) -> AsyncOpenAI:
@@ -1273,19 +1388,42 @@ class UnifiedLLMClient:
                 base_kwargs["max_tokens"] = eff_max_tokens
 
             candidates = _build_thinking_candidates(config)
-            resp, chosen, vision_fallback_reason = await self._create_with_fallback(
-                client,
-                config,
-                base_kwargs,
-                candidates,
-                text_only_messages=text_only_messages if has_vision_payload else None,
-            )
-
-            content, usage = await self._consume_response(
-                resp,
-                progress_cb=progress_cb,
-                cancel_check=cancel_check,
-            )
+            retry_state = [0]
+            while True:
+                if retry_state[0] > 0 and await _is_cancelled(cancel_check):
+                    raise AnalysisCancelledError("客户端已取消解析")
+                resp, chosen, vision_fallback_reason = await self._create_with_fallback(
+                    client,
+                    config,
+                    base_kwargs,
+                    candidates,
+                    text_only_messages=text_only_messages if has_vision_payload else None,
+                    cancel_check=cancel_check,
+                    retry_state=retry_state,
+                )
+                try:
+                    content, usage = await self._consume_response(
+                        resp,
+                        progress_cb=progress_cb,
+                        cancel_check=cancel_check,
+                    )
+                    break
+                except Exception as exc:
+                    if not _is_retryable_transient_error(exc) or retry_state[0] >= _LLM_TRANSIENT_MAX_RETRIES:
+                        raise
+                    retry_idx = retry_state[0]
+                    retry_state[0] += 1
+                    delay = _LLM_RETRY_BASE_DELAY_SEC * (2**retry_idx)
+                    logger.warning(
+                        "LLM stream transient interruption (%s / %s, retry %d/%d in %.1fs): %s",
+                        config.provider,
+                        config.model,
+                        retry_state[0],
+                        _LLM_TRANSIENT_MAX_RETRIES,
+                        delay,
+                        _scrub_secret(str(exc), config.api_key)[:200],
+                    )
+                    await _sleep_with_cancel(delay, cancel_check)
 
             usage.requested_reasoning_effort = config.reasoning_effort or "model_default"
             usage.actual_reasoning_effort = chosen.actual_effort
@@ -1351,6 +1489,7 @@ class UnifiedLLMClient:
                 base_kwargs,
                 candidates,
                 text_only_messages=text_only_messages if has_vision_payload else None,
+                cancel_check=cancel_check,
             )
 
             final_usage = TokenUsage()
@@ -1434,6 +1573,39 @@ class UnifiedLLMClient:
         return parsed
 
     @staticmethod
+    async def _create_completion_with_retry(
+        client: AsyncOpenAI,
+        config: LLMConfig,
+        attempt_kwargs: dict[str, Any],
+        *,
+        cancel_check: Callable[[], Awaitable[bool] | bool] | None = None,
+        retry_state: list[int] | None = None,
+    ) -> Any:
+        """Invoke chat.completions.create with bounded exponential backoff on transient failures."""
+        counter = retry_state if retry_state is not None else [0]
+        while True:
+            if counter[0] > 0 and await _is_cancelled(cancel_check):
+                raise AnalysisCancelledError("客户端已取消请求")
+            try:
+                return await client.chat.completions.create(**attempt_kwargs)
+            except Exception as exc:
+                if not _is_retryable_transient_error(exc) or counter[0] >= _LLM_TRANSIENT_MAX_RETRIES:
+                    raise
+                retry_idx = counter[0]
+                counter[0] += 1
+                delay = _LLM_RETRY_BASE_DELAY_SEC * (2**retry_idx)
+                logger.warning(
+                    "LLM transient error (%s / %s, retry %d/%d in %.1fs): %s",
+                    config.provider,
+                    config.model,
+                    counter[0],
+                    _LLM_TRANSIENT_MAX_RETRIES,
+                    delay,
+                    _scrub_secret(str(exc), config.api_key)[:200],
+                )
+                await _sleep_with_cancel(delay, cancel_check)
+
+    @staticmethod
     async def _create_with_fallback(
         client: AsyncOpenAI,
         config: LLMConfig,
@@ -1441,11 +1613,14 @@ class UnifiedLLMClient:
         candidates: list[_ThinkingCandidate],
         *,
         text_only_messages: list[dict[str, Any]] | None = None,
+        cancel_check: Callable[[], Awaitable[bool] | bool] | None = None,
+        retry_state: list[int] | None = None,
     ) -> tuple[Any, _ThinkingCandidate, str | None]:
         """Try ordered thinking parameter candidates, with graceful vision/param 400/422 fallbacks."""
         working_base = dict(base_kwargs)
         vision_active = text_only_messages is not None
         vision_fallback_reason: str | None = None
+        shared_retry_state = retry_state if retry_state is not None else [0]
 
         for idx, cand in enumerate(candidates):
             attempt_kwargs = dict(working_base)
@@ -1453,8 +1628,16 @@ class UnifiedLLMClient:
 
             while True:
                 try:
-                    resp = await client.chat.completions.create(**attempt_kwargs)
+                    resp = await UnifiedLLMClient._create_completion_with_retry(
+                        client,
+                        config,
+                        attempt_kwargs,
+                        cancel_check=cancel_check,
+                        retry_state=shared_retry_state,
+                    )
                     return resp, cand, vision_fallback_reason
+                except AnalysisCancelledError:
+                    raise
                 except Exception as exc:
                     if not _is_bad_request_error(exc):
                         raise

@@ -67,8 +67,8 @@ Type: files; Name: "{app}\PaperPrism.exe"
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\PaperPrism"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\desktop_app.py"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\paperprism.ico"; Comment: "PaperPrism — Academic Paper Reading Workbench"; AppUserModelID: "PaperPrism.Desktop.V1.3"
-Name: "{autodesktop}\PaperPrism"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\desktop_app.py"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\paperprism.ico"; Comment: "PaperPrism — Academic Paper Reading Workbench"; AppUserModelID: "PaperPrism.Desktop.V1.3"; Tasks: desktopicon
+Name: "{autoprograms}\PaperPrism"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\desktop_app.py"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\paperprism.ico"; Comment: "PaperPrism — Academic Paper Reading Workbench"; AppUserModelID: "PaperPrism.Desktop.V{#AppVersion}"
+Name: "{autodesktop}\PaperPrism"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\desktop_app.py"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\paperprism.ico"; Comment: "PaperPrism — Academic Paper Reading Workbench"; AppUserModelID: "PaperPrism.Desktop.V{#AppVersion}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\desktop_app.py"""; WorkingDir: "{app}"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent

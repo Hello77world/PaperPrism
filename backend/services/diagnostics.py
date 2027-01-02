@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any
 
 import httpx
 
@@ -263,6 +262,16 @@ def diag_import_ssrf_blocked(url: str) -> AppDiagnosticError:
     )
 
 
+def _format_size_limit(max_bytes: int) -> str:
+    if max_bytes >= 1024 * 1024:
+        mb = max_bytes / (1024 * 1024)
+        return f"{int(mb)} MB" if mb.is_integer() else f"{mb:.1f} MB"
+    if max_bytes >= 1024:
+        kb = max_bytes / 1024
+        return f"{int(kb)} KB" if kb.is_integer() else f"{kb:.1f} KB"
+    return f"{max_bytes} B"
+
+
 def diag_import_file_too_large(url: str, max_mb: int = 80) -> AppDiagnosticError:
     safe_url = scrub_sensitive_text(url)
     return AppDiagnosticError(
@@ -276,6 +285,66 @@ def diag_import_file_too_large(url: str, max_mb: int = 80) -> AppDiagnosticError
             ],
             solutions=[
                 "建议先在浏览器下载并在本地压缩/拆分核心正文页后，通过本地拖拽上传解析。",
+            ],
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_upload_file_too_large(filename: str, max_bytes: int = 80 * 1024 * 1024) -> AppDiagnosticError:
+    safe_name = scrub_sensitive_text(filename)
+    limit_label = _format_size_limit(max_bytes)
+    return AppDiagnosticError(
+        status_code=413,
+        diagnostic=ErrorDiagnostic(
+            code="upload_file_too_large",
+            title=f"单个 PDF 文件超过 {limit_label} 上限",
+            message=f"文件「{safe_name}」超过单篇上传体积限制（{limit_label}），已中止读取。",
+            causes=[
+                "上传的 PDF 包含超高分辨率扫描图、整本电子书或大型附录合集。",
+            ],
+            solutions=[
+                f"请将 PDF 压缩或拆分为不超过 {limit_label} 的核心论文正文后重新上传。",
+            ],
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_upload_batch_too_many_files(file_count: int, max_files: int = 20) -> AppDiagnosticError:
+    return AppDiagnosticError(
+        status_code=400,
+        diagnostic=ErrorDiagnostic(
+            code="upload_batch_too_many_files",
+            title=f"单次批量上传文件数超过 {max_files} 篇上限",
+            message=f"本次选择了 {file_count} 个文件，超过单次批量上传数量上限（最多 {max_files} 篇）。",
+            causes=[
+                "一次性拖入或选择了过多本地 PDF 文件，可能导致内存与磁盘 I/O 压力过大。",
+            ],
+            solutions=[
+                f"请分批上传，每次最多选择 {max_files} 篇 PDF 论文。",
+            ],
+            retryable=False,
+            action="upload_local",
+        ),
+    )
+
+
+def diag_upload_batch_too_large(max_bytes: int = 200 * 1024 * 1024) -> AppDiagnosticError:
+    limit_label = _format_size_limit(max_bytes)
+    return AppDiagnosticError(
+        status_code=413,
+        diagnostic=ErrorDiagnostic(
+            code="upload_batch_too_large",
+            title=f"单次批量上传总大小超过 {limit_label} 上限",
+            message=f"本次批量上传的累计文件体积超过 {limit_label} 上限，已立即中止读取以保护内存安全。",
+            causes=[
+                "批量上传中包含多篇超大扫描版 PDF 或高分辨率图像论文。",
+            ],
+            solutions=[
+                f"请减少单次批量上传的文件数量，确保每批总大小不超过 {limit_label} 后分批上传。",
             ],
             retryable=False,
             action="upload_local",

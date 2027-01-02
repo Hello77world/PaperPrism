@@ -883,13 +883,14 @@ export const ArchGraph = memo(function ArchGraph(props: ArchGraphProps) {
     setFocusTrigger((v) => v + 1);
   }, [macroGroups]);
 
+  const onSelectNode = props.onSelectNode;
   const handleCollapseAll = useCallback(() => {
     setDrilldownGroupId(null);
     setExpandedGroupIds(new Set());
     setLastFocusedGroupId(null);
-    props.onSelectNode(null);
+    onSelectNode(null);
     setFocusTrigger((v) => v + 1);
-  }, [props.onSelectNode]);
+  }, [onSelectNode]);
 
   const handleDrilldownGroup = useCallback((groupId: string) => {
     setDrilldownGroupId(groupId);

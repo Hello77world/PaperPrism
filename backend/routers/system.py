@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Query, Request
 
 from backend.config import has_env_deepseek, has_env_gemini
@@ -66,7 +68,7 @@ async def search_library(
     scope: SearchScope = Query(default="all", description="检索范围"),
     limit: int = Query(default=30, ge=1, le=200, description="返回条数上限"),
 ) -> SearchResponse:
-    result = db.search_papers(query=q, scope=scope, limit=limit)
+    result = await asyncio.to_thread(db.search_papers, query=q, scope=scope, limit=limit)
     return SearchResponse(
         query=result["query"],
         scope=result["scope"],

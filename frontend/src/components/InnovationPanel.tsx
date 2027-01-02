@@ -185,6 +185,21 @@ export const InnovationPanel = memo(function InnovationPanel({
             {stats.total}
           </span>
 
+          {collapsed && isSurvey && familyCount > 0 && (
+            <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-teal-50 dark:bg-teal-500/15 border border-teal-200/80 dark:border-teal-500/30 text-[10.5px] font-medium text-teal-700 dark:text-teal-300 shrink-0">
+              <span>方法族对比表</span>
+              <span className="font-mono">{familyCount}</span>
+            </span>
+          )}
+
+          {collapsed && !isSurvey && stats.total > 0 && (
+            <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-paper-100/90 dark:bg-slate-800 text-[10.5px] text-ink-500 dark:text-slate-400 shrink-0">
+              <span>
+                {profile.innovation.verifiedBadge} {stats.verified}/{stats.total}
+              </span>
+            </span>
+          )}
+
           <button
             type="button"
             onClick={(e) => {
@@ -222,10 +237,21 @@ export const InnovationPanel = memo(function InnovationPanel({
           )}
           <button
             type="button"
-            className="p-1 rounded text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 shrink-0"
+            className={
+              collapsed
+                ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50/75 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors shrink-0'
+                : 'p-1 rounded text-ink-500 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100 shrink-0'
+            }
             aria-label={collapsed ? '展开核验面板' : '折叠核验面板'}
           >
-            {collapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {collapsed ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>展开</span>
+              </>
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
           </button>
         </div>
       </div>

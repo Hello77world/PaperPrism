@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 // Defer heavy workbench-only stylesheets (React Flow & KaTeX) until after initial paint
 // so HomePage renders immediately without pulling vendor-xyflow or vendor-katex on startup.
@@ -28,7 +29,9 @@ function scheduleDeferredWorkbenchStyles(): void {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary mode="fullscreen" title="PaperPrism 工作台">
+      <App />
+    </ErrorBoundary>
   </StrictMode>
 );
 

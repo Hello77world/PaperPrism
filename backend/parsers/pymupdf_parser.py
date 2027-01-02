@@ -673,7 +673,6 @@ def sort_blocks_reading_order(text_blocks: list[dict[str, Any]], page_width: flo
 
     for fw in full_sorted:
         fw_y0 = float(fw["bbox"][1])
-        fw_y1 = float(fw["bbox"][3])
 
         band_left = sorted(
             [b for b in left_col if prev_y <= float(b["bbox"][1]) < fw_y0],

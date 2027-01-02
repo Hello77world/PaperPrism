@@ -22,13 +22,9 @@ import type {
   AccountBalanceResponse,
   ActiveHighlight,
   ActualSpentInfo,
-  AnalysisStageState,
   ArchNode,
-  BatchUploadProgress,
   ChatAnchor,
-  DemoPaperOption,
   DomainPreset,
-  ErrorDiagnostic,
   EstimateResponse,
   EvidenceAnchor,
   ExplainSelectionMode,
@@ -38,16 +34,8 @@ import type {
   InnovationItem,
   InteractionUsageStats,
   LlmSettings,
-  PaperAnalysisResult,
-  PaperAnalysisTaskState,
-  PaperAnnotation,
-  PaperAnnotationCreateRequest,
-  PaperAnnotationUpdateRequest,
   PaperDetailResponse,
-  PaperFolder,
-  PaperListItem,
   PaperUploadResponse,
-  PartialPaperAnalysis,
   RevisePaperRequest,
   RevisePaperResponse,
   RevisionMode,
@@ -55,33 +43,16 @@ import type {
   SearchResultItem,
 } from './types';
 import {
-  analyzePaperStream,
-  batchAssignPaperFolder,
-  cancelPaperAnalysis,
-  createFolder,
-  createPaperAnnotation,
-  deleteFolder,
-  deletePaper,
-  deletePaperAnnotation,
-  estimatePaperCost,
   fetchAccountBalance,
   getHealth,
-  getPaperAnnotations,
   getPaperDetail,
   getPaperPdfUrl,
   importPaperByUrl,
-  listActiveAnalysisTasks,
-  listDemoPapers,
-  listFolders,
-  listPapers,
   normalizeErrorDiagnostic,
   openDemoPaper,
   revisePaper,
   setPaperSurveyMode,
   undoPaperRevision,
-  updateFolder,
-  updatePaperAnnotation,
-  updatePaperMeta,
   uploadPaper,
 } from './lib/api';
 import {
@@ -109,7 +80,10 @@ import {
   isSurveyPaperType,
 } from './lib/domainProfiles';
 import { useTheme } from './lib/theme';
+import { useAnalysisTasks } from './hooks/useAnalysisTasks';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { usePaperAnnotations } from './hooks/usePaperAnnotations';
+import { usePaperLibrary } from './hooks/usePaperLibrary';
 import { useWorkbenchLayout } from './hooks/useWorkbenchLayout';
 import { useWindowFileDrop } from './hooks/useWindowFileDrop';
 import { downloadPaperMarkdown, generateBibTeX } from './lib/exportMarkdown';
@@ -117,6 +91,7 @@ import { HomePage } from './components/HomePage';
 import { formatElapsedTime, TopBar } from './components/TopBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { DeletePaperModal } from './components/DeletePaperModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ErrorDiagnosticBanner } from './components/ErrorDiagnosticBanner';
 import { ContextMenu, copyTextReliable } from './components/ContextMenu';
 import type { ExternalPdfExplainRequest } from './components/PdfViewer';
@@ -179,18 +154,6 @@ function formatEstimatedCostText(est: EstimateResponse): string {
   return parts.length > 0 ? parts.join(' / ') : '未知模型单价（仅展示 Token 估算）';
 }
 
-const INITIAL_STAGE: AnalysisStageState = {
-  running: false,
-  stage: '',
-  message: '',
-  progress: undefined,
-  startedAt: null,
-  elapsedSec: 0,
-  error: null,
-  stoppedManually: false,
-};
-
-const EMPTY_PARTIAL: PartialPaperAnalysis = {};
 const AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperprism_auto_analyze_multi_v1';
 const LEGACY_AUTO_ANALYZE_MULTI_STORAGE_KEY = 'paperlens_auto_analyze_multi_v1';
 const LAST_PAGE_STORAGE_PREFIX = 'paperprism_last_page_';
@@ -263,17 +226,7 @@ export default function App() {
     onAction?: () => void;
   } | null>(null);
 
-  const [papers, setPapers] = useState<PaperListItem[]>([]);
-  const [folders, setFolders] = useState<PaperFolder[]>([]);
-  const [demoOptions, setDemoOptions] = useState<DemoPaperOption[]>([]);
-  const [loadingPapers, setLoadingPapers] = useState(true);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [batchProgress, setBatchProgress] = useState<BatchUploadProgress | null>(null);
-
   const [activePaperDetail, setActivePaperDetail] = useState<PaperDetailResponse | null>(null);
-  const [analysisTasksByPaperId, setAnalysisTasksByPaperId] = useState<
-    Record<string, PaperAnalysisTaskState>
-  >({});
   const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat' | 'annotations'>('reading');
   const {
     pdfCollapsed,
@@ -283,6 +236,7 @@ export default function App() {
     handleChangeSummaryCollapsed,
     termDrawerOpen,
     setTermDrawerOpen,
+    termDrawerOverlay,
     innovationCollapsed,
     setInnovationCollapsed,
     graphRatio: _graphRatio,
@@ -299,24 +253,8 @@ export default function App() {
     resetGraphRatio,
   } = useWorkbenchLayout();
   const [pendingSnipImage, setPendingSnipImage] = useState<PendingSnipImage | null>(null);
-  const [annotations, setAnnotations] = useState<PaperAnnotation[]>([]);
-  const [loadingAnnotations, setLoadingAnnotations] = useState(false);
-  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
-
   const [externalPdfExplainRequest, setExternalPdfExplainRequest] =
     useState<ExternalPdfExplainRequest | null>(null);
-
-  const [longPaperEstimateModal, setLongPaperEstimateModal] = useState<{
-    paperId: string;
-    paperTitle: string;
-    force: boolean;
-    resume: boolean;
-    presetOverride?: DomainPreset;
-    surveyMode?: boolean;
-    estimate: EstimateResponse;
-  } | null>(null);
-  const [reanalyzeEstimate, setReanalyzeEstimate] = useState<EstimateResponse | null>(null);
-  const [loadingReanalyzeEstimate, setLoadingReanalyzeEstimate] = useState(false);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [scannedNoticeDismissed, setScannedNoticeDismissed] = useState(false);
@@ -327,14 +265,6 @@ export default function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedInnovationId, setSelectedInnovationId] = useState<string | null>(null);
 
-  const [homeDiagnostic, setHomeDiagnostic] = useState<ErrorDiagnostic | null>(null);
-  const [homeNotice, setHomeNotice] = useState<string | null>(null);
-  const lastHomeRetryRef = useRef<(() => void) | null>(null);
-
-  const [deleteTargetPaper, setDeleteTargetPaper] = useState<PaperListItem | null>(null);
-  const [deletingPaper, setDeletingPaper] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-
   const [revisionModalState, setRevisionModalState] = useState<{
     open: boolean;
     target: RevisionTarget;
@@ -343,50 +273,28 @@ export default function App() {
   }>({ open: false, target: 'flow_graph' });
   const [undoingRevision, setUndoingRevision] = useState(false);
 
-  const streamAbortsRef = useRef<Record<string, AbortController>>({});
-  const stopRefreshTimersRef = useRef<Record<string, number>>({});
-  const analysisTasksRef = useRef<Record<string, PaperAnalysisTaskState>>({});
-  analysisTasksRef.current = analysisTasksByPaperId;
   const activePaperIdRef = useRef<string | null>(null);
   activePaperIdRef.current = activePaperDetail?.paper.id ?? null;
-  const papersRef = useRef<PaperListItem[]>([]);
-  papersRef.current = papers;
   const activeHighlightRef = useRef<ActiveHighlight | null>(null);
   activeHighlightRef.current = activeHighlight;
-  const activeAnnotationIdRef = useRef<string | null>(null);
-  activeAnnotationIdRef.current = activeAnnotationId;
-  const pendingAnnotationIdRef = useRef<string | null>(null);
   const jumpExpandRafRef = useRef<number | null>(null);
   const openRequestSeqRef = useRef(0);
-  const importAbortRef = useRef<AbortController | null>(null);
   const quickTermAbortRef = useRef<AbortController | null>(null);
-  const batchCancelRef = useRef(false);
   const workbenchToastTimerRef = useRef<number | null>(null);
   const triggerCounterRef = useRef(0);
   const explainTriggerCounterRef = useRef(0);
+  const stopPaperTaskForDeleteRef = useRef<(paperId: string) => void>(() => {});
+  const removePaperTasksRef = useRef<(paperIds: Iterable<string>) => void>(() => {});
+  const openPaperByIdRef = useRef<
+    (
+      paperId: string,
+      incompleteMode?: 'auto' | 'prompt',
+      surveyModeOverride?: boolean,
+      searchJump?: SearchResultItem
+    ) => Promise<void>
+  >(async () => {});
 
   const activePaperId = activePaperDetail?.paper.id ?? null;
-  const activeTask = activePaperId ? analysisTasksByPaperId[activePaperId] : undefined;
-  const stageState: AnalysisStageState = activeTask ?? INITIAL_STAGE;
-  const activeAnalyzeSurveyMode = Boolean(activeTask?.running && activeTask.surveyMode);
-  const partialAnalysis: PartialPaperAnalysis =
-    activeTask?.partialAnalysis ?? activePaperDetail?.partial_analysis ?? EMPTY_PARTIAL;
-
-  const runningTaskIds = useMemo(
-    () =>
-      Object.values(analysisTasksByPaperId)
-        .filter((t) => t.running)
-        .map((t) => t.paperId),
-    [analysisTasksByPaperId]
-  );
-  const runningTasksCount = runningTaskIds.length;
-  const backgroundRunningCount = useMemo(
-    () =>
-      activePaperId
-        ? runningTaskIds.filter((id) => id !== activePaperId).length
-        : runningTasksCount,
-    [activePaperId, runningTaskIds, runningTasksCount]
-  );
 
   const hasEffectiveKey =
     Boolean(settings.apiKey.trim()) ||
@@ -429,339 +337,6 @@ export default function App() {
         },
         action ? 7500 : 4200
       );
-    },
-    []
-  );
-
-  const refreshFolders = useCallback(async () => {
-    try {
-      const list = await listFolders();
-      setFolders(Array.isArray(list) ? list : []);
-    } catch {
-      // Non-blocking
-    }
-  }, []);
-
-  const refreshPapers = useCallback(async () => {
-    try {
-      const list = await listPapers();
-      setPapers(list);
-    } catch (err) {
-      setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '无法加载本地论文库' }));
-      lastHomeRetryRef.current = () => {
-        setHomeDiagnostic(null);
-        refreshPapers();
-      };
-    } finally {
-      setLoadingPapers(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    getHealth()
-      .then(setHealth)
-      .catch(() => setHealth(null));
-    listDemoPapers()
-      .then(setDemoOptions)
-      .catch(() => {
-        // Fallback demo options inside HomePage remain active
-      });
-    refreshPapers();
-    refreshFolders();
-    // Hydrate any already-running backend tasks (e.g. after browser refresh)
-    listActiveAnalysisTasks()
-      .then((tasks) => {
-        if (!Array.isArray(tasks) || tasks.length === 0) return;
-        setAnalysisTasksByPaperId((prev) => {
-          const next = { ...prev };
-          for (const item of tasks) {
-            if (next[item.paper_id]?.running) continue;
-            const startedMs = Date.parse(item.started_at);
-            const startedAt = Number.isFinite(startedMs) ? startedMs : Date.now();
-            next[item.paper_id] = {
-              paperId: item.paper_id,
-              paperTitle: item.title || item.paper_id,
-              running: true,
-              stage: item.stage || 'running',
-              message: item.message || '正在后台解析...',
-              progress: typeof item.progress === 'number' ? item.progress : undefined,
-              startedAt,
-              elapsedSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
-              stoppedManually: false,
-              error: null,
-            };
-          }
-          return next;
-        });
-      })
-      .catch(() => {
-        // Non-blocking
-      });
-  }, [refreshPapers]);
-
-  // Hydrate desktop DPAPI encrypted API keys at startup (and when pywebviewready fires)
-  useEffect(() => {
-    let active = true;
-    const runHydration = () => {
-      hydrateSettingsFromSecureStorage()
-        .then((res) => {
-          if (!active) return;
-          setSettings(res.settings);
-        })
-        .catch(() => {
-          // Keep current local settings
-        });
-    };
-
-    runHydration();
-    window.addEventListener('pywebviewready', runHydration);
-    return () => {
-      active = false;
-      window.removeEventListener('pywebviewready', runHydration);
-    };
-  }, []);
-
-  // Poll backend active tasks only for orphaned tasks (e.g. running after page refresh with no local SSE stream)
-  const hasOrphanedRemoteTask = useMemo(
-    () =>
-      Object.values(analysisTasksByPaperId).some(
-        (t) => t.running && !streamAbortsRef.current[t.paperId]
-      ),
-    [analysisTasksByPaperId]
-  );
-
-  useEffect(() => {
-    if (!hasOrphanedRemoteTask) return;
-    const id = window.setInterval(() => {
-      listActiveAnalysisTasks()
-        .then((remoteTasks) => {
-          const remoteMap = new Map(remoteTasks.map((t) => [t.paper_id, t]));
-          const finishedOrphanIds: string[] = [];
-          setAnalysisTasksByPaperId((prev) => {
-            let changed = false;
-            const next: Record<string, PaperAnalysisTaskState> = { ...prev };
-            for (const [pid, task] of Object.entries(prev)) {
-              if (!task.running || streamAbortsRef.current[pid]) continue;
-              const remote = remoteMap.get(pid);
-              if (remote) {
-                if (
-                  remote.stage !== task.stage ||
-                  remote.message !== task.message ||
-                  remote.progress !== task.progress
-                ) {
-                  next[pid] = {
-                    ...task,
-                    stage: remote.stage || task.stage,
-                    message: remote.message || task.message,
-                    progress: typeof remote.progress === 'number' ? remote.progress : task.progress,
-                  };
-                  changed = true;
-                }
-              } else {
-                delete next[pid];
-                finishedOrphanIds.push(pid);
-                changed = true;
-              }
-            }
-            return changed ? next : prev;
-          });
-          if (finishedOrphanIds.length > 0) {
-            void refreshPapers();
-            const curActiveId = activePaperIdRef.current;
-            if (curActiveId && finishedOrphanIds.includes(curActiveId)) {
-              getPaperDetail(curActiveId)
-                .then((detail) => {
-                  if (activePaperIdRef.current === curActiveId) {
-                    setActivePaperDetail(detail);
-                  }
-                })
-                .catch(() => {});
-            }
-          }
-        })
-        .catch(() => {});
-    }, 2000);
-    return () => window.clearInterval(id);
-  }, [hasOrphanedRemoteTask, refreshPapers]);
-
-  // Fetch cost/token estimate whenever Re-analyze modal opens
-  useEffect(() => {
-    if (!reanalyzeConfirmOpen || !activePaperDetail) {
-      setReanalyzeEstimate(null);
-      setLoadingReanalyzeEstimate(false);
-      return;
-    }
-    const controller = new AbortController();
-    setLoadingReanalyzeEstimate(true);
-    estimatePaperCost(
-      activePaperDetail.paper.id,
-      {
-        provider: settings.provider,
-        model: settings.model,
-        use_vision: isEffectiveVisionEnabled(settings),
-      },
-      controller.signal
-    )
-      .then((est) => {
-        if (!controller.signal.aborted) {
-          setReanalyzeEstimate(est);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setReanalyzeEstimate(null);
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingReanalyzeEstimate(false);
-        }
-      });
-    return () => controller.abort();
-  }, [reanalyzeConfirmOpen, activePaperDetail, settings]);
-
-  useEffect(() => {
-    return () => {
-      for (const ctrl of Object.values(streamAbortsRef.current)) {
-        ctrl.abort();
-      }
-      streamAbortsRef.current = {};
-      importAbortRef.current?.abort();
-      quickTermAbortRef.current?.abort();
-      for (const timer of Object.values(stopRefreshTimersRef.current)) {
-        window.clearTimeout(timer);
-      }
-      stopRefreshTimersRef.current = {};
-      if (workbenchToastTimerRef.current) {
-        window.clearTimeout(workbenchToastTimerRef.current);
-      }
-      if (jumpExpandRafRef.current !== null) {
-        window.cancelAnimationFrame(jumpExpandRafRef.current);
-        jumpExpandRafRef.current = null;
-      }
-    };
-  }, []);
-
-  // Load persisted annotations whenever active paper changes
-  useEffect(() => {
-    if (!activePaperId) {
-      setAnnotations([]);
-      setActiveAnnotationId(null);
-      setLoadingAnnotations(false);
-      return;
-    }
-    let cancelled = false;
-    setLoadingAnnotations(true);
-    setActiveAnnotationId(null);
-    getPaperAnnotations(activePaperId)
-      .then((list) => {
-        if (!cancelled) {
-          const safeList = Array.isArray(list) ? list : [];
-          setAnnotations(safeList);
-          const pendingAnnId = pendingAnnotationIdRef.current;
-          if (pendingAnnId) {
-            pendingAnnotationIdRef.current = null;
-            if (safeList.some((a) => a.id === pendingAnnId)) {
-              setActiveAnnotationId(pendingAnnId);
-            }
-          }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setAnnotations([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoadingAnnotations(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activePaperId]);
-
-  // 1s live elapsed timer for all concurrently running analyses (preserves non-running refs for perf)
-  useEffect(() => {
-    if (runningTasksCount === 0) return;
-    const id = window.setInterval(() => {
-      const now = Date.now();
-      setAnalysisTasksByPaperId((prev) => {
-        let changed = false;
-        const next: Record<string, PaperAnalysisTaskState> = { ...prev };
-        for (const [pid, task] of Object.entries(prev)) {
-          if (!task.running || !task.startedAt) continue;
-          const elapsedSec = Math.max(0, Math.floor((now - task.startedAt) / 1000));
-          if (elapsedSec !== task.elapsedSec) {
-            next[pid] = { ...task, elapsedSec };
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [runningTasksCount]);
-
-  const activePaperInitialPage = useMemo(
-    () => (activePaperId ? loadPaperLastPage(activePaperId) : 1),
-    [activePaperId]
-  );
-
-  const handleCurrentPageChange = useCallback((page: number) => {
-    const pid = activePaperIdRef.current;
-    if (pid) {
-      savePaperLastPage(pid, page);
-    }
-  }, []);
-
-  const hasConfirmDialogOpen =
-    reanalyzeConfirmOpen || incompletePromptOpen || Boolean(longPaperEstimateModal);
-
-  useKeyboardShortcuts({
-    readingShortcutsEnabled: Boolean(activePaperId),
-    hasBlockingModal:
-      settingsOpen ||
-      revisionModalState.open ||
-      Boolean(deleteTargetPaper) ||
-      hasConfirmDialogOpen,
-    confirmDialogOpen: hasConfirmDialogOpen,
-    onTogglePdfCollapsed: () => setPdfCollapsed((v) => !v),
-    onSelectRightPaneTab: setRightPaneTab,
-    onCloseConfirmDialogs: () => {
-      setReanalyzeConfirmOpen(false);
-      setIncompletePromptOpen(false);
-      setLongPaperEstimateModal(null);
-    },
-  });
-
-  const toggleHighlight = useCallback(
-    (highlightKey: string, anchorIds: string[], quote?: string | null, label?: string) => {
-      if (activeHighlightRef.current?.highlightKey === highlightKey) {
-        setActiveHighlight(null);
-        return;
-      }
-      triggerCounterRef.current += 1;
-      const nextHighlight: ActiveHighlight = {
-        highlightKey,
-        anchorIds: anchorIds.filter(Boolean),
-        quote: quote ?? undefined,
-        label,
-        triggerId: triggerCounterRef.current,
-      };
-      if (pdfCollapsedRef.current) {
-        setPdfCollapsed(false);
-        if (jumpExpandRafRef.current !== null) {
-          window.cancelAnimationFrame(jumpExpandRafRef.current);
-        }
-        jumpExpandRafRef.current = window.requestAnimationFrame(() => {
-          jumpExpandRafRef.current = null;
-          setActiveHighlight(nextHighlight);
-        });
-      } else {
-        setActiveHighlight(nextHighlight);
-      }
     },
     []
   );
@@ -826,471 +401,229 @@ export default function App() {
     [supportsBalanceQuery]
   );
 
-  const startStreamingAnalysis = useCallback(
-    async (
-      paperId: string,
-      force: boolean,
-      currentSettings: LlmSettings,
-      resume = true,
-      presetOverride?: DomainPreset,
-      surveyMode = false,
-      paperTitleOverride?: string
-    ) => {
-      const effectivePreset = presetOverride ?? domainPreset;
-      const existingStopTimer = stopRefreshTimersRef.current[paperId];
-      if (existingStopTimer) {
-        window.clearTimeout(existingStopTimer);
-        delete stopRefreshTimersRef.current[paperId];
+  const clearActivePaperAfterDelete = useCallback(() => {
+    quickTermAbortRef.current?.abort();
+    setRevisionModalState({ open: false, target: 'flow_graph' });
+    setActivePaperDetail(null);
+    setActiveHighlight(null);
+    setHighlightedNodeIds([]);
+    setHighlightedNodeGroupKey(null);
+    setSelectedNodeId(null);
+    setSelectedInnovationId(null);
+    setHistoryOpen(false);
+  }, []);
+
+  const {
+    papers,
+    setPapers,
+    papersRef,
+    folders,
+    demoOptions,
+    loadingPapers,
+    busyAction,
+    setBusyAction,
+    batchProgress,
+    setBatchProgress,
+    homeDiagnostic,
+    setHomeDiagnostic,
+    homeNotice,
+    setHomeNotice,
+    lastHomeRetryRef,
+    deleteTargetPaper,
+    setDeleteTargetPaper,
+    deletingPaper,
+    deleteError,
+    setDeleteError,
+    importAbortRef,
+    batchCancelRef,
+    refreshFolders,
+    refreshPapers,
+    loadDemoOptions,
+    handleCancelImport,
+    handleCancelBatchQueue,
+    handleToggleFavorite,
+    handleRequestDeletePaper,
+    handleConfirmDeletePaper,
+    libraryActions,
+  } = usePaperLibrary({
+    activePaperDetail,
+    setActivePaperDetail,
+    showWorkbenchToast,
+    onStopPaperTaskForDelete: (pid) => stopPaperTaskForDeleteRef.current(pid),
+    onRemovePaperTasks: (pids) => removePaperTasksRef.current(pids),
+    onClearActivePaperAfterDelete: clearActivePaperAfterDelete,
+  });
+
+  const {
+    analysisTasksByPaperId,
+    setAnalysisTasksByPaperId,
+    analysisTasksRef,
+    stageState,
+    activeAnalyzeSurveyMode,
+    partialAnalysis,
+    runningTasksCount,
+    backgroundRunningCount,
+    longPaperEstimateModal,
+    setLongPaperEstimateModal,
+    reanalyzeEstimate,
+    loadingReanalyzeEstimate,
+    hydrateRunningTasks,
+    startStreamingAnalysis,
+    handleStopPaperAnalysis,
+    handleStopActiveAnalysis,
+    stopPaperTaskForDelete,
+    removePaperTasks,
+    requestAnalysisWithEstimateCheck,
+    handleStartBackgroundPaperAnalysis,
+    analysisActions,
+  } = useAnalysisTasks({
+    activePaperId,
+    activePaperIdRef,
+    activePaperDetail,
+    setActivePaperDetail,
+    papersRef,
+    settings,
+    domainPreset,
+    importSurveyMode,
+    reanalyzeConfirmOpen,
+    refreshPapers,
+    showWorkbenchToast,
+    setHomeNotice,
+    setIncompletePromptOpen,
+    openPaperByIdRef,
+    supportsBalanceQuery,
+    silentlyRefreshBalanceIfSupported,
+    setActualSpent,
+  });
+  stopPaperTaskForDeleteRef.current = stopPaperTaskForDelete;
+  removePaperTasksRef.current = removePaperTasks;
+
+  const {
+    annotations,
+    loadingAnnotations,
+    activeAnnotationId,
+    pendingAnnotationIdRef,
+    handleCreateAnnotation,
+    handleUpdateAnnotation,
+    handleDeleteAnnotation,
+    handleSelectAnnotationFromPanel,
+    handleSelectAnnotationFromPdf,
+  } = usePaperAnnotations({
+    activePaperId,
+    activePaperIdRef,
+    pdfCollapsedRef,
+    setPdfCollapsed,
+    jumpExpandRafRef,
+    setRightPaneTab,
+    showWorkbenchToast,
+  });
+
+  useEffect(() => {
+    getHealth()
+      .then(setHealth)
+      .catch(() => setHealth(null));
+    loadDemoOptions();
+    void refreshPapers();
+    void refreshFolders();
+    hydrateRunningTasks();
+  }, [hydrateRunningTasks, loadDemoOptions, refreshFolders, refreshPapers]);
+
+  // Hydrate desktop DPAPI encrypted API keys at startup (and when pywebviewready fires)
+  useEffect(() => {
+    let active = true;
+    const runHydration = () => {
+      hydrateSettingsFromSecureStorage()
+        .then((res) => {
+          if (!active) return;
+          setSettings(res.settings);
+        })
+        .catch(() => {
+          // Keep current local settings
+        });
+    };
+
+    runHydration();
+    window.addEventListener('pywebviewready', runHydration);
+    return () => {
+      active = false;
+      window.removeEventListener('pywebviewready', runHydration);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      quickTermAbortRef.current?.abort();
+      if (workbenchToastTimerRef.current) {
+        window.clearTimeout(workbenchToastTimerRef.current);
       }
-
-      const prevController = streamAbortsRef.current[paperId];
-      if (prevController) {
-        prevController.abort();
+      if (jumpExpandRafRef.current !== null) {
+        window.cancelAnimationFrame(jumpExpandRafRef.current);
+        jumpExpandRafRef.current = null;
       }
-      const controller = new AbortController();
-      streamAbortsRef.current[paperId] = controller;
+    };
+  }, []);
 
-      const resolvedTitle =
-        paperTitleOverride ||
-        papersRef.current.find((p) => p.id === paperId)?.title ||
-        papersRef.current.find((p) => p.id === paperId)?.filename ||
-        (activePaperIdRef.current === paperId
-          ? activePaperDetail?.paper.title || activePaperDetail?.paper.filename
-          : undefined) ||
-        paperId;
+  const activePaperInitialPage = useMemo(
+    () => (activePaperId ? loadPaperLastPage(activePaperId) : 1),
+    [activePaperId]
+  );
 
-      if (activePaperIdRef.current === paperId) {
-        setIncompletePromptOpen(false);
+  const handleCurrentPageChange = useCallback((page: number) => {
+    const pid = activePaperIdRef.current;
+    if (pid) {
+      savePaperLastPage(pid, page);
+    }
+  }, []);
+
+  const hasConfirmDialogOpen =
+    reanalyzeConfirmOpen || incompletePromptOpen || Boolean(longPaperEstimateModal);
+
+  useKeyboardShortcuts({
+    readingShortcutsEnabled: Boolean(activePaperId),
+    hasBlockingModal:
+      settingsOpen ||
+      revisionModalState.open ||
+      Boolean(deleteTargetPaper) ||
+      hasConfirmDialogOpen,
+    confirmDialogOpen: hasConfirmDialogOpen,
+    onTogglePdfCollapsed: () => setPdfCollapsed((v) => !v),
+    onSelectRightPaneTab: setRightPaneTab,
+    onCloseConfirmDialogs: () => {
+      setReanalyzeConfirmOpen(false);
+      setIncompletePromptOpen(false);
+      setLongPaperEstimateModal(null);
+    },
+  });
+
+  const toggleHighlight = useCallback(
+    (highlightKey: string, anchorIds: string[], quote?: string | null, label?: string) => {
+      if (activeHighlightRef.current?.highlightKey === highlightKey) {
+        setActiveHighlight(null);
+        return;
       }
-      setActualSpent((prev) => (prev?.paperId === paperId ? null : prev));
-
-      const preBalancePromise: Promise<AccountBalanceResponse | null> = supportsBalanceQuery(
-        currentSettings
-      )
-        ? fetchAccountBalance({
-            provider: currentSettings.provider,
-            apiKey: currentSettings.apiKey,
-            baseUrl: currentSettings.baseUrl,
-          }).catch(() => null)
-        : Promise.resolve(null);
-
-      if (force) {
-        setActivePaperDetail((prev) =>
-          prev && prev.paper.id === paperId
-            ? {
-                ...prev,
-                analysis: null,
-                partial_analysis: null,
-                can_undo: false,
-                revision_history_count: 0,
-                paper: { ...prev.paper, has_partial: false },
-              }
-            : prev
-        );
-      }
-
-      const startedAt = Date.now();
-      setAnalysisTasksByPaperId((prev) => ({
-        ...prev,
-        [paperId]: {
-          paperId,
-          paperTitle: resolvedTitle,
-          running: true,
-          stage: 'preparing',
-          message:
-            resume && !force ? '正在检查断点并连接 AI 解析管线...' : '正在连接 AI 解析管线...',
-          progress: 8,
-          startedAt,
-          elapsedSec: 0,
-          error: null,
-          stoppedManually: false,
-          surveyMode: Boolean(surveyMode),
-          partialAnalysis: force ? {} : prev[paperId]?.partialAnalysis,
-        },
-      }));
-
-      let completedNormally = false;
-      try {
-        await analyzePaperStream(
-          paperId,
-          {
-            force,
-            resume: force ? false : resume,
-            language: 'zh',
-            domainPreset: effectivePreset,
-            surveyMode,
-            settings: currentSettings,
-            signal: controller.signal,
-          },
-          {
-            onStage: (payload) => {
-              if (streamAbortsRef.current[paperId] !== controller) return;
-              setAnalysisTasksByPaperId((prev) => {
-                const cur = prev[paperId];
-                const started = cur?.startedAt ?? startedAt;
-                const elapsed = Math.max(0, Math.floor((Date.now() - started) / 1000));
-                return {
-                  ...prev,
-                  [paperId]: {
-                    ...(cur ?? {
-                      paperId,
-                      paperTitle: resolvedTitle,
-                      surveyMode: Boolean(surveyMode),
-                    }),
-                    running: true,
-                    stage: payload.stage,
-                    message: payload.message,
-                    progress: payload.progress ?? cur?.progress,
-                    startedAt: started,
-                    elapsedSec: elapsed,
-                    error: null,
-                    stoppedManually: false,
-                  },
-                };
-              });
-            },
-            onPartial: (partial) => {
-              if (streamAbortsRef.current[paperId] !== controller) return;
-              setAnalysisTasksByPaperId((prev) => {
-                const cur = prev[paperId];
-                const prevPartial = cur?.partialAnalysis ?? {};
-                return {
-                  ...prev,
-                  [paperId]: {
-                    ...(cur ?? {
-                      paperId,
-                      paperTitle: resolvedTitle,
-                      running: true,
-                      stage: 'running',
-                      message: '正在流式解析...',
-                      startedAt,
-                      elapsedSec: 0,
-                      surveyMode: Boolean(surveyMode),
-                    }),
-                    paperTitle: partial.paper_meta?.title || cur?.paperTitle || resolvedTitle,
-                    partialAnalysis: {
-                      paper_meta: partial.paper_meta ?? prevPartial.paper_meta,
-                      architecture_graph:
-                        partial.architecture_graph ?? prevPartial.architecture_graph,
-                      innovations: partial.innovations ?? prevPartial.innovations,
-                      glossary_and_symbols:
-                        partial.glossary_and_symbols ?? prevPartial.glossary_and_symbols,
-                      survey_overview: partial.survey_overview ?? prevPartial.survey_overview,
-                      suggested_questions:
-                        partial.suggested_questions ?? prevPartial.suggested_questions,
-                    },
-                  },
-                };
-              });
-            },
-            onDone: (analysis: PaperAnalysisResult, meta) => {
-              if (streamAbortsRef.current[paperId] !== controller) return;
-              completedNormally = true;
-              const finishedTitle = analysis.paper_meta.title || resolvedTitle;
-              setActivePaperDetail((prev) =>
-                prev && prev.paper.id === paperId
-                  ? {
-                      ...prev,
-                      paper: {
-                        ...prev.paper,
-                        title: finishedTitle || prev.paper.title,
-                        domain: analysis.paper_meta.domain || prev.paper.domain,
-                        domain_preset: analysis.paper_meta.domain_preset || effectivePreset,
-                        paper_type: analysis.paper_meta.paper_type || prev.paper.paper_type,
-                        status: 'analyzed',
-                        has_partial: false,
-                        last_provider: currentSettings.provider,
-                        last_model: currentSettings.model,
-                        active_stage: null,
-                        active_progress: null,
-                        active_message: null,
-                      },
-                      analysis,
-                      partial_analysis: null,
-                      ...(meta?.cached
-                        ? {}
-                        : { can_undo: false, revision_history_count: 0 }),
-                    }
-                  : prev
-              );
-              setAnalysisTasksByPaperId((prev) => {
-                if (!(paperId in prev)) return prev;
-                const next = { ...prev };
-                delete next[paperId];
-                return next;
-              });
-              void refreshPapers();
-              if (activePaperIdRef.current && activePaperIdRef.current !== paperId) {
-                showWorkbenchToast('ok', `后台论文解析完成：「${finishedTitle.slice(0, 36)}」`, {
-                  label: '立即查看',
-                  onClick: () => {
-                    void openPaperByIdRef.current(paperId, 'prompt');
-                  },
-                });
-              }
-              if (!meta?.cached) {
-                void silentlyRefreshBalanceIfSupported(currentSettings, preBalancePromise, paperId);
-              }
-            },
-            onError: (diagnostic) => {
-              if (streamAbortsRef.current[paperId] !== controller) return;
-              completedNormally = true;
-              setAnalysisTasksByPaperId((prev) => ({
-                ...prev,
-                [paperId]: {
-                  ...(prev[paperId] ?? {
-                    paperId,
-                    paperTitle: resolvedTitle,
-                  }),
-                  running: false,
-                  stage: 'error',
-                  message: '',
-                  error: diagnostic,
-                  stoppedManually: false,
-                },
-              }));
-              void refreshPapers();
-            },
-          }
-        );
-
-        if (streamAbortsRef.current[paperId] === controller && !completedNormally) {
-          setAnalysisTasksByPaperId((prev) => {
-            const cur = prev[paperId];
-            if (!cur?.running) return prev;
-            return {
-              ...prev,
-              [paperId]: { ...cur, running: false },
-            };
-          });
+      triggerCounterRef.current += 1;
+      const nextHighlight: ActiveHighlight = {
+        highlightKey,
+        anchorIds: anchorIds.filter(Boolean),
+        quote: quote ?? undefined,
+        label,
+        triggerId: triggerCounterRef.current,
+      };
+      if (pdfCollapsedRef.current) {
+        setPdfCollapsed(false);
+        if (jumpExpandRafRef.current !== null) {
+          window.cancelAnimationFrame(jumpExpandRafRef.current);
         }
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        if (streamAbortsRef.current[paperId] !== controller) return;
-        const diagnostic = normalizeErrorDiagnostic(err, { defaultTitle: 'AI 论文解析失败' });
-        setAnalysisTasksByPaperId((prev) => ({
-          ...prev,
-          [paperId]: {
-            ...(prev[paperId] ?? {
-              paperId,
-              paperTitle: resolvedTitle,
-            }),
-            running: false,
-            stage: 'error',
-            message: '',
-            error: diagnostic,
-            stoppedManually: false,
-          },
-        }));
-        void refreshPapers();
-      } finally {
-        if (streamAbortsRef.current[paperId] === controller) {
-          delete streamAbortsRef.current[paperId];
-        }
+        jumpExpandRafRef.current = window.requestAnimationFrame(() => {
+          jumpExpandRafRef.current = null;
+          setActiveHighlight(nextHighlight);
+        });
+      } else {
+        setActiveHighlight(nextHighlight);
       }
     },
-    [
-      domainPreset,
-      activePaperDetail?.paper.title,
-      activePaperDetail?.paper.filename,
-      refreshPapers,
-      silentlyRefreshBalanceIfSupported,
-      supportsBalanceQuery,
-      showWorkbenchToast,
-    ]
+    [pdfCollapsedRef, setPdfCollapsed]
   );
-
-  const handleStopPaperAnalysis = useCallback(
-    (targetPaperId?: string) => {
-      const pid = targetPaperId || activePaperIdRef.current;
-      if (!pid) return;
-
-      const controller = streamAbortsRef.current[pid];
-      if (controller) {
-        controller.abort();
-        delete streamAbortsRef.current[pid];
-      }
-      // Also notify backend cancellation registry so server-side work stops immediately for this paper only
-      void cancelPaperAnalysis(pid).catch(() => {});
-
-      setAnalysisTasksByPaperId((prev) => {
-        const cur = prev[pid];
-        if (!cur) return prev;
-        return {
-          ...prev,
-          [pid]: {
-            ...cur,
-            running: false,
-            stage: '',
-            message: '',
-            progress: undefined,
-            startedAt: null,
-            error: null,
-            stoppedManually: true,
-          },
-        };
-      });
-
-      const prevTimer = stopRefreshTimersRef.current[pid];
-      if (prevTimer) {
-        window.clearTimeout(prevTimer);
-      }
-      // Wait ~350ms so backend DB checkpoint write completes cleanly before refreshing
-      stopRefreshTimersRef.current[pid] = window.setTimeout(() => {
-        delete stopRefreshTimersRef.current[pid];
-        getPaperDetail(pid)
-          .then((detail) => {
-            if (activePaperIdRef.current === pid) {
-              setActivePaperDetail((prev) =>
-                prev && prev.paper.id === pid
-                  ? {
-                      ...prev,
-                      paper: detail.paper,
-                      partial_analysis: detail.partial_analysis ?? prev.partial_analysis,
-                    }
-                  : prev
-              );
-            }
-            if (detail.partial_analysis) {
-              setAnalysisTasksByPaperId((prev) => {
-                const cur = prev[pid];
-                if (!cur) return prev;
-                const prevPartial = cur.partialAnalysis ?? {};
-                return {
-                  ...prev,
-                  [pid]: {
-                    ...cur,
-                    partialAnalysis: {
-                      paper_meta: detail.partial_analysis?.paper_meta ?? prevPartial.paper_meta,
-                      architecture_graph:
-                        detail.partial_analysis?.architecture_graph ??
-                        prevPartial.architecture_graph,
-                      innovations: detail.partial_analysis?.innovations ?? prevPartial.innovations,
-                      glossary_and_symbols:
-                        detail.partial_analysis?.glossary_and_symbols ??
-                        prevPartial.glossary_and_symbols,
-                      survey_overview:
-                        detail.partial_analysis?.survey_overview ?? prevPartial.survey_overview,
-                      suggested_questions:
-                        detail.partial_analysis?.suggested_questions ??
-                        prevPartial.suggested_questions,
-                    },
-                  },
-                };
-              });
-            }
-          })
-          .catch(() => {
-            // Ignore silent refresh error after manual stop
-          });
-        void refreshPapers();
-      }, 350);
-    },
-    [refreshPapers]
-  );
-
-  const handleStopActiveAnalysis = useCallback(() => {
-    handleStopPaperAnalysis(activePaperIdRef.current ?? undefined);
-  }, [handleStopPaperAnalysis]);
-
-  const requestAnalysisWithEstimateCheck = useCallback(
-    async (
-      paperId: string,
-      paperTitle: string,
-      force: boolean,
-      currentSettings: LlmSettings,
-      resume = true,
-      presetOverride?: DomainPreset,
-      surveyMode = false,
-      skipLongPaperModal = false
-    ) => {
-      if (!skipLongPaperModal) {
-        try {
-          const est = await estimatePaperCost(paperId, {
-            provider: currentSettings.provider,
-            model: currentSettings.model,
-            use_vision: isEffectiveVisionEnabled(currentSettings),
-          });
-          if (est.warn_long_paper) {
-            setLongPaperEstimateModal({
-              paperId,
-              paperTitle,
-              force,
-              resume,
-              presetOverride,
-              surveyMode,
-              estimate: est,
-            });
-            return;
-          }
-        } catch {
-          // Non-blocking: if estimate fails, proceed directly with analysis
-        }
-      }
-      void startStreamingAnalysis(
-        paperId,
-        force,
-        currentSettings,
-        resume,
-        presetOverride,
-        surveyMode,
-        paperTitle
-      );
-    },
-    [startStreamingAnalysis]
-  );
-
-  const handleStartBackgroundPaperAnalysis = useCallback(
-    (paperId: string) => {
-      if (analysisTasksRef.current[paperId]?.running) return;
-      const item = papersRef.current.find((p) => p.id === paperId);
-      const title = item?.title || item?.filename || paperId;
-      const surveyFlag = item ? isSurveyPaperType(item.paper_type) : importSurveyMode;
-      void requestAnalysisWithEstimateCheck(
-        paperId,
-        title,
-        false,
-        settings,
-        true,
-        domainPreset,
-        surveyFlag,
-        false
-      );
-    },
-    [domainPreset, importSurveyMode, requestAnalysisWithEstimateCheck, settings]
-  );
-
-  const handleStartBatchAnalysis = useCallback(
-    (paperIds: string[]) => {
-      const targets = paperIds.filter((id) => !analysisTasksRef.current[id]?.running);
-      if (targets.length === 0) return;
-      for (const pid of targets) {
-        const item = papersRef.current.find((p) => p.id === pid);
-        const title = item?.title || item?.filename || pid;
-        const surveyFlag = item ? isSurveyPaperType(item.paper_type) : importSurveyMode;
-        void startStreamingAnalysis(
-          pid,
-          false,
-          settings,
-          true,
-          domainPreset,
-          surveyFlag,
-          title
-        );
-      }
-      setHomeNotice(`已同时启动 ${targets.length} 篇论文并发解析，点击任意卡片可查看实时进度。`);
-    },
-    [domainPreset, importSurveyMode, settings, startStreamingAnalysis]
-  );
-
-  const openPaperByIdRef = useRef<
-    (
-      paperId: string,
-      incompleteMode?: 'auto' | 'prompt',
-      surveyModeOverride?: boolean,
-      searchJump?: SearchResultItem
-    ) => Promise<void>
-  >(async () => {});
 
   const openPaperById = useCallback(
     async (
@@ -1422,30 +755,21 @@ export default function App() {
           openPaperById(paperId, incompleteMode, surveyModeOverride);
       }
     },
-    [refreshPapers, settings, requestAnalysisWithEstimateCheck]
+    [
+      analysisTasksRef,
+      lastHomeRetryRef,
+      pendingAnnotationIdRef,
+      refreshPapers,
+      requestAnalysisWithEstimateCheck,
+      setAnalysisTasksByPaperId,
+      setHomeDiagnostic,
+      setLongPaperEstimateModal,
+      setPdfCollapsed,
+      setTermDrawerOpen,
+      settings,
+    ]
   );
   openPaperByIdRef.current = openPaperById;
-
-  const handleCancelImport = useCallback(() => {
-    const currentBusy = busyAction;
-    importAbortRef.current?.abort();
-    importAbortRef.current = null;
-    setBusyAction(null);
-    setHomeDiagnostic(null);
-    setHomeNotice(
-      currentBusy === 'upload'
-        ? '已取消本次 PDF 上传'
-        : currentBusy === 'url'
-          ? '已取消本次在线论文抓取'
-          : '已取消当前操作'
-    );
-  }, [busyAction]);
-
-  const handleCancelBatchQueue = useCallback(() => {
-    batchCancelRef.current = true;
-    importAbortRef.current?.abort();
-    setBatchProgress((prev) => (prev ? { ...prev, cancelling: true } : null));
-  }, []);
 
   const handleUploadFile = useCallback(
     async (file: File) => {
@@ -1480,7 +804,15 @@ export default function App() {
         }
       }
     },
-    [openPaperById, importSurveyMode]
+    [
+      importAbortRef,
+      importSurveyMode,
+      lastHomeRetryRef,
+      openPaperById,
+      setBusyAction,
+      setHomeDiagnostic,
+      setHomeNotice,
+    ]
   );
 
   const handleUploadFiles = useCallback(
@@ -1617,6 +949,12 @@ export default function App() {
       domainPreset,
       showWorkbenchToast,
       openPaperById,
+      batchCancelRef,
+      importAbortRef,
+      setBatchProgress,
+      setBusyAction,
+      setHomeDiagnostic,
+      setHomeNotice,
     ]
   );
 
@@ -1653,7 +991,15 @@ export default function App() {
         }
       }
     },
-    [openPaperById, importSurveyMode]
+    [
+      importAbortRef,
+      importSurveyMode,
+      lastHomeRetryRef,
+      openPaperById,
+      setBusyAction,
+      setHomeDiagnostic,
+      setHomeNotice,
+    ]
   );
 
   const windowFileDragOver = useWindowFileDrop({
@@ -1675,70 +1021,6 @@ export default function App() {
       setBusyAction(null);
     }
   };
-
-  const handleToggleFavorite = useCallback(
-    async (paperId: string, nextFavorite: boolean) => {
-      setPapers((prev) =>
-        prev.map((p) => (p.id === paperId ? { ...p, is_favorite: nextFavorite } : p))
-      );
-      setActivePaperDetail((prev) =>
-        prev && prev.paper.id === paperId
-          ? { ...prev, paper: { ...prev.paper, is_favorite: nextFavorite } }
-          : prev
-      );
-      try {
-        const updated = await updatePaperMeta(paperId, { is_favorite: nextFavorite });
-        setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, ...updated } : p)));
-        setActivePaperDetail((prev) =>
-          prev && prev.paper.id === paperId
-            ? { ...prev, paper: { ...prev.paper, ...updated } }
-            : prev
-        );
-      } catch (err) {
-        // Revert optimistic update on failure
-        setPapers((prev) =>
-          prev.map((p) => (p.id === paperId ? { ...p, is_favorite: !nextFavorite } : p))
-        );
-        setActivePaperDetail((prev) =>
-          prev && prev.paper.id === paperId
-            ? { ...prev, paper: { ...prev.paper, is_favorite: !nextFavorite } }
-            : prev
-        );
-        const msg = err instanceof Error ? err.message : '更新收藏状态失败';
-        if (activePaperDetail) {
-          showWorkbenchToast('err', msg);
-        } else {
-          setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '更新收藏状态失败' }));
-        }
-      }
-    },
-    [activePaperDetail, showWorkbenchToast]
-  );
-
-  const handleUpdatePaperTags = useCallback(
-    async (paperId: string, nextTags: string[]) => {
-      const prevPapers = papers;
-      setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, tags: nextTags } : p)));
-      setActivePaperDetail((prev) =>
-        prev && prev.paper.id === paperId
-          ? { ...prev, paper: { ...prev.paper, tags: nextTags } }
-          : prev
-      );
-      try {
-        const updated = await updatePaperMeta(paperId, { tags: nextTags });
-        setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, ...updated } : p)));
-        setActivePaperDetail((prev) =>
-          prev && prev.paper.id === paperId
-            ? { ...prev, paper: { ...prev.paper, ...updated } }
-            : prev
-        );
-      } catch (err) {
-        setPapers(prevPapers);
-        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '更新论文标签失败' }));
-      }
-    },
-    [papers]
-  );
 
   const handleLocateChatAnchor = useCallback((anchor: ChatAnchor) => {
     triggerCounterRef.current += 1;
@@ -1762,94 +1044,7 @@ export default function App() {
     } else {
       setActiveHighlight(nextHighlight);
     }
-  }, []);
-
-  const handleCreateAnnotation = useCallback(
-    async (payload: PaperAnnotationCreateRequest) => {
-      const paperId = activePaperIdRef.current;
-      if (!paperId) return;
-      try {
-        const created = await createPaperAnnotation(paperId, payload);
-        setAnnotations((prev) =>
-          [...prev, created].sort((a, b) =>
-            a.page !== b.page ? a.page - b.page : a.created_at.localeCompare(b.created_at)
-          )
-        );
-        setActiveAnnotationId(created.id);
-        showWorkbenchToast(
-          'ok',
-          created.note ? `已保存第 ${created.page} 页笔记` : `已保存第 ${created.page} 页高亮`
-        );
-      } catch (err) {
-        const diag = normalizeErrorDiagnostic(err, { defaultTitle: '保存论文批注失败' });
-        showWorkbenchToast('err', diag.message || diag.title);
-        throw err;
-      }
-    },
-    [showWorkbenchToast]
-  );
-
-  const handleUpdateAnnotation = useCallback(
-    async (annotationId: string, payload: PaperAnnotationUpdateRequest) => {
-      const paperId = activePaperIdRef.current;
-      if (!paperId) return;
-      try {
-        const updated = await updatePaperAnnotation(paperId, annotationId, payload);
-        setAnnotations((prev) =>
-          prev.map((item) => (item.id === annotationId ? updated : item))
-        );
-        showWorkbenchToast('ok', '已更新批注笔记');
-      } catch (err) {
-        const diag = normalizeErrorDiagnostic(err, { defaultTitle: '更新论文批注失败' });
-        showWorkbenchToast('err', diag.message || diag.title);
-        throw err;
-      }
-    },
-    [showWorkbenchToast]
-  );
-
-  const handleDeleteAnnotation = useCallback(
-    async (annotationId: string) => {
-      const paperId = activePaperIdRef.current;
-      if (!paperId) return;
-      try {
-        await deletePaperAnnotation(paperId, annotationId);
-        setAnnotations((prev) => prev.filter((item) => item.id !== annotationId));
-        setActiveAnnotationId((cur) => (cur === annotationId ? null : cur));
-        showWorkbenchToast('ok', '已删除该条批注');
-      } catch (err) {
-        const diag = normalizeErrorDiagnostic(err, { defaultTitle: '删除论文批注失败' });
-        showWorkbenchToast('err', diag.message || diag.title);
-        throw err;
-      }
-    },
-    [showWorkbenchToast]
-  );
-
-  const handleSelectAnnotationFromPanel = useCallback((annotation: PaperAnnotation) => {
-    const wasCollapsed = pdfCollapsedRef.current;
-    if (wasCollapsed) {
-      setPdfCollapsed(false);
-    }
-    if (jumpExpandRafRef.current !== null) {
-      window.cancelAnimationFrame(jumpExpandRafRef.current);
-      jumpExpandRafRef.current = null;
-    }
-    if (wasCollapsed || activeAnnotationIdRef.current === annotation.id) {
-      setActiveAnnotationId(null);
-      jumpExpandRafRef.current = window.requestAnimationFrame(() => {
-        jumpExpandRafRef.current = null;
-        setActiveAnnotationId(annotation.id);
-      });
-    } else {
-      setActiveAnnotationId(annotation.id);
-    }
-  }, []);
-
-  const handleSelectAnnotationFromPdf = useCallback((annotation: PaperAnnotation) => {
-    setActiveAnnotationId(annotation.id);
-    setRightPaneTab('annotations');
-  }, []);
+  }, [pdfCollapsedRef, setPdfCollapsed]);
 
   const handleSnipToChat = useCallback((payload: { dataUrl: string; page: number }) => {
     setRightPaneTab('chat');
@@ -1879,129 +1074,6 @@ export default function App() {
     applyAnalysisTextSizeToDom(size);
   }, []);
 
-  // Folder & Bulk Actions (#6, #8.5)
-  const handleCreateFolder = useCallback(
-    async (name: string, color?: string) => {
-      try {
-        const created = await createFolder({ name, color });
-        setFolders((prev) => [...prev, created]);
-        setHomeNotice(`已新建文件夹「${created.name}」`);
-      } catch (err) {
-        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '新建文件夹失败' }));
-      }
-    },
-    []
-  );
-
-  const handleRenameFolder = useCallback(async (folderId: string, name: string) => {
-    try {
-      const updated = await updateFolder(folderId, { name });
-      setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
-    } catch (err) {
-      setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '重命名文件夹失败' }));
-    }
-  }, []);
-
-  const handleDeleteFolder = useCallback(
-    async (folderId: string) => {
-      try {
-        await deleteFolder(folderId);
-        setFolders((prev) => prev.filter((f) => f.id !== folderId));
-        setPapers((prev) =>
-          prev.map((p) => (p.folder_id === folderId ? { ...p, folder_id: null } : p))
-        );
-        setActivePaperDetail((prev) =>
-          prev && prev.paper.folder_id === folderId
-            ? { ...prev, paper: { ...prev.paper, folder_id: null } }
-            : prev
-        );
-        setHomeNotice('已删除文件夹，其中论文已保留在「未分类」中。');
-      } catch (err) {
-        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '删除文件夹失败' }));
-      }
-    },
-    []
-  );
-
-  const handleMovePaperToFolder = useCallback(
-    async (paperId: string, folderId: string | null) => {
-      const prevPapers = papersRef.current;
-      setPapers((prev) =>
-        prev.map((p) => (p.id === paperId ? { ...p, folder_id: folderId } : p))
-      );
-      setActivePaperDetail((prev) =>
-        prev && prev.paper.id === paperId
-          ? { ...prev, paper: { ...prev.paper, folder_id: folderId } }
-          : prev
-      );
-      try {
-        const updated = await updatePaperMeta(paperId, { folder_id: folderId });
-        setPapers((prev) => prev.map((p) => (p.id === paperId ? { ...p, ...updated } : p)));
-        void refreshFolders();
-      } catch (err) {
-        setPapers(prevPapers);
-        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '移动文件夹失败' }));
-      }
-    },
-    [refreshFolders]
-  );
-
-  const handleBatchMoveToFolder = useCallback(
-    async (paperIds: string[], folderId: string | null) => {
-      if (paperIds.length === 0) return;
-      const idSet = new Set(paperIds);
-      const prevPapers = papersRef.current;
-      setPapers((prev) =>
-        prev.map((p) => (idSet.has(p.id) ? { ...p, folder_id: folderId } : p))
-      );
-      try {
-        const res = await batchAssignPaperFolder(paperIds, folderId);
-        void refreshFolders();
-        const targetLabel = folderId
-          ? folders.find((f) => f.id === folderId)?.name || '所选文件夹'
-          : '未分类';
-        setHomeNotice(`已将 ${res.updated} 篇论文移至「${targetLabel}」`);
-      } catch (err) {
-        setPapers(prevPapers);
-        setHomeDiagnostic(normalizeErrorDiagnostic(err, { defaultTitle: '批量移动文件夹失败' }));
-      }
-    },
-    [folders, refreshFolders]
-  );
-
-  const handleBatchDeletePapers = useCallback(
-    async (paperIds: string[]) => {
-      if (paperIds.length === 0) return;
-      let deletedCount = 0;
-      const deletedSet = new Set<string>();
-      for (const pid of paperIds) {
-        try {
-          if (streamAbortsRef.current[pid]) {
-            streamAbortsRef.current[pid].abort();
-            delete streamAbortsRef.current[pid];
-          }
-          void cancelPaperAnalysis(pid).catch(() => {});
-          await deletePaper(pid);
-          deletedSet.add(pid);
-          deletedCount += 1;
-        } catch {
-          // Continue deleting remaining selected papers
-        }
-      }
-      if (deletedSet.size > 0) {
-        setPapers((prev) => prev.filter((p) => !deletedSet.has(p.id)));
-        setAnalysisTasksByPaperId((prev) => {
-          const next = { ...prev };
-          for (const pid of deletedSet) delete next[pid];
-          return next;
-        });
-        void refreshFolders();
-        setHomeNotice(`已永久删除 ${deletedCount} 篇论文及其解析与批注记录。`);
-      }
-    },
-    [refreshFolders]
-  );
-
   const handleContextExplainPdf = useCallback(
     (text: string, page: number | null, mode: ExplainSelectionMode) => {
       explainTriggerCounterRef.current += 1;
@@ -2014,65 +1086,6 @@ export default function App() {
     },
     []
   );
-
-  const handleRequestDeletePaper = useCallback(
-    (paperId: string) => {
-      const target =
-        papers.find((p) => p.id === paperId) ??
-        (activePaperDetail?.paper.id === paperId ? activePaperDetail.paper : null);
-      if (!target) return;
-      setDeleteError(null);
-      setDeleteTargetPaper(target);
-    },
-    [papers, activePaperDetail]
-  );
-
-  const handleConfirmDeletePaper = useCallback(async () => {
-    if (!deleteTargetPaper || deletingPaper) return;
-    const target = deleteTargetPaper;
-    setDeletingPaper(true);
-    setDeleteError(null);
-    try {
-      // Stop only this paper's running task if active before deleting
-      if (streamAbortsRef.current[target.id]) {
-        streamAbortsRef.current[target.id].abort();
-        delete streamAbortsRef.current[target.id];
-      }
-      void cancelPaperAnalysis(target.id).catch(() => {});
-      await deletePaper(target.id);
-      setPapers((prev) => prev.filter((p) => p.id !== target.id));
-      setAnalysisTasksByPaperId((prev) => {
-        if (!(target.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[target.id];
-        return next;
-      });
-      const wasActive = activePaperDetail?.paper.id === target.id;
-      if (wasActive) {
-        quickTermAbortRef.current?.abort();
-        setRevisionModalState({ open: false, target: 'flow_graph' });
-        setActivePaperDetail(null);
-        setActiveHighlight(null);
-        setHighlightedNodeIds([]);
-        setHighlightedNodeGroupKey(null);
-        setSelectedNodeId(null);
-        setSelectedInnovationId(null);
-        setHistoryOpen(false);
-      }
-      setDeleteTargetPaper(null);
-      const label = target.title || target.filename;
-      if (wasActive || !activePaperDetail) {
-        setHomeNotice(`已永久删除论文「${label}」及其解析记录与对话历史。`);
-      } else {
-        showWorkbenchToast('ok', `已删除论文「${label}」`);
-      }
-    } catch (err) {
-      const diag = normalizeErrorDiagnostic(err, { defaultTitle: '删除论文失败' });
-      setDeleteError(diag.message || diag.title || '删除论文失败，请稍后重试');
-    } finally {
-      setDeletingPaper(false);
-    }
-  }, [deleteTargetPaper, deletingPaper, activePaperDetail, showWorkbenchToast]);
 
   const handleGoHome = useCallback(() => {
     // IMPORTANT (#9): Returning to Home does NOT cancel running background analyses!
@@ -2087,7 +1100,7 @@ export default function App() {
     setHomeDiagnostic(null);
     setIncompletePromptOpen(false);
     void refreshPapers();
-  }, [refreshPapers]);
+  }, [refreshPapers, setHomeDiagnostic]);
 
   const handleSaveSettings = (next: LlmSettings) => {
     setSettings(next);
@@ -2124,7 +1137,7 @@ export default function App() {
       'revise',
       '请结合论文全文生成完整的「主流方法族横向对比表」（涵盖各主流方法流派、核心思想、代表工作、核心优势、主要局限与适用场景）以及「开放挑战与未来研究方向」。'
     );
-  }, [handleOpenRevision]);
+  }, [handleOpenRevision, setInnovationCollapsed]);
 
   const handleClearHighlight = useCallback(() => {
     setActiveHighlight(null);
@@ -2198,7 +1211,7 @@ export default function App() {
       silentlyRefreshBalanceIfSupported(settings);
       return res;
     },
-    [activePaperDetail, settings, silentlyRefreshBalanceIfSupported]
+    [activePaperDetail, setPapers, settings, silentlyRefreshBalanceIfSupported]
   );
 
   const handleQuickSupplementTerms = useCallback(
@@ -2229,7 +1242,13 @@ export default function App() {
         showWorkbenchToast(
           'ok',
           res.change_summary ||
-            (addedCount > 0 ? `已补漏 ${addedCount} 个术语/符号` : '已完成术语扫描补漏')
+            (addedCount > 0 ? `已补漏 ${addedCount} 个术语/符号` : '已完成术语扫描补漏'),
+          !termDrawerOpen
+            ? {
+                label: '打开术语表',
+                onClick: () => setTermDrawerOpen(true),
+              }
+            : undefined
         );
         return { change_summary: res.change_summary, addedCount };
       } finally {
@@ -2238,7 +1257,7 @@ export default function App() {
         }
       }
     },
-    [activePaperDetail, handleSubmitRevision, showWorkbenchToast]
+    [activePaperDetail, handleSubmitRevision, setTermDrawerOpen, showWorkbenchToast, termDrawerOpen]
   );
 
   const handleAddTermFromPdf = useCallback(
@@ -2296,7 +1315,7 @@ export default function App() {
     } finally {
       setUndoingRevision(false);
     }
-  }, [activePaperDetail, undoingRevision, showWorkbenchToast]);
+  }, [activePaperDetail, setPapers, showWorkbenchToast, undoingRevision]);
 
   const effectiveMeta =
     activePaperDetail?.analysis?.paper_meta ?? partialAnalysis.paper_meta ?? null;
@@ -2388,6 +1407,8 @@ export default function App() {
     togglingSurveyMode,
     stageState.running,
     effectiveIsSurveyMode,
+    setAnalysisTasksByPaperId,
+    setPapers,
     showWorkbenchToast,
     handleOpenGenerateSurveyOverview,
   ]);
@@ -2425,10 +1446,13 @@ export default function App() {
     [toggleHighlight, effectiveDomainProfile.graph.nodeUnitLabel]
   );
 
-  const handleSelectInnovationFromGraph = useCallback((innId: string) => {
-    setSelectedInnovationId(innId);
-    setInnovationCollapsed(false);
-  }, []);
+  const handleSelectInnovationFromGraph = useCallback(
+    (innId: string) => {
+      setSelectedInnovationId(innId);
+      setInnovationCollapsed(false);
+    },
+    [setInnovationCollapsed]
+  );
 
   const handleReviseGraph = useCallback(() => {
     handleOpenRevision('flow_graph');
@@ -2666,18 +1690,9 @@ export default function App() {
           onOpenDemo={handleOpenDemo}
           onSelectPaper={(id) => openPaperById(id, 'prompt')}
           onOpenSearchResult={(item) => void openPaperById(item.paper_id, 'prompt', undefined, item)}
-          onStartAnalysis={handleStartBackgroundPaperAnalysis}
-          onStopAnalysis={handleStopPaperAnalysis}
-          onStartBatchAnalysis={handleStartBatchAnalysis}
+          analysisActions={analysisActions}
+          libraryActions={libraryActions}
           onDeletePaper={handleRequestDeletePaper}
-          onToggleFavorite={handleToggleFavorite}
-          onUpdatePaperTags={handleUpdatePaperTags}
-          onCreateFolder={handleCreateFolder}
-          onRenameFolder={handleRenameFolder}
-          onDeleteFolder={handleDeleteFolder}
-          onMovePaperToFolder={handleMovePaperToFolder}
-          onBatchMoveToFolder={handleBatchMoveToFolder}
-          onBatchDeletePapers={handleBatchDeletePapers}
           onOpenSettings={handleOpenSettings}
           themeMode={themeMode}
           onChangeTheme={setThemeMode}
@@ -2825,44 +1840,51 @@ export default function App() {
           )}
 
           {/* Core Resizable 3-Pane Workbench */}
-          <div ref={setWorkbenchEl} className="flex-1 flex min-h-0 overflow-hidden">
+          <div ref={setWorkbenchEl} className="relative flex-1 flex min-h-0 overflow-hidden">
             <div ref={mainColumnsRef} className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
               {/* Left Pane: PDF Viewer (Lazy Loaded, Collapsible) */}
               <div
-                style={pdfCollapsed ? undefined : { width: 'var(--pp-pdf-width, 43%)' }}
+                style={pdfCollapsed ? undefined : { width: 'var(--pp-pdf-width, 46%)' }}
                 className={
                   pdfCollapsed
                     ? 'hidden'
                     : 'pp-pane-shell pp-resize-pane-content min-w-[240px] h-full shrink-0 overflow-hidden'
                 }
               >
-                <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载 PDF 原文阅读器..." />}>
-                  <PdfViewer
-                    paperId={activePaperDetail.paper.id}
-                    pdfUrl={getPaperPdfUrl(activePaperDetail.paper.id)}
-                    blocks={activePaperDetail.blocks}
-                    activeHighlight={activeHighlight}
-                    onClearHighlight={handleClearHighlight}
-                    llmSettings={settings}
-                    externalExplainRequest={externalPdfExplainRequest}
-                    onOpenSettings={handleOpenSettings}
-                    onUsageUpdated={handleUsageUpdated}
-                    annotations={annotations}
-                    activeAnnotationId={activeAnnotationId}
-                    onCreateAnnotation={handleCreateAnnotation}
-                    onUpdateAnnotation={handleUpdateAnnotation}
-                    onDeleteAnnotation={handleDeleteAnnotation}
-                    onSelectAnnotation={handleSelectAnnotationFromPdf}
-                    showNoteIcons={settings.showPdfNoteIcons !== false}
-                    onToggleNoteIcons={handleToggleShowPdfNoteIcons}
-                    nightMode={pdfNightMode}
-                    onToggleNightMode={handleTogglePdfNightMode}
-                    onAddTerm={handleAddTermFromPdf}
-                    onSnipToChat={handleSnipToChat}
-                    initialPage={activePaperInitialPage}
-                    onCurrentPageChange={handleCurrentPageChange}
-                  />
-                </Suspense>
+                <ErrorBoundary
+                  mode="panel"
+                  title="PDF 原文阅读器"
+                  resetKey={activePaperDetail.paper.id}
+                  onGoHome={handleGoHome}
+                >
+                  <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载 PDF 原文阅读器..." />}>
+                    <PdfViewer
+                      paperId={activePaperDetail.paper.id}
+                      pdfUrl={getPaperPdfUrl(activePaperDetail.paper.id)}
+                      blocks={activePaperDetail.blocks}
+                      activeHighlight={activeHighlight}
+                      onClearHighlight={handleClearHighlight}
+                      llmSettings={settings}
+                      externalExplainRequest={externalPdfExplainRequest}
+                      onOpenSettings={handleOpenSettings}
+                      onUsageUpdated={handleUsageUpdated}
+                      annotations={annotations}
+                      activeAnnotationId={activeAnnotationId}
+                      onCreateAnnotation={handleCreateAnnotation}
+                      onUpdateAnnotation={handleUpdateAnnotation}
+                      onDeleteAnnotation={handleDeleteAnnotation}
+                      onSelectAnnotation={handleSelectAnnotationFromPdf}
+                      showNoteIcons={settings.showPdfNoteIcons !== false}
+                      onToggleNoteIcons={handleToggleShowPdfNoteIcons}
+                      nightMode={pdfNightMode}
+                      onToggleNightMode={handleTogglePdfNightMode}
+                      onAddTerm={handleAddTermFromPdf}
+                      onSnipToChat={handleSnipToChat}
+                      initialPage={activePaperInitialPage}
+                      onCurrentPageChange={handleCurrentPageChange}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
 
               {/* Vertical Drag Splitter 1 */}
@@ -3017,47 +2039,54 @@ export default function App() {
                       }}
                       className="pp-pane-shell pp-resize-pane-content shrink-0 min-h-[180px] overflow-hidden"
                     >
-                      <Suspense
-                        fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
+                      <ErrorBoundary
+                        mode="panel"
+                        title="交互方法图谱"
+                        resetKey={activePaperDetail.paper.id}
+                        onGoHome={handleGoHome}
                       >
-                        <ArchGraph
-                          graph={effectiveGraph}
-                          domain={effectiveDomain}
-                          paperType={effectivePaperTypeForUi}
-                          innovations={effectiveInnovations}
-                          graphSettings={graphSettings}
-                          onOpenGraphSettings={handleOpenGraphSettings}
-                          suppressEscape={
-                            settingsOpen ||
-                            revisionModalState.open ||
-                            Boolean(deleteTargetPaper)
-                          }
-                          highlightedNodeIds={highlightedNodeIds}
-                          selectedNodeId={selectedNodeId}
-                          activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                          onSelectNode={handleSelectNode}
-                          onLocateNode={handleLocateNode}
-                          onSelectInnovation={handleSelectInnovationFromGraph}
-                          onReviseGraph={
-                            activePaperDetail.analysis && !stageState.running
-                              ? handleReviseGraph
-                              : undefined
-                          }
-                          isStreaming={stageState.running}
-                          elapsedText={
-                            stageState.running
-                              ? formatElapsedTime(stageState.elapsedSec)
-                              : undefined
-                          }
-                          stageMessage={stageState.message}
-                          stoppedManually={Boolean(stageState.stoppedManually)}
-                          canResumePartial={canResumeCurrentPaper}
-                          onResumeAnalysis={handleResumeCurrentPaperAnalysis}
-                          onRestartAnalysis={handleRestartCurrentPaperAnalysis}
-                          onOpenSettings={handleOpenSettings}
-                          isDark={isDark}
-                        />
-                      </Suspense>
+                        <Suspense
+                          fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
+                        >
+                          <ArchGraph
+                            graph={effectiveGraph}
+                            domain={effectiveDomain}
+                            paperType={effectivePaperTypeForUi}
+                            innovations={effectiveInnovations}
+                            graphSettings={graphSettings}
+                            onOpenGraphSettings={handleOpenGraphSettings}
+                            suppressEscape={
+                              settingsOpen ||
+                              revisionModalState.open ||
+                              Boolean(deleteTargetPaper)
+                            }
+                            highlightedNodeIds={highlightedNodeIds}
+                            selectedNodeId={selectedNodeId}
+                            activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                            onSelectNode={handleSelectNode}
+                            onLocateNode={handleLocateNode}
+                            onSelectInnovation={handleSelectInnovationFromGraph}
+                            onReviseGraph={
+                              activePaperDetail.analysis && !stageState.running
+                                ? handleReviseGraph
+                                : undefined
+                            }
+                            isStreaming={stageState.running}
+                            elapsedText={
+                              stageState.running
+                                ? formatElapsedTime(stageState.elapsedSec)
+                                : undefined
+                            }
+                            stageMessage={stageState.message}
+                            stoppedManually={Boolean(stageState.stoppedManually)}
+                            canResumePartial={canResumeCurrentPaper}
+                            onResumeAnalysis={handleResumeCurrentPaperAnalysis}
+                            onRestartAnalysis={handleRestartCurrentPaperAnalysis}
+                            onOpenSettings={handleOpenSettings}
+                            isDark={isDark}
+                          />
+                        </Suspense>
+                      </ErrorBoundary>
                     </div>
 
                     {!innovationCollapsed && (
@@ -3121,30 +2150,37 @@ export default function App() {
                       : 'hidden'
                   }
                 >
-                  <Suspense
-                    fallback={<WorkbenchPaneSkeleton label="正在加载论文追问对话面板..." />}
+                  <ErrorBoundary
+                    mode="panel"
+                    title="论文追问面板"
+                    resetKey={activePaperDetail.paper.id}
+                    onGoHome={handleGoHome}
                   >
-                    <PaperChatPanel
-                      paperId={activePaperDetail.paper.id}
-                      paperTitle={
-                        effectiveMeta?.title ||
-                        activePaperDetail.paper.title ||
-                        activePaperDetail.paper.filename
-                      }
-                      pageCount={activePaperDetail.paper.page_count}
-                      domain={effectiveDomain}
-                      suggestedQuestions={effectiveSuggestedQuestions}
-                      isAnalyzing={stageState.running}
-                      isActiveTab={rightPaneTab === 'chat'}
-                      settings={settings}
-                      pendingSnipImage={pendingSnipImage}
-                      onLocateAnchor={handleLocateChatAnchor}
-                      onOpenSettings={handleOpenSettings}
-                      onSaveAsAnnotation={handleCreateAnnotation}
-                      onUsageUpdated={handleUsageUpdated}
-                      onSuggestedQuestionsUpdated={handleSuggestedQuestionsUpdated}
-                    />
-                  </Suspense>
+                    <Suspense
+                      fallback={<WorkbenchPaneSkeleton label="正在加载论文追问对话面板..." />}
+                    >
+                      <PaperChatPanel
+                        paperId={activePaperDetail.paper.id}
+                        paperTitle={
+                          effectiveMeta?.title ||
+                          activePaperDetail.paper.title ||
+                          activePaperDetail.paper.filename
+                        }
+                        pageCount={activePaperDetail.paper.page_count}
+                        domain={effectiveDomain}
+                        suggestedQuestions={effectiveSuggestedQuestions}
+                        isAnalyzing={stageState.running}
+                        isActiveTab={rightPaneTab === 'chat'}
+                        settings={settings}
+                        pendingSnipImage={pendingSnipImage}
+                        onLocateAnchor={handleLocateChatAnchor}
+                        onOpenSettings={handleOpenSettings}
+                        onSaveAsAnnotation={handleCreateAnnotation}
+                        onUsageUpdated={handleUsageUpdated}
+                        onSuggestedQuestionsUpdated={handleSuggestedQuestionsUpdated}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
 
                 <div
@@ -3172,51 +2208,57 @@ export default function App() {
 
             {termDrawerOpen && (
               <div
-                data-splitter="drawer"
-                onMouseDown={handleDrawerSplitterMouseDown}
-                onDoubleClick={resetTermDrawerWidth}
-                title="左右拖动调节术语抽屉宽度（双击恢复默认）"
-                className="w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30"
-              >
-                <div
-                  data-splitter-bar=""
-                  className="w-[2px] h-full transition-colors bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400"
-                />
-                <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
-              </div>
-            )}
-
-            {termDrawerOpen && (
-              <Suspense
-                fallback={
-                  <div
-                    style={{ width: `var(--pp-drawer-width, ${termDrawerWidth}px)` }}
-                    className="shrink-0 h-full border-l border-paper-200 dark:border-slate-800"
-                  >
-                    <WorkbenchPaneSkeleton label="正在加载术语与符号抽屉..." />
-                  </div>
+                className={
+                  termDrawerOverlay
+                    ? 'absolute inset-y-0 right-0 z-30 flex h-full shadow-2xl'
+                    : 'flex h-full shrink-0'
                 }
               >
-                <TermDrawer
-                  key={activePaperDetail.paper.id}
-                  open={termDrawerOpen}
-                  width={termDrawerWidth}
-                  onClose={handleCloseTermDrawer}
-                  items={effectiveGlossary}
-                  domain={effectiveDomain}
-                  activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                  onLocateTerm={handleLocateTerm}
-                  onClearHighlight={handleClearHighlight}
-                  isStreaming={stageState.running}
-                  canRevise={Boolean(activePaperDetail.analysis)}
-                  canUndo={Boolean(activePaperDetail.can_undo)}
-                  undoing={undoingRevision}
-                  onQuickSupplementTerms={handleQuickSupplementTerms}
-                  onOpenRevision={handleOpenTermsRevision}
-                  onUndoRevision={handleUndoRevision}
-                  onOpenSettings={handleOpenSettings}
-                />
-              </Suspense>
+                <div
+                  data-splitter="drawer"
+                  onMouseDown={handleDrawerSplitterMouseDown}
+                  onDoubleClick={resetTermDrawerWidth}
+                  title="左右拖动调节术语抽屉宽度（双击恢复默认）"
+                  className="w-[6px] shrink-0 cursor-col-resize relative group flex items-center justify-center border-x border-transparent dark:border-slate-700/75 transition-colors bg-paper-200/80 dark:bg-slate-800/95 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/30"
+                >
+                  <div
+                    data-splitter-bar=""
+                    className="w-[2px] h-full transition-colors bg-transparent dark:bg-slate-600/60 group-hover:bg-indigo-400"
+                  />
+                  <div className="pointer-events-none absolute w-1 h-9 rounded-full bg-paper-300 dark:bg-slate-400/85 group-hover:bg-indigo-500 dark:group-hover:bg-indigo-300 transition-colors" />
+                </div>
+
+                <Suspense
+                  fallback={
+                    <div
+                      style={{ width: `var(--pp-drawer-width, ${termDrawerWidth}px)` }}
+                      className="shrink-0 h-full bg-white dark:bg-slate-900 border-l border-paper-200 dark:border-slate-800"
+                    >
+                      <WorkbenchPaneSkeleton label="正在加载术语与符号抽屉..." />
+                    </div>
+                  }
+                >
+                  <TermDrawer
+                    key={activePaperDetail.paper.id}
+                    open={termDrawerOpen}
+                    width={termDrawerWidth}
+                    onClose={handleCloseTermDrawer}
+                    items={effectiveGlossary}
+                    domain={effectiveDomain}
+                    activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                    onLocateTerm={handleLocateTerm}
+                    onClearHighlight={handleClearHighlight}
+                    isStreaming={stageState.running}
+                    canRevise={Boolean(activePaperDetail.analysis)}
+                    canUndo={Boolean(activePaperDetail.can_undo)}
+                    undoing={undoingRevision}
+                    onQuickSupplementTerms={handleQuickSupplementTerms}
+                    onOpenRevision={handleOpenTermsRevision}
+                    onUndoRevision={handleUndoRevision}
+                    onOpenSettings={handleOpenSettings}
+                  />
+                </Suspense>
+              </div>
             )}
           </div>
         </>

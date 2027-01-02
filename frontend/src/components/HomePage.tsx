@@ -71,6 +71,8 @@ import {
   readMigratedStorageItem,
 } from '../lib/settings';
 import type { ThemeMode } from '../lib/theme';
+import type { AnalysisTaskActions } from '../hooks/useAnalysisTasks';
+import type { LibraryFolderActions } from '../hooks/usePaperLibrary';
 import { ErrorDiagnosticBanner } from './ErrorDiagnosticBanner';
 import { ThemeToggle } from './ThemeToggle';
 import { formatElapsedTime } from './TopBar';
@@ -103,12 +105,14 @@ interface HomePageProps {
   onOpenDemo: (demoId?: string) => void;
   onSelectPaper: (paperId: string) => void;
   onOpenSearchResult?: (item: SearchResultItem) => void;
+  analysisActions?: AnalysisTaskActions;
+  libraryActions?: LibraryFolderActions;
   onStartAnalysis?: (paperId: string) => void;
   onStopAnalysis?: (paperId: string) => void;
   onStartBatchAnalysis?: (paperIds: string[]) => void;
   onDeletePaper: (paperId: string) => void;
-  onToggleFavorite: (paperId: string, nextFavorite: boolean) => void;
-  onUpdatePaperTags: (paperId: string, nextTags: string[]) => void;
+  onToggleFavorite?: (paperId: string, nextFavorite: boolean) => void;
+  onUpdatePaperTags?: (paperId: string, nextTags: string[]) => void;
   onCreateFolder?: (name: string, color?: string) => Promise<void>;
   onRenameFolder?: (folderId: string, name: string) => Promise<void>;
   onDeleteFolder?: (folderId: string) => Promise<void>;
@@ -299,22 +303,35 @@ export function HomePage({
   onOpenDemo,
   onSelectPaper,
   onOpenSearchResult,
-  onStartAnalysis,
-  onStopAnalysis,
-  onStartBatchAnalysis,
+  analysisActions,
+  libraryActions,
+  onStartAnalysis: onStartAnalysisProp,
+  onStopAnalysis: onStopAnalysisProp,
+  onStartBatchAnalysis: onStartBatchAnalysisProp,
   onDeletePaper,
-  onToggleFavorite,
-  onUpdatePaperTags,
-  onCreateFolder,
-  onRenameFolder,
-  onDeleteFolder,
-  onMovePaperToFolder,
-  onBatchMoveToFolder,
-  onBatchDeletePapers,
+  onToggleFavorite: onToggleFavoriteProp,
+  onUpdatePaperTags: onUpdatePaperTagsProp,
+  onCreateFolder: onCreateFolderProp,
+  onRenameFolder: onRenameFolderProp,
+  onDeleteFolder: onDeleteFolderProp,
+  onMovePaperToFolder: onMovePaperToFolderProp,
+  onBatchMoveToFolder: onBatchMoveToFolderProp,
+  onBatchDeletePapers: onBatchDeletePapersProp,
   onOpenSettings,
   themeMode,
   onChangeTheme,
 }: HomePageProps) {
+  const onStartAnalysis = onStartAnalysisProp ?? analysisActions?.onStartAnalysis;
+  const onStopAnalysis = onStopAnalysisProp ?? analysisActions?.onStopAnalysis;
+  const onStartBatchAnalysis = onStartBatchAnalysisProp ?? analysisActions?.onStartBatchAnalysis;
+  const onToggleFavorite = onToggleFavoriteProp ?? libraryActions?.onToggleFavorite ?? (() => {});
+  const onUpdatePaperTags = onUpdatePaperTagsProp ?? libraryActions?.onUpdatePaperTags ?? (() => {});
+  const onCreateFolder = onCreateFolderProp ?? libraryActions?.onCreateFolder;
+  const onRenameFolder = onRenameFolderProp ?? libraryActions?.onRenameFolder;
+  const onDeleteFolder = onDeleteFolderProp ?? libraryActions?.onDeleteFolder;
+  const onMovePaperToFolder = onMovePaperToFolderProp ?? libraryActions?.onMovePaperToFolder;
+  const onBatchMoveToFolder = onBatchMoveToFolderProp ?? libraryActions?.onBatchMoveToFolder;
+  const onBatchDeletePapers = onBatchDeletePapersProp ?? libraryActions?.onBatchDeletePapers;
   const [draggingLocal, setDraggingLocal] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [importOptionsOpen, setImportOptionsOpen] = useState(false);

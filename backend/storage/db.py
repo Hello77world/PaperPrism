@@ -196,215 +196,562 @@ def _extract_meta_columns(payload: dict[str, Any] | None) -> tuple[str | None, s
     return domain, domain_preset, paper_type
 
 
+CURRENT_SCHEMA_VERSION = 2
+
+_FTS_TABLE_NAMES: tuple[str, ...] = (
+    "papers_meta_fts",
+    "paper_blocks_fts",
+    "paper_annotations_fts",
+    "paper_terms_fts",
+)
+
+
+def _create_base_tables(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS papers (
+            id TEXT PRIMARY KEY,
+            sha256 TEXT UNIQUE NOT NULL,
+            title TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            arxiv_id TEXT,
+            domain TEXT,
+            domain_preset TEXT,
+            paper_type TEXT,
+            previous_paper_type TEXT,
+            source_type TEXT,
+            source_id TEXT,
+            source_url TEXT,
+            folder_id TEXT,
+            page_count INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'parsed',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            is_favorite INTEGER NOT NULL DEFAULT 0,
+            is_scanned INTEGER NOT NULL DEFAULT 0,
+            estimated_tokens INTEGER NOT NULL DEFAULT 0,
+            pdf_path TEXT NOT NULL,
+            blocks_json TEXT NOT NULL,
+            figures_json TEXT NOT NULL,
+            method_pages_json TEXT NOT NULL DEFAULT '[]',
+            analysis_json TEXT,
+            partial_json TEXT,
+            analysis_provider TEXT,
+            analysis_model TEXT,
+            interaction_usage_json TEXT NOT NULL DEFAULT '{}',
+            revision_history_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS paper_chat_sessions (
+            id TEXT PRIMARY KEY,
+            paper_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            messages_json TEXT NOT NULL DEFAULT '[]',
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            total_tokens INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_paper_chat_sessions_paper_updated
+        ON paper_chat_sessions (paper_id, updated_at DESC)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS paper_annotations (
+            id TEXT PRIMARY KEY,
+            paper_id TEXT NOT NULL,
+            page INTEGER NOT NULL,
+            quote TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            color TEXT NOT NULL DEFAULT 'yellow',
+            kind TEXT NOT NULL DEFAULT 'note',
+            rects_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_paper_annotations_paper_page
+        ON paper_annotations (paper_id, page ASC, created_at ASC)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS paper_folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT 'slate',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _create_fts_tables(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS papers_meta_fts USING fts5(
+            paper_id UNINDEXED,
+            title,
+            authors,
+            filename,
+            id_text,
+            tags,
+            tokenize='trigram'
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS paper_blocks_fts USING fts5(
+            paper_id UNINDEXED,
+            block_id UNINDEXED,
+            page UNINDEXED,
+            text,
+            tokenize='trigram'
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS paper_annotations_fts USING fts5(
+            annotation_id UNINDEXED,
+            paper_id UNINDEXED,
+            page UNINDEXED,
+            quote,
+            note,
+            tokenize='trigram'
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS paper_terms_fts USING fts5(
+            paper_id UNINDEXED,
+            term_id UNINDEXED,
+            anchor_id UNINDEXED,
+            page UNINDEXED,
+            term,
+            plain_meaning,
+            context_meaning,
+            quote,
+            tokenize='trigram'
+        )
+        """
+    )
+
+
+def _fts_tables_exist(conn: sqlite3.Connection) -> bool:
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?, ?)",
+        _FTS_TABLE_NAMES,
+    ).fetchall()
+    return len(rows) == len(_FTS_TABLE_NAMES)
+
+
+def _sync_paper_meta_fts_from_row(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+    paper_id = str(row["id"])
+    title = str(row["title"] or row["filename"] or paper_id)
+    filename = str(row["filename"] or "")
+    arxiv_id = str(row["arxiv_id"] or "")
+    source_id = str(row["source_id"] or "")
+    id_text = source_id or arxiv_id
+    tags = _parse_tags_json(row["tags_json"])
+    tags_str = ", ".join(tags)
+
+    authors = _extract_authors(_safe_load_json(row["analysis_json"]))
+    if not authors:
+        authors = _extract_authors(_safe_load_json(row["partial_json"]))
+    authors_str = ", ".join(authors)
+
+    conn.execute("DELETE FROM papers_meta_fts WHERE paper_id = ?", (paper_id,))
+    conn.execute(
+        """
+        INSERT INTO papers_meta_fts (paper_id, title, authors, filename, id_text, tags)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (paper_id, title, authors_str, filename, id_text, tags_str),
+    )
+
+
+def _iter_block_entries(blocks_obj: Any) -> list[tuple[str, int, str]]:
+    entries: list[tuple[str, int, str]] = []
+    if isinstance(blocks_obj, dict):
+        for key, blk in blocks_obj.items():
+            if not isinstance(blk, dict):
+                continue
+            txt = str(blk.get("text") or "").strip()
+            if not txt:
+                continue
+            try:
+                page = max(1, int(blk.get("page") or 1))
+            except (TypeError, ValueError):
+                page = 1
+            bid = str(blk.get("block_id") or key or "").strip()
+            entries.append((bid, page, txt))
+    elif isinstance(blocks_obj, list):
+        for blk in blocks_obj:
+            if not isinstance(blk, dict):
+                continue
+            txt = str(blk.get("text") or "").strip()
+            if not txt:
+                continue
+            try:
+                page = max(1, int(blk.get("page") or 1))
+            except (TypeError, ValueError):
+                page = 1
+            bid = str(blk.get("block_id") or "").strip()
+            entries.append((bid, page, txt))
+    return entries
+
+
+def _sync_paper_blocks_fts_values(conn: sqlite3.Connection, paper_id: str, blocks_obj: Any) -> None:
+    conn.execute("DELETE FROM paper_blocks_fts WHERE paper_id = ?", (paper_id,))
+    entries = _iter_block_entries(blocks_obj)
+    if entries:
+        conn.executemany(
+            """
+            INSERT INTO paper_blocks_fts (paper_id, block_id, page, text)
+            VALUES (?, ?, ?, ?)
+            """,
+            [(paper_id, bid, page, txt) for bid, page, txt in entries],
+        )
+
+
+def _sync_paper_terms_fts_values(
+    conn: sqlite3.Connection,
+    paper_id: str,
+    *,
+    analysis_obj: Any,
+    partial_obj: Any,
+    blocks_obj: Any,
+) -> None:
+    conn.execute("DELETE FROM paper_terms_fts WHERE paper_id = ?", (paper_id,))
+    glossary = _extract_glossary_items(analysis_obj)
+    if not glossary:
+        glossary = _extract_glossary_items(partial_obj)
+    if not glossary:
+        return
+
+    block_pages = _build_block_page_map(blocks_obj)
+    seen_terms: set[str] = set()
+    rows_to_insert: list[tuple[Any, ...]] = []
+    for item in glossary:
+        term_name = str(item.get("term") or "").strip()
+        plain = str(item.get("plain_meaning") or "").strip()
+        context = str(item.get("context_meaning") or "").strip()
+        quote = str(item.get("quote") or "").strip()
+        if not (term_name or plain or context or quote):
+            continue
+        term_id = str(item.get("id") or "").strip()
+        dedupe_key = (term_id or term_name).lower()
+        if dedupe_key in seen_terms:
+            continue
+        seen_terms.add(dedupe_key)
+        first_anchor = str(item.get("first_anchor") or "").strip()
+        page = block_pages.get(first_anchor) if first_anchor else None
+        rows_to_insert.append(
+            (
+                paper_id,
+                term_id,
+                first_anchor,
+                "" if page is None else str(page),
+                term_name,
+                plain,
+                context,
+                quote,
+            )
+        )
+    if rows_to_insert:
+        conn.executemany(
+            """
+            INSERT INTO paper_terms_fts (
+                paper_id, term_id, anchor_id, page,
+                term, plain_meaning, context_meaning, quote
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows_to_insert,
+        )
+
+
+def _sync_paper_fts(
+    conn: sqlite3.Connection,
+    paper_id: str,
+    *,
+    sync_meta: bool = True,
+    sync_blocks: bool = False,
+    sync_terms: bool = False,
+    blocks_obj: Any = None,
+) -> None:
+    cols = ["id", "title", "filename", "arxiv_id", "source_id", "tags_json", "analysis_json", "partial_json"]
+    if (sync_blocks or sync_terms) and blocks_obj is None:
+        cols.append("blocks_json")
+    row = conn.execute(
+        f"SELECT {', '.join(cols)} FROM papers WHERE id = ?",
+        (paper_id,),
+    ).fetchone()
+    if row is None:
+        _delete_paper_fts(conn, paper_id)
+        return
+    if sync_meta:
+        _sync_paper_meta_fts_from_row(conn, row)
+    resolved_blocks = blocks_obj
+    if (sync_blocks or sync_terms) and resolved_blocks is None:
+        resolved_blocks = _safe_load_json(row["blocks_json"])
+    if sync_blocks:
+        _sync_paper_blocks_fts_values(conn, paper_id, resolved_blocks)
+    if sync_terms:
+        _sync_paper_terms_fts_values(
+            conn,
+            paper_id,
+            analysis_obj=_safe_load_json(row["analysis_json"]),
+            partial_obj=_safe_load_json(row["partial_json"]),
+            blocks_obj=resolved_blocks,
+        )
+
+
+def _sync_annotation_fts(
+    conn: sqlite3.Connection,
+    *,
+    annotation_id: str,
+    paper_id: str,
+    page: int,
+    quote: str,
+    note: str,
+) -> None:
+    conn.execute("DELETE FROM paper_annotations_fts WHERE annotation_id = ?", (annotation_id,))
+    conn.execute(
+        """
+        INSERT INTO paper_annotations_fts (annotation_id, paper_id, page, quote, note)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (annotation_id, paper_id, int(page), str(quote or ""), str(note or "")),
+    )
+
+
+def _delete_annotation_fts(conn: sqlite3.Connection, annotation_id: str) -> None:
+    conn.execute("DELETE FROM paper_annotations_fts WHERE annotation_id = ?", (annotation_id,))
+
+
+def _delete_paper_fts(conn: sqlite3.Connection, paper_id: str) -> None:
+    conn.execute("DELETE FROM papers_meta_fts WHERE paper_id = ?", (paper_id,))
+    conn.execute("DELETE FROM paper_blocks_fts WHERE paper_id = ?", (paper_id,))
+    conn.execute("DELETE FROM paper_annotations_fts WHERE paper_id = ?", (paper_id,))
+    conn.execute("DELETE FROM paper_terms_fts WHERE paper_id = ?", (paper_id,))
+
+
+def _rebuild_all_fts_indexes(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM papers_meta_fts")
+    conn.execute("DELETE FROM paper_blocks_fts")
+    conn.execute("DELETE FROM paper_annotations_fts")
+    conn.execute("DELETE FROM paper_terms_fts")
+
+    paper_rows = conn.execute(
+        """
+        SELECT id, title, filename, arxiv_id, source_id, tags_json,
+               blocks_json, analysis_json, partial_json
+        FROM papers
+        """
+    ).fetchall()
+    for row in paper_rows:
+        pid = str(row["id"])
+        _sync_paper_meta_fts_from_row(conn, row)
+        blocks_obj = _safe_load_json(row["blocks_json"])
+        _sync_paper_blocks_fts_values(conn, pid, blocks_obj)
+        _sync_paper_terms_fts_values(
+            conn,
+            pid,
+            analysis_obj=_safe_load_json(row["analysis_json"]),
+            partial_obj=_safe_load_json(row["partial_json"]),
+            blocks_obj=blocks_obj,
+        )
+
+    ann_rows = conn.execute(
+        "SELECT id, paper_id, page, quote, note FROM paper_annotations"
+    ).fetchall()
+    if ann_rows:
+        conn.executemany(
+            """
+            INSERT INTO paper_annotations_fts (annotation_id, paper_id, page, quote, note)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    str(r["id"]),
+                    str(r["paper_id"]),
+                    max(1, int(r["page"] or 1)),
+                    str(r["quote"] or ""),
+                    str(r["note"] or ""),
+                )
+                for r in ann_rows
+            ],
+        )
+
+
+def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
+    """One-time legacy column additions and historical metadata backfill."""
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
+    if "interaction_usage_json" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN interaction_usage_json TEXT NOT NULL DEFAULT '{}'")
+    if "revision_history_json" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN revision_history_json TEXT NOT NULL DEFAULT '[]'")
+    if "tags_json" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN tags_json TEXT DEFAULT '[]'")
+    if "is_favorite" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN is_favorite INTEGER DEFAULT 0")
+    if "is_scanned" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN is_scanned INTEGER NOT NULL DEFAULT 0")
+    if "estimated_tokens" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN estimated_tokens INTEGER DEFAULT 0")
+    if "partial_json" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN partial_json TEXT")
+    if "analysis_provider" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN analysis_provider TEXT")
+    if "analysis_model" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN analysis_model TEXT")
+    if "domain" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN domain TEXT")
+    if "domain_preset" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN domain_preset TEXT")
+    if "paper_type" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN paper_type TEXT")
+    if "previous_paper_type" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN previous_paper_type TEXT")
+    if "source_type" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN source_type TEXT")
+    if "source_id" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN source_id TEXT")
+    if "source_url" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN source_url TEXT")
+    if "folder_id" not in cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN folder_id TEXT")
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_papers_folder_id
+        ON papers (folder_id)
+        """
+    )
+
+    # Backfill migrated legacy rows where analysis_json, arxiv_id, or estimated_tokens need normalization
+    legacy_rows = conn.execute(
+        """
+        SELECT id, arxiv_id, domain, domain_preset, paper_type, source_type, source_id, source_url,
+               analysis_json, partial_json, blocks_json, page_count, is_scanned, estimated_tokens, tags_json, is_favorite
+        FROM papers
+        WHERE (analysis_json IS NOT NULL AND (domain IS NULL OR paper_type IS NULL))
+           OR (partial_json IS NOT NULL AND domain IS NULL)
+           OR (arxiv_id IS NOT NULL AND arxiv_id != '' AND source_type IS NULL)
+           OR estimated_tokens IS NULL
+           OR estimated_tokens = 0
+           OR tags_json IS NULL
+           OR is_favorite IS NULL
+        """
+    ).fetchall()
+    for r in legacy_rows:
+        dom = r["domain"]
+        dom_preset = r["domain_preset"]
+        ptype = r["paper_type"]
+        src_type = r["source_type"]
+        src_id = r["source_id"]
+        src_url = r["source_url"]
+        est_tokens = int(r["estimated_tokens"] or 0)
+        tags_val = r["tags_json"] if r["tags_json"] is not None else "[]"
+        fav_val = int(r["is_favorite"] or 0)
+
+        if r["analysis_json"]:
+            try:
+                a_dom, a_preset, a_ptype = _extract_meta_columns(json.loads(r["analysis_json"]))
+                dom = dom or a_dom
+                dom_preset = dom_preset or a_preset
+                ptype = ptype or a_ptype
+            except Exception:
+                pass
+        elif r["partial_json"]:
+            try:
+                p_dom, p_preset, p_ptype = _extract_meta_columns(json.loads(r["partial_json"]))
+                dom = dom or p_dom
+                dom_preset = dom_preset or p_preset
+                ptype = ptype or p_ptype
+            except Exception:
+                pass
+
+        if r["arxiv_id"] and not src_type:
+            src_type = "arxiv"
+            src_id = r["arxiv_id"]
+            src_url = f"https://arxiv.org/abs/{r['arxiv_id']}"
+
+        if est_tokens <= 0:
+            try:
+                blk_dict = json.loads(r["blocks_json"]) if r["blocks_json"] else {}
+                est_tokens = estimate_doc_tokens_from_blocks(
+                    blk_dict,
+                    page_count=int(r["page_count"] or 1),
+                    is_scanned=bool(r["is_scanned"]),
+                )
+            except Exception:
+                est_tokens = 0
+
+        conn.execute(
+            """
+            UPDATE papers
+            SET domain = ?, domain_preset = ?, paper_type = ?,
+                source_type = ?, source_id = ?, source_url = ?,
+                estimated_tokens = ?, tags_json = ?, is_favorite = ?
+            WHERE id = ?
+            """,
+            (dom, dom_preset, ptype, src_type, src_id, src_url, est_tokens, tags_val, fav_val, r["id"]),
+        )
+
+
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Create SQLite FTS5 trigram search tables and backfill existing papers/annotations."""
+    _create_fts_tables(conn)
+    _rebuild_all_fts_indexes(conn)
+
+
+def get_schema_version(db_path: Path | None = None) -> int:
+    with _connect(db_path) as conn:
+        row = conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row else 0
+
+
 def init_db(db_path: Path | None = None) -> None:
     with _connect(db_path) as conn:
         try:
             conn.execute("PRAGMA journal_mode = WAL")
         except sqlite3.Error:
             pass
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS papers (
-                id TEXT PRIMARY KEY,
-                sha256 TEXT UNIQUE NOT NULL,
-                title TEXT NOT NULL,
-                filename TEXT NOT NULL,
-                arxiv_id TEXT,
-                domain TEXT,
-                domain_preset TEXT,
-                paper_type TEXT,
-                previous_paper_type TEXT,
-                source_type TEXT,
-                source_id TEXT,
-                source_url TEXT,
-                page_count INTEGER NOT NULL,
-                status TEXT NOT NULL DEFAULT 'parsed',
-                tags_json TEXT NOT NULL DEFAULT '[]',
-                is_favorite INTEGER NOT NULL DEFAULT 0,
-                is_scanned INTEGER NOT NULL DEFAULT 0,
-                estimated_tokens INTEGER NOT NULL DEFAULT 0,
-                pdf_path TEXT NOT NULL,
-                blocks_json TEXT NOT NULL,
-                figures_json TEXT NOT NULL,
-                method_pages_json TEXT NOT NULL DEFAULT '[]',
-                analysis_json TEXT,
-                partial_json TEXT,
-                analysis_provider TEXT,
-                analysis_model TEXT,
-                interaction_usage_json TEXT NOT NULL DEFAULT '{}',
-                revision_history_json TEXT NOT NULL DEFAULT '[]',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS paper_chat_sessions (
-                id TEXT PRIMARY KEY,
-                paper_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                messages_json TEXT NOT NULL DEFAULT '[]',
-                prompt_tokens INTEGER NOT NULL DEFAULT 0,
-                completion_tokens INTEGER NOT NULL DEFAULT 0,
-                total_tokens INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_paper_chat_sessions_paper_updated
-            ON paper_chat_sessions (paper_id, updated_at DESC)
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS paper_annotations (
-                id TEXT PRIMARY KEY,
-                paper_id TEXT NOT NULL,
-                page INTEGER NOT NULL,
-                quote TEXT NOT NULL DEFAULT '',
-                note TEXT NOT NULL DEFAULT '',
-                color TEXT NOT NULL DEFAULT 'yellow',
-                kind TEXT NOT NULL DEFAULT 'note',
-                rects_json TEXT NOT NULL DEFAULT '[]',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_paper_annotations_paper_page
-            ON paper_annotations (paper_id, page ASC, created_at ASC)
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS paper_folders (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                color TEXT NOT NULL DEFAULT 'slate',
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        # Lightweight schema migrations for existing SQLite databases
-        cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
-        if "interaction_usage_json" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN interaction_usage_json TEXT NOT NULL DEFAULT '{}'")
-        if "revision_history_json" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN revision_history_json TEXT NOT NULL DEFAULT '[]'")
-        if "tags_json" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN tags_json TEXT DEFAULT '[]'")
-        if "is_favorite" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN is_favorite INTEGER DEFAULT 0")
-        if "is_scanned" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN is_scanned INTEGER NOT NULL DEFAULT 0")
-        if "estimated_tokens" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN estimated_tokens INTEGER DEFAULT 0")
-        if "partial_json" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN partial_json TEXT")
-        if "analysis_provider" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN analysis_provider TEXT")
-        if "analysis_model" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN analysis_model TEXT")
-        if "domain" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN domain TEXT")
-        if "domain_preset" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN domain_preset TEXT")
-        if "paper_type" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN paper_type TEXT")
-        if "previous_paper_type" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN previous_paper_type TEXT")
-        if "source_type" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN source_type TEXT")
-        if "source_id" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN source_id TEXT")
-        if "source_url" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN source_url TEXT")
-        if "folder_id" not in cols:
-            conn.execute("ALTER TABLE papers ADD COLUMN folder_id TEXT")
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_papers_folder_id
-            ON papers (folder_id)
-            """
-        )
+        _create_base_tables(conn)
+        version_row = conn.execute("PRAGMA user_version").fetchone()
+        schema_version = int(version_row[0]) if version_row else 0
 
-        # Backfill migrated legacy rows where analysis_json, arxiv_id, or estimated_tokens need normalization
-        legacy_rows = conn.execute(
-            """
-            SELECT id, arxiv_id, domain, domain_preset, paper_type, source_type, source_id, source_url,
-                   analysis_json, partial_json, blocks_json, page_count, is_scanned, estimated_tokens, tags_json, is_favorite
-            FROM papers
-            WHERE (analysis_json IS NOT NULL AND (domain IS NULL OR paper_type IS NULL))
-               OR (partial_json IS NOT NULL AND domain IS NULL)
-               OR (arxiv_id IS NOT NULL AND arxiv_id != '' AND source_type IS NULL)
-               OR estimated_tokens IS NULL
-               OR estimated_tokens = 0
-               OR tags_json IS NULL
-               OR is_favorite IS NULL
-            """
-        ).fetchall()
-        for r in legacy_rows:
-            dom = r["domain"]
-            dom_preset = r["domain_preset"]
-            ptype = r["paper_type"]
-            src_type = r["source_type"]
-            src_id = r["source_id"]
-            src_url = r["source_url"]
-            est_tokens = int(r["estimated_tokens"] or 0)
-            tags_val = r["tags_json"] if r["tags_json"] is not None else "[]"
-            fav_val = int(r["is_favorite"] or 0)
+        if schema_version < 1:
+            _migrate_v0_to_v1(conn)
+            conn.execute("PRAGMA user_version = 1")
+            schema_version = 1
 
-            if r["analysis_json"]:
-                try:
-                    a_dom, a_preset, a_ptype = _extract_meta_columns(json.loads(r["analysis_json"]))
-                    dom = dom or a_dom
-                    dom_preset = dom_preset or a_preset
-                    ptype = ptype or a_ptype
-                except Exception:
-                    pass
-            elif r["partial_json"]:
-                try:
-                    p_dom, p_preset, p_ptype = _extract_meta_columns(json.loads(r["partial_json"]))
-                    dom = dom or p_dom
-                    dom_preset = dom_preset or p_preset
-                    ptype = ptype or p_ptype
-                except Exception:
-                    pass
+        if schema_version < 2:
+            _migrate_v1_to_v2(conn)
+            conn.execute("PRAGMA user_version = 2")
+            schema_version = 2
+        elif not _fts_tables_exist(conn):
+            _create_fts_tables(conn)
+            _rebuild_all_fts_indexes(conn)
 
-            if r["arxiv_id"] and not src_type:
-                src_type = "arxiv"
-                src_id = r["arxiv_id"]
-                src_url = f"https://arxiv.org/abs/{r['arxiv_id']}"
-
-            if est_tokens <= 0:
-                try:
-                    blk_dict = json.loads(r["blocks_json"]) if r["blocks_json"] else {}
-                    est_tokens = estimate_doc_tokens_from_blocks(
-                        blk_dict,
-                        page_count=int(r["page_count"] or 1),
-                        is_scanned=bool(r["is_scanned"]),
-                    )
-                except Exception:
-                    est_tokens = 0
-
-            conn.execute(
-                """
-                UPDATE papers
-                SET domain = ?, domain_preset = ?, paper_type = ?,
-                    source_type = ?, source_id = ?, source_url = ?,
-                    estimated_tokens = ?, tags_json = ?, is_favorite = ?
-                WHERE id = ?
-                """,
-                (dom, dom_preset, ptype, src_type, src_id, src_url, est_tokens, tags_val, fav_val, r["id"]),
-            )
         conn.commit()
 
 
@@ -676,6 +1023,14 @@ def upsert_paper(
                 now,
             ),
         )
+        _sync_paper_fts(
+            conn,
+            paper_id,
+            sync_meta=True,
+            sync_blocks=True,
+            sync_terms=True,
+            blocks_obj=blocks,
+        )
         conn.commit()
     rec = get_paper(paper_id, db_path=db_path)
     assert rec is not None
@@ -708,6 +1063,7 @@ def update_paper_user_meta(
             """,
             (json.dumps(new_tags, ensure_ascii=False), 1 if new_fav else 0, new_folder_id, now, paper_id),
         )
+        _sync_paper_fts(conn, paper_id, sync_meta=True, sync_blocks=False, sync_terms=False)
         conn.commit()
     return get_paper(paper_id, db_path=db_path)
 
@@ -978,6 +1334,7 @@ def save_partial_analysis(
                 """,
                 (partial_json, provider, model, domain, domain_preset, paper_type, status, now, paper_id),
             )
+        _sync_paper_fts(conn, paper_id, sync_meta=True, sync_blocks=False, sync_terms=True)
         conn.commit()
 
 
@@ -988,6 +1345,7 @@ def clear_partial_analysis(paper_id: str, db_path: Path | None = None) -> None:
             "UPDATE papers SET partial_json = NULL, updated_at = ? WHERE id = ?",
             (now, paper_id),
         )
+        _sync_paper_fts(conn, paper_id, sync_meta=True, sync_blocks=False, sync_terms=True)
         conn.commit()
 
 
@@ -1048,6 +1406,7 @@ def save_analysis(
                 """,
                 (analysis_json, status, domain, domain_preset, paper_type, provider, model, now, paper_id),
             )
+        _sync_paper_fts(conn, paper_id, sync_meta=True, sync_blocks=False, sync_terms=True)
         conn.commit()
 
 
@@ -1126,6 +1485,7 @@ def apply_revision_to_paper(
                 paper_id,
             ),
         )
+        _sync_paper_fts(conn, paper_id, sync_meta=True, sync_blocks=False, sync_terms=True)
         conn.commit()
     return get_paper(paper_id, db_path=db_path)
 
@@ -1183,6 +1543,7 @@ def pop_revision_snapshot(
                 paper_id,
             ),
         )
+        _sync_paper_fts(conn, paper_id, sync_meta=True, sync_blocks=False, sync_terms=True)
         conn.commit()
 
     updated = get_paper(paper_id, db_path=db_path)
@@ -1244,6 +1605,7 @@ def delete_paper(paper_id: str, db_path: Path | None = None) -> dict[str, Any] |
         conn.execute("DELETE FROM paper_chat_sessions WHERE paper_id = ?", (paper_id,))
         conn.execute("DELETE FROM paper_annotations WHERE paper_id = ?", (paper_id,))
         conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
+        _delete_paper_fts(conn, paper_id)
         conn.commit()
     return existing
 
@@ -1612,6 +1974,14 @@ def create_annotation(
                 now,
             ),
         )
+        _sync_annotation_fts(
+            conn,
+            annotation_id=aid,
+            paper_id=paper_id,
+            page=clean_page,
+            quote=clean_quote,
+            note=clean_note,
+        )
         conn.commit()
     return get_annotation(paper_id, aid, db_path=db_path)  # type: ignore[return-value]
 
@@ -1654,6 +2024,14 @@ def update_annotation(
                 paper_id,
             ),
         )
+        _sync_annotation_fts(
+            conn,
+            annotation_id=annotation_id,
+            paper_id=paper_id,
+            page=int(existing["page"]),
+            quote=new_quote,
+            note=new_note,
+        )
         conn.commit()
     return get_annotation(paper_id, annotation_id, db_path=db_path)
 
@@ -1668,6 +2046,8 @@ def delete_annotation(
             "DELETE FROM paper_annotations WHERE id = ? AND paper_id = ?",
             (annotation_id, paper_id),
         )
+        if cur.rowcount > 0:
+            _delete_annotation_fts(conn, annotation_id)
         conn.commit()
         return cur.rowcount > 0
 
@@ -1762,6 +2142,28 @@ def _build_block_page_map(blocks_obj: Any) -> dict[str, int]:
     return out
 
 
+def _build_fts5_phrase_query(query: str) -> str:
+    escaped = query.replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _query_fts_or_substring(
+    conn: sqlite3.Connection,
+    *,
+    fts_sql: str,
+    fts_params: tuple[Any, ...],
+    fallback_sql: str,
+    fallback_params: tuple[Any, ...],
+    use_fts_match: bool,
+) -> list[sqlite3.Row]:
+    if use_fts_match:
+        try:
+            return conn.execute(fts_sql, fts_params).fetchall()
+        except sqlite3.OperationalError:
+            pass
+    return conn.execute(fallback_sql, fallback_params).fetchall()
+
+
 def search_papers(
     query: str,
     *,
@@ -1769,8 +2171,8 @@ def search_papers(
     limit: int = 30,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Cross-paper lightweight search using SQLite LIKE across meta, text blocks, annotations, and glossary terms."""
-    clean_query = re.sub(r"\s+", " ", str(query or "")).strip()
+    """Cross-paper full-text search backed by SQLite FTS5 trigram indexes (with short-query substring fallback)."""
+    clean_query = re.sub(r"\s+", " ", str(query or "").replace("\x00", "")).strip()
     norm_scope = str(scope or "all").strip().lower()
     if norm_scope not in _VALID_SEARCH_SCOPES:
         norm_scope = "all"
@@ -1790,7 +2192,8 @@ def search_papers(
         }
 
     q_lower = clean_query.lower()
-    like_pat = f"%{_escape_like(clean_query)}%"
+    use_fts_match = len(clean_query) >= 3
+    fts_phrase = _build_fts5_phrase_query(clean_query) if use_fts_match else ""
 
     meta_items: list[dict[str, Any]] = []
     text_items: list[dict[str, Any]] = []
@@ -1801,40 +2204,44 @@ def search_papers(
 
     with _connect(db_path) as conn:
         # 1. Paper metadata (title / authors / filename / arxiv_id / source_id / tags)
-        meta_rows = conn.execute(
-            """
-            SELECT id, title, filename, arxiv_id, source_id, tags_json, analysis_json, partial_json
-            FROM papers
-            WHERE LOWER(COALESCE(title, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(filename, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(arxiv_id, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(source_id, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(tags_json, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(analysis_json, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(partial_json, '')) LIKE LOWER(?) ESCAPE '\\'
-            ORDER BY updated_at DESC
+        meta_rows = _query_fts_or_substring(
+            conn,
+            fts_sql="""
+            SELECT papers_meta_fts.paper_id, papers_meta_fts.title, papers_meta_fts.authors,
+                   papers_meta_fts.filename, papers_meta_fts.id_text, papers_meta_fts.tags
+            FROM papers_meta_fts
+            JOIN papers p ON p.id = papers_meta_fts.paper_id
+            WHERE papers_meta_fts MATCH ?
+            ORDER BY p.updated_at DESC
             """,
-            (like_pat, like_pat, like_pat, like_pat, like_pat, like_pat, like_pat),
-        ).fetchall()
+            fts_params=(fts_phrase,),
+            fallback_sql="""
+            SELECT papers_meta_fts.paper_id, papers_meta_fts.title, papers_meta_fts.authors,
+                   papers_meta_fts.filename, papers_meta_fts.id_text, papers_meta_fts.tags
+            FROM papers_meta_fts
+            JOIN papers p ON p.id = papers_meta_fts.paper_id
+            WHERE INSTR(LOWER(papers_meta_fts.title), LOWER(?)) > 0
+               OR INSTR(LOWER(papers_meta_fts.authors), LOWER(?)) > 0
+               OR INSTR(LOWER(papers_meta_fts.filename), LOWER(?)) > 0
+               OR INSTR(LOWER(papers_meta_fts.id_text), LOWER(?)) > 0
+               OR INSTR(LOWER(papers_meta_fts.tags), LOWER(?)) > 0
+            ORDER BY p.updated_at DESC
+            """,
+            fallback_params=(clean_query, clean_query, clean_query, clean_query, clean_query),
+            use_fts_match=use_fts_match,
+        )
 
         for row in meta_rows:
-            title = str(row["title"] or row["filename"] or row["id"])
+            title = str(row["title"] or row["filename"] or row["paper_id"])
+            authors_str = str(row["authors"] or "")
             filename = str(row["filename"] or "")
-            arxiv_id = str(row["arxiv_id"] or "")
-            source_id = str(row["source_id"] or "")
-            tags = _parse_tags_json(row["tags_json"])
-
-            authors = _extract_authors(_safe_load_json(row["analysis_json"]))
-            if not authors:
-                authors = _extract_authors(_safe_load_json(row["partial_json"]))
-            authors_str = ", ".join(authors)
+            id_text = str(row["id_text"] or "")
+            tags_str = str(row["tags"] or "")
 
             title_hit = q_lower in title.lower()
             author_hit = bool(authors_str) and q_lower in authors_str.lower()
             filename_hit = q_lower in filename.lower()
-            id_text = source_id or arxiv_id
             id_hit = bool(id_text) and q_lower in id_text.lower()
-            tags_str = ", ".join(tags)
             tag_hit = bool(tags_str) and q_lower in tags_str.lower()
 
             if not (title_hit or author_hit or filename_hit or id_hit or tag_hit):
@@ -1854,7 +2261,7 @@ def search_papers(
 
             meta_items.append(
                 {
-                    "paper_id": row["id"],
+                    "paper_id": str(row["paper_id"]),
                     "paper_title": title,
                     "source_type": "meta",
                     "page": None,
@@ -1865,76 +2272,86 @@ def search_papers(
                 }
             )
 
-        # 2. Parsed text / abstract blocks
-        text_rows = conn.execute(
-            """
-            SELECT id, title, filename, blocks_json
-            FROM papers
-            WHERE LOWER(COALESCE(blocks_json, '')) LIKE LOWER(?) ESCAPE '\\'
-            ORDER BY updated_at DESC
+        # 2. Parsed text / abstract blocks (zero blocks_json json.loads!)
+        block_rows = _query_fts_or_substring(
+            conn,
+            fts_sql="""
+            SELECT paper_blocks_fts.paper_id, paper_blocks_fts.block_id, paper_blocks_fts.page,
+                   paper_blocks_fts.text, p.title AS paper_title, p.filename AS paper_filename
+            FROM paper_blocks_fts
+            JOIN papers p ON p.id = paper_blocks_fts.paper_id
+            WHERE paper_blocks_fts MATCH ?
+            ORDER BY p.updated_at DESC, CAST(paper_blocks_fts.page AS INTEGER) ASC, paper_blocks_fts.block_id ASC
             """,
-            (like_pat,),
-        ).fetchall()
+            fts_params=(fts_phrase,),
+            fallback_sql="""
+            SELECT paper_blocks_fts.paper_id, paper_blocks_fts.block_id, paper_blocks_fts.page,
+                   paper_blocks_fts.text, p.title AS paper_title, p.filename AS paper_filename
+            FROM paper_blocks_fts
+            JOIN papers p ON p.id = paper_blocks_fts.paper_id
+            WHERE INSTR(LOWER(paper_blocks_fts.text), LOWER(?)) > 0
+            ORDER BY p.updated_at DESC, CAST(paper_blocks_fts.page AS INTEGER) ASC, paper_blocks_fts.block_id ASC
+            """,
+            fallback_params=(clean_query,),
+            use_fts_match=use_fts_match,
+        )
 
-        for row in text_rows:
-            title = str(row["title"] or row["filename"] or row["id"])
-            blocks_obj = _safe_load_json(row["blocks_json"])
-            candidates: list[tuple[int, str, str]] = []
-            if isinstance(blocks_obj, dict):
-                for key, blk in blocks_obj.items():
-                    if not isinstance(blk, dict):
-                        continue
-                    txt = str(blk.get("text") or "").strip()
-                    if not txt or q_lower not in txt.lower():
-                        continue
-                    try:
-                        page = max(1, int(blk.get("page") or 1))
-                    except (TypeError, ValueError):
-                        page = 1
-                    bid = str(blk.get("block_id") or key or "").strip()
-                    candidates.append((page, bid, txt))
-            elif isinstance(blocks_obj, list):
-                for blk in blocks_obj:
-                    if not isinstance(blk, dict):
-                        continue
-                    txt = str(blk.get("text") or "").strip()
-                    if not txt or q_lower not in txt.lower():
-                        continue
-                    try:
-                        page = max(1, int(blk.get("page") or 1))
-                    except (TypeError, ValueError):
-                        page = 1
-                    bid = str(blk.get("block_id") or "").strip()
-                    candidates.append((page, bid, txt))
-
-            candidates.sort(key=lambda t: (t[0], t[1]))
-            for page, bid, txt in candidates[:max_text_per_paper]:
-                text_items.append(
-                    {
-                        "paper_id": row["id"],
-                        "paper_title": title,
-                        "source_type": "text",
-                        "page": page,
-                        "snippet": _build_search_snippet(txt, clean_query, radius=56),
-                        "anchor_id": bid or None,
-                        "annotation_id": None,
-                        "term_id": None,
-                    }
-                )
+        text_count_by_paper: dict[str, int] = {}
+        for row in block_rows:
+            pid = str(row["paper_id"])
+            if text_count_by_paper.get(pid, 0) >= max_text_per_paper:
+                continue
+            txt = str(row["text"] or "").strip()
+            if not txt or q_lower not in txt.lower():
+                continue
+            try:
+                page = max(1, int(row["page"] or 1))
+            except (TypeError, ValueError):
+                page = 1
+            bid = str(row["block_id"] or "").strip()
+            title = str(row["paper_title"] or row["paper_filename"] or pid)
+            text_count_by_paper[pid] = text_count_by_paper.get(pid, 0) + 1
+            text_items.append(
+                {
+                    "paper_id": pid,
+                    "paper_title": title,
+                    "source_type": "text",
+                    "page": page,
+                    "snippet": _build_search_snippet(txt, clean_query, radius=56),
+                    "anchor_id": bid or None,
+                    "annotation_id": None,
+                    "term_id": None,
+                }
+            )
 
         # 3. Personal annotations (note / quote)
-        ann_rows = conn.execute(
-            """
-            SELECT a.id, a.paper_id, a.page, a.quote, a.note,
+        ann_rows = _query_fts_or_substring(
+            conn,
+            fts_sql="""
+            SELECT paper_annotations_fts.annotation_id, paper_annotations_fts.paper_id,
+                   paper_annotations_fts.page, paper_annotations_fts.quote, paper_annotations_fts.note,
                    p.title AS paper_title, p.filename AS paper_filename
-            FROM paper_annotations a
-            JOIN papers p ON p.id = a.paper_id
-            WHERE LOWER(COALESCE(a.note, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(a.quote, '')) LIKE LOWER(?) ESCAPE '\\'
+            FROM paper_annotations_fts
+            JOIN paper_annotations a ON a.id = paper_annotations_fts.annotation_id
+            JOIN papers p ON p.id = paper_annotations_fts.paper_id
+            WHERE paper_annotations_fts MATCH ?
             ORDER BY a.updated_at DESC
             """,
-            (like_pat, like_pat),
-        ).fetchall()
+            fts_params=(fts_phrase,),
+            fallback_sql="""
+            SELECT paper_annotations_fts.annotation_id, paper_annotations_fts.paper_id,
+                   paper_annotations_fts.page, paper_annotations_fts.quote, paper_annotations_fts.note,
+                   p.title AS paper_title, p.filename AS paper_filename
+            FROM paper_annotations_fts
+            JOIN paper_annotations a ON a.id = paper_annotations_fts.annotation_id
+            JOIN papers p ON p.id = paper_annotations_fts.paper_id
+            WHERE INSTR(LOWER(paper_annotations_fts.note), LOWER(?)) > 0
+               OR INSTR(LOWER(paper_annotations_fts.quote), LOWER(?)) > 0
+            ORDER BY a.updated_at DESC
+            """,
+            fallback_params=(clean_query, clean_query),
+            use_fts_match=use_fts_match,
+        )
 
         for row in ann_rows:
             note = str(row["note"] or "").strip()
@@ -1943,98 +2360,105 @@ def search_papers(
             quote_hit = bool(quote) and q_lower in quote.lower()
             if not (note_hit or quote_hit):
                 continue
-            if note_hit:
-                snippet = _build_search_snippet(note, clean_query, radius=56)
-            else:
-                snippet = _build_search_snippet(quote, clean_query, radius=56)
+            snippet = _build_search_snippet(note if note_hit else quote, clean_query, radius=56)
             try:
                 page = max(1, int(row["page"] or 1))
             except (TypeError, ValueError):
                 page = 1
-            title = str(row["paper_title"] or row["paper_filename"] or row["paper_id"])
+            pid = str(row["paper_id"])
+            title = str(row["paper_title"] or row["paper_filename"] or pid)
             annotation_items.append(
                 {
-                    "paper_id": row["paper_id"],
+                    "paper_id": pid,
                     "paper_title": title,
                     "source_type": "annotation",
                     "page": page,
                     "snippet": snippet,
                     "anchor_id": None,
-                    "annotation_id": str(row["id"]),
+                    "annotation_id": str(row["annotation_id"]),
                     "term_id": None,
                 }
             )
 
-        # 4. Glossary / term drawer entries
-        term_rows = conn.execute(
-            """
-            SELECT id, title, filename, blocks_json, analysis_json, partial_json
-            FROM papers
-            WHERE LOWER(COALESCE(analysis_json, '')) LIKE LOWER(?) ESCAPE '\\'
-               OR LOWER(COALESCE(partial_json, '')) LIKE LOWER(?) ESCAPE '\\'
-            ORDER BY updated_at DESC
+        # 4. Glossary / term drawer entries (zero analysis_json/blocks_json json.loads!)
+        term_rows = _query_fts_or_substring(
+            conn,
+            fts_sql="""
+            SELECT paper_terms_fts.paper_id, paper_terms_fts.term_id, paper_terms_fts.anchor_id,
+                   paper_terms_fts.page, paper_terms_fts.term, paper_terms_fts.plain_meaning,
+                   paper_terms_fts.context_meaning, paper_terms_fts.quote,
+                   p.title AS paper_title, p.filename AS paper_filename
+            FROM paper_terms_fts
+            JOIN papers p ON p.id = paper_terms_fts.paper_id
+            WHERE paper_terms_fts MATCH ?
+            ORDER BY p.updated_at DESC, paper_terms_fts.rowid ASC
             """,
-            (like_pat, like_pat),
-        ).fetchall()
+            fts_params=(fts_phrase,),
+            fallback_sql="""
+            SELECT paper_terms_fts.paper_id, paper_terms_fts.term_id, paper_terms_fts.anchor_id,
+                   paper_terms_fts.page, paper_terms_fts.term, paper_terms_fts.plain_meaning,
+                   paper_terms_fts.context_meaning, paper_terms_fts.quote,
+                   p.title AS paper_title, p.filename AS paper_filename
+            FROM paper_terms_fts
+            JOIN papers p ON p.id = paper_terms_fts.paper_id
+            WHERE INSTR(LOWER(paper_terms_fts.term), LOWER(?)) > 0
+               OR INSTR(LOWER(paper_terms_fts.plain_meaning), LOWER(?)) > 0
+               OR INSTR(LOWER(paper_terms_fts.context_meaning), LOWER(?)) > 0
+               OR INSTR(LOWER(paper_terms_fts.quote), LOWER(?)) > 0
+            ORDER BY p.updated_at DESC, paper_terms_fts.rowid ASC
+            """,
+            fallback_params=(clean_query, clean_query, clean_query, clean_query),
+            use_fts_match=use_fts_match,
+        )
 
         for row in term_rows:
-            title = str(row["title"] or row["filename"] or row["id"])
-            glossary = _extract_glossary_items(_safe_load_json(row["analysis_json"]))
-            if not glossary:
-                glossary = _extract_glossary_items(_safe_load_json(row["partial_json"]))
-            if not glossary:
+            term_name = str(row["term"] or "").strip()
+            plain = str(row["plain_meaning"] or "").strip()
+            context = str(row["context_meaning"] or "").strip()
+            quote = str(row["quote"] or "").strip()
+
+            matched = (
+                q_lower in term_name.lower()
+                or q_lower in plain.lower()
+                or q_lower in context.lower()
+                or q_lower in quote.lower()
+            )
+            if not matched:
                 continue
 
-            block_pages: dict[str, int] | None = None
-            seen_terms: set[str] = set()
-            for item in glossary:
-                term_name = str(item.get("term") or "").strip()
-                plain = str(item.get("plain_meaning") or "").strip()
-                context = str(item.get("context_meaning") or "").strip()
-                quote = str(item.get("quote") or "").strip()
+            pid = str(row["paper_id"])
+            title = str(row["paper_title"] or row["paper_filename"] or pid)
+            first_anchor = str(row["anchor_id"] or "").strip()
+            raw_page = str(row["page"] or "").strip()
+            page: int | None = None
+            if raw_page:
+                try:
+                    page = max(1, int(raw_page))
+                except (TypeError, ValueError):
+                    page = None
 
-                matched = (
-                    q_lower in term_name.lower()
-                    or q_lower in plain.lower()
-                    or q_lower in context.lower()
-                    or q_lower in quote.lower()
-                )
-                if not matched:
-                    continue
+            if q_lower in context.lower():
+                detail_text = context
+            elif q_lower in plain.lower():
+                detail_text = plain
+            elif q_lower in quote.lower():
+                detail_text = quote
+            else:
+                detail_text = context or plain or quote
 
-                dedupe_key = (str(item.get("id") or "") or term_name).lower()
-                if dedupe_key in seen_terms:
-                    continue
-                seen_terms.add(dedupe_key)
-
-                if block_pages is None:
-                    block_pages = _build_block_page_map(_safe_load_json(row["blocks_json"]))
-                first_anchor = str(item.get("first_anchor") or "").strip()
-                page = block_pages.get(first_anchor) if first_anchor else None
-
-                detail_text = ""
-                if q_lower in context.lower():
-                    detail_text = context
-                elif q_lower in plain.lower():
-                    detail_text = plain
-                elif q_lower in quote.lower():
-                    detail_text = quote
-                else:
-                    detail_text = context or plain or quote
-
-                raw_snippet = f"{term_name}：{detail_text}" if term_name and detail_text else (term_name or detail_text)
-                term_items.append(
-                    {
-                        "paper_id": row["id"],
-                        "paper_title": title,
-                        "source_type": "term",
-                        "page": page,
-                        "snippet": _build_search_snippet(raw_snippet, clean_query, radius=56),
-                        "anchor_id": first_anchor or None,
-                        "annotation_id": None,
-                        "term_id": str(item.get("id") or "") or None,
-                    }
-                )
+            raw_snippet = f"{term_name}：{detail_text}" if term_name and detail_text else (term_name or detail_text)
+            term_items.append(
+                {
+                    "paper_id": pid,
+                    "paper_title": title,
+                    "source_type": "term",
+                    "page": page,
+                    "snippet": _build_search_snippet(raw_snippet, clean_query, radius=56),
+                    "anchor_id": first_anchor or None,
+                    "annotation_id": None,
+                    "term_id": str(row["term_id"] or "") or None,
+                }
+            )
 
     all_items = meta_items + annotation_items + term_items + text_items
     counts = {

@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 
 from backend.config import get_figures_dir, get_pdfs_dir
 from backend.routers.deps import (
+    _active_analysis_tasks,
     _ensure_fresh_demo_or_get,
     _extract_partial_analysis,
     _get_parser,
@@ -39,10 +40,47 @@ from backend.services.diagnostics import (
     diag_arxiv_download_failed,
     diag_arxiv_invalid_id,
     diag_import_download_failed,
+    diag_upload_batch_too_large,
+    diag_upload_batch_too_many_files,
+    diag_upload_file_too_large,
 )
+from backend.services.paper_importer import MAX_PDF_BYTES
 from backend.storage import db
 
 router = APIRouter()
+
+MAX_UPLOAD_FILE_BYTES = MAX_PDF_BYTES  # 80 MB (aligned with online import limit)
+MAX_BATCH_UPLOAD_FILES = 20
+MAX_BATCH_UPLOAD_TOTAL_BYTES = 200 * 1024 * 1024  # 200 MB
+UPLOAD_READ_CHUNK_BYTES = 1024 * 1024  # 1 MB
+
+
+async def _read_upload_file_chunked(
+    upload: UploadFile,
+    *,
+    filename: str,
+    max_file_bytes: int,
+    remaining_batch_bytes: int | None = None,
+    max_batch_total_bytes: int | None = None,
+    chunk_size: int = UPLOAD_READ_CHUNK_BYTES,
+) -> bytes:
+    """Read UploadFile in fixed chunks and abort immediately when single-file or batch limits are exceeded."""
+    chunks: list[bytes] = []
+    read_bytes = 0
+    step = max(1, int(chunk_size))
+    while True:
+        chunk = await upload.read(step)
+        if not chunk:
+            break
+        read_bytes += len(chunk)
+        if read_bytes > max_file_bytes:
+            raise diag_upload_file_too_large(filename, max_bytes=max_file_bytes)
+        if remaining_batch_bytes is not None and read_bytes > remaining_batch_bytes:
+            raise diag_upload_batch_too_large(
+                max_bytes=max_batch_total_bytes if max_batch_total_bytes is not None else remaining_batch_bytes
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @router.get("/api/papers", response_model=list[PaperListItem])
@@ -50,14 +88,22 @@ async def list_papers(
     favorite: bool | None = None,
     tag: str | None = None,
 ) -> list[PaperListItem]:
-    rows = db.list_papers(favorite=favorite, tag=tag)
+    rows = await asyncio.to_thread(db.list_papers, favorite=favorite, tag=tag)
     return [_record_to_list_item(row) for row in rows]
 
 
 @router.post("/api/papers/upload", response_model=PaperUploadResponse)
 async def upload_paper(file: UploadFile = File(...)) -> PaperUploadResponse:
     filename = file.filename or "uploaded_paper.pdf"
-    pdf_bytes = await file.read()
+    try:
+        pdf_bytes = await _read_upload_file_chunked(
+            file,
+            filename=filename,
+            max_file_bytes=MAX_UPLOAD_FILE_BYTES,
+            chunk_size=UPLOAD_READ_CHUNK_BYTES,
+        )
+    finally:
+        await file.close()
     record = await _ingest_pdf_bytes(pdf_bytes=pdf_bytes, filename=filename)
     return _record_to_upload_response(record)
 
@@ -66,11 +112,30 @@ async def upload_paper(file: UploadFile = File(...)) -> PaperUploadResponse:
 async def upload_papers_batch(files: list[UploadFile] = File(...)) -> PaperBatchUploadResponse:
     if not files:
         raise HTTPException(status_code=400, detail="请至少选择一个 PDF 文件。")
+    if len(files) > MAX_BATCH_UPLOAD_FILES:
+        for f in files:
+            await f.close()
+        raise diag_upload_batch_too_many_files(len(files), max_files=MAX_BATCH_UPLOAD_FILES)
 
     payloads: list[tuple[str, bytes]] = []
-    for f in files:
-        fname = f.filename or "uploaded_paper.pdf"
-        payloads.append((fname, await f.read()))
+    total_bytes = 0
+    try:
+        for f in files:
+            fname = f.filename or "uploaded_paper.pdf"
+            remaining_batch_bytes = max(0, MAX_BATCH_UPLOAD_TOTAL_BYTES - total_bytes)
+            raw_bytes = await _read_upload_file_chunked(
+                f,
+                filename=fname,
+                max_file_bytes=MAX_UPLOAD_FILE_BYTES,
+                remaining_batch_bytes=remaining_batch_bytes,
+                max_batch_total_bytes=MAX_BATCH_UPLOAD_TOTAL_BYTES,
+                chunk_size=UPLOAD_READ_CHUNK_BYTES,
+            )
+            total_bytes += len(raw_bytes)
+            payloads.append((fname, raw_bytes))
+    finally:
+        for f in files:
+            await f.close()
 
     async def _ingest_one(fname: str, raw_bytes: bytes) -> tuple[PaperUploadResponse | None, BatchUploadErrorItem | None]:
         try:
@@ -217,9 +282,10 @@ async def update_paper_meta(
     clean_folder_id: str | None = None
     if update_folder:
         clean_folder_id = (payload.folder_id or "").strip() or None
-        if clean_folder_id is not None and db.get_folder(clean_folder_id) is None:
+        if clean_folder_id is not None and await asyncio.to_thread(db.get_folder, clean_folder_id) is None:
             raise HTTPException(status_code=404, detail="目标文件夹不存在。")
-    updated = db.update_paper_user_meta(
+    updated = await asyncio.to_thread(
+        db.update_paper_user_meta,
         paper_id,
         tags=payload.tags,
         is_favorite=payload.is_favorite,
@@ -247,7 +313,8 @@ async def update_paper_mode(
         else record.get("domain")
     )
     fallback_paper_type = get_domain_profile(domain, fallback="ai_cs").default_paper_type
-    updated = db.update_paper_survey_mode(
+    updated = await asyncio.to_thread(
+        db.update_paper_survey_mode,
         paper_id,
         survey_mode=payload.survey_mode,
         fallback_paper_type=fallback_paper_type,
@@ -288,7 +355,7 @@ async def get_paper_pdf(paper_id: str) -> FileResponse:
 
 @router.get("/api/papers/{paper_id}/figures/{figure_id}")
 async def get_paper_figure(paper_id: str, figure_id: str) -> FileResponse:
-    record = db.get_paper(paper_id)
+    record = await asyncio.to_thread(db.get_paper, paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
     safe_fig_id = Path(figure_id).name
@@ -302,19 +369,29 @@ async def get_paper_figure(paper_id: str, figure_id: str) -> FileResponse:
 
 @router.delete("/api/papers/{paper_id}")
 async def delete_paper(paper_id: str) -> dict[str, Any]:
-    deleted = db.delete_paper(paper_id)
+    active_task = _active_analysis_tasks.get(paper_id)
+    if active_task is not None:
+        active_task.cancel_event.set()
+        if _active_analysis_tasks.get(paper_id) is active_task:
+            _active_analysis_tasks.pop(paper_id, None)
+
+    def _delete_db_and_files() -> dict[str, Any] | None:
+        deleted_row = db.delete_paper(paper_id)
+        if deleted_row is None:
+            return None
+        pdf_path = db.resolve_pdf_path(deleted_row.get("pdf_path"), paper_id)
+        if pdf_path.exists():
+            pdf_path.unlink(missing_ok=True)
+        fallback_pdf = get_pdfs_dir() / f"{paper_id}.pdf"
+        if fallback_pdf != pdf_path and fallback_pdf.exists():
+            fallback_pdf.unlink(missing_ok=True)
+        fig_dir = get_figures_dir() / paper_id
+        if fig_dir.exists():
+            shutil.rmtree(fig_dir, ignore_errors=True)
+        return deleted_row
+
+    deleted = await asyncio.to_thread(_delete_db_and_files)
     if deleted is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
-
-    pdf_path = db.resolve_pdf_path(deleted.get("pdf_path"), paper_id)
-    if pdf_path.exists():
-        pdf_path.unlink(missing_ok=True)
-    fallback_pdf = get_pdfs_dir() / f"{paper_id}.pdf"
-    if fallback_pdf != pdf_path and fallback_pdf.exists():
-        fallback_pdf.unlink(missing_ok=True)
-
-    fig_dir = get_figures_dir() / paper_id
-    if fig_dir.exists():
-        shutil.rmtree(fig_dir, ignore_errors=True)
 
     return {"deleted": True, "id": paper_id}

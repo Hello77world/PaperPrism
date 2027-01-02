@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -85,7 +86,20 @@ FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     ensure_data_dirs()
     db.init_db()
-    yield
+    try:
+        yield
+    finally:
+        running_tasks = list(_active_analysis_tasks.values())
+        for task_state in running_tasks:
+            task_state.request_cancel()
+        runners = [
+            t.runner_task
+            for t in running_tasks
+            if t.runner_task is not None and not t.runner_task.done()
+        ]
+        if runners:
+            await asyncio.gather(*runners, return_exceptions=True)
+        _active_analysis_tasks.clear()
 
 
 app = FastAPI(

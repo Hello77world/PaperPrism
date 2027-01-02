@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -17,8 +16,8 @@ router = APIRouter()
 
 
 @router.get("/api/papers/{paper_id}/annotations", response_model=list[PaperAnnotationItem])
-async def list_paper_annotations(paper_id: str) -> list[PaperAnnotationItem]:
-    record = await asyncio.to_thread(_ensure_fresh_demo_or_get, paper_id)
+def list_paper_annotations(paper_id: str) -> list[PaperAnnotationItem]:
+    record = _ensure_fresh_demo_or_get(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
     annotations = db.list_annotations(paper_id)
@@ -26,11 +25,11 @@ async def list_paper_annotations(paper_id: str) -> list[PaperAnnotationItem]:
 
 
 @router.post("/api/papers/{paper_id}/annotations", response_model=PaperAnnotationItem)
-async def create_paper_annotation(
+def create_paper_annotation(
     paper_id: str,
     payload: PaperAnnotationCreateRequest,
 ) -> PaperAnnotationItem:
-    record = await asyncio.to_thread(_ensure_fresh_demo_or_get, paper_id)
+    record = _ensure_fresh_demo_or_get(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
     created = db.create_annotation(
@@ -46,12 +45,12 @@ async def create_paper_annotation(
 
 
 @router.patch("/api/papers/{paper_id}/annotations/{annotation_id}", response_model=PaperAnnotationItem)
-async def update_paper_annotation(
+def update_paper_annotation(
     paper_id: str,
     annotation_id: str,
     payload: PaperAnnotationUpdateRequest,
 ) -> PaperAnnotationItem:
-    record = await asyncio.to_thread(_ensure_fresh_demo_or_get, paper_id)
+    record = _ensure_fresh_demo_or_get(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
     updated = db.update_annotation(
@@ -69,8 +68,8 @@ async def update_paper_annotation(
 
 
 @router.delete("/api/papers/{paper_id}/annotations/{annotation_id}")
-async def delete_paper_annotation(paper_id: str, annotation_id: str) -> dict[str, Any]:
-    record = await asyncio.to_thread(_ensure_fresh_demo_or_get, paper_id)
+def delete_paper_annotation(paper_id: str, annotation_id: str) -> dict[str, Any]:
+    record = _ensure_fresh_demo_or_get(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="论文不存在。")
     deleted = db.delete_annotation(paper_id, annotation_id)

@@ -6,18 +6,29 @@ const PDF_COLLAPSED_STORAGE_KEY = 'paperprism_pdf_collapsed';
 const LEGACY_PDF_COLLAPSED_STORAGE_KEY = 'paperlens_pdf_collapsed';
 const SUMMARY_COLLAPSED_STORAGE_KEY = 'paperprism_summary_collapsed';
 const LEGACY_SUMMARY_COLLAPSED_STORAGE_KEY = 'paperlens_summary_collapsed';
+const TERM_DRAWER_OPEN_STORAGE_KEY = 'paperprism_term_drawer_open';
+const INNOVATION_COLLAPSED_STORAGE_KEY = 'paperprism_innovation_collapsed';
 
 const LAYOUT_STORAGE_KEY = 'paperprism_pane_layout_v1';
 const LEGACY_LAYOUT_STORAGE_KEY = 'paperlens_pane_layout_v1';
-const DEFAULT_PDF_WIDTH_PCT = 43;
-const DEFAULT_DRAWER_WIDTH_PX = 310;
-const DEFAULT_GRAPH_RATIO = 64;
+export const DEFAULT_PDF_WIDTH_PCT = 46;
+export const DEFAULT_DRAWER_WIDTH_PX = 310;
+export const DEFAULT_GRAPH_RATIO = 64;
+export const DEFAULT_PDF_COLLAPSED = false;
+export const DEFAULT_SUMMARY_COLLAPSED = true;
+export const DEFAULT_TERM_DRAWER_OPEN = false;
+export const DEFAULT_INNOVATION_COLLAPSED = true;
 
 export const PANE_RESIZE_CLASS = 'pp-pane-resizing';
 export const PANE_RESIZE_SPLITTER_ATTR = 'data-resizing-splitter';
 export const PANE_RESIZE_END_EVENT = 'paperprism:pane-resize-end';
 
 export type ActiveSplitter = 'pdf' | 'drawer' | 'graph' | null;
+
+export function shouldOverlayTermDrawer(workbenchWidth: number, pdfCollapsed: boolean): boolean {
+  if (workbenchWidth <= 0) return false;
+  return pdfCollapsed ? workbenchWidth < 900 : workbenchWidth < 1240;
+}
 
 export function isPaneResizing(): boolean {
   return (
@@ -89,9 +100,11 @@ function emitPaneResizeEnd(splitter: Exclude<ActiveSplitter, null>): void {
   window.dispatchEvent(new CustomEvent(PANE_RESIZE_END_EVENT, { detail: { splitter } }));
 }
 
-function loadBoolPref(key: string, legacyKey: string, defaultVal = false): boolean {
+function loadBoolPref(key: string, legacyKey?: string, defaultVal = false): boolean {
   try {
-    const raw = readMigratedStorageItem(key, legacyKey);
+    const raw = legacyKey
+      ? readMigratedStorageItem(key, legacyKey)
+      : window.localStorage.getItem(key);
     if (raw === '1' || raw === 'true') return true;
     if (raw === '0' || raw === 'false') return false;
   } catch {
@@ -108,32 +121,61 @@ function saveBoolPref(key: string, val: boolean): void {
   }
 }
 
-function loadLayoutPrefs(): { pdfWidthPct: number; drawerWidth: number } {
+export interface SavedLayoutPrefs {
+  pdfWidthPct: number;
+  drawerWidth: number;
+  graphRatio: number;
+}
+
+export function parseLayoutPrefs(raw: string | null): SavedLayoutPrefs {
+  const defaults: SavedLayoutPrefs = {
+    pdfWidthPct: DEFAULT_PDF_WIDTH_PCT,
+    drawerWidth: DEFAULT_DRAWER_WIDTH_PX,
+    graphRatio: DEFAULT_GRAPH_RATIO,
+  };
+  if (!raw) return defaults;
   try {
-    const raw = readMigratedStorageItem(LAYOUT_STORAGE_KEY, LEGACY_LAYOUT_STORAGE_KEY);
-    if (!raw) {
-      return { pdfWidthPct: DEFAULT_PDF_WIDTH_PCT, drawerWidth: DEFAULT_DRAWER_WIDTH_PX };
-    }
-    const parsed = JSON.parse(raw) as { pdfWidthPct?: number; drawerWidth?: number };
+    const parsed = JSON.parse(raw) as {
+      pdfWidthPct?: number;
+      drawerWidth?: number;
+      graphRatio?: number;
+    };
     const pdfWidthPct =
-      typeof parsed.pdfWidthPct === 'number'
+      typeof parsed.pdfWidthPct === 'number' && Number.isFinite(parsed.pdfWidthPct)
         ? Math.min(68, Math.max(22, parsed.pdfWidthPct))
         : DEFAULT_PDF_WIDTH_PCT;
     const drawerWidth =
-      typeof parsed.drawerWidth === 'number'
+      typeof parsed.drawerWidth === 'number' && Number.isFinite(parsed.drawerWidth)
         ? Math.min(520, Math.max(240, parsed.drawerWidth))
         : DEFAULT_DRAWER_WIDTH_PX;
-    return { pdfWidthPct, drawerWidth };
+    const graphRatio =
+      typeof parsed.graphRatio === 'number' && Number.isFinite(parsed.graphRatio)
+        ? Math.min(84, Math.max(28, parsed.graphRatio))
+        : DEFAULT_GRAPH_RATIO;
+    return { pdfWidthPct, drawerWidth, graphRatio };
   } catch {
-    return { pdfWidthPct: DEFAULT_PDF_WIDTH_PCT, drawerWidth: DEFAULT_DRAWER_WIDTH_PX };
+    return defaults;
   }
 }
 
-function saveLayoutPrefs(pdfWidthPct: number, drawerWidth: number): void {
+function loadLayoutPrefs(): SavedLayoutPrefs {
+  try {
+    const raw = readMigratedStorageItem(LAYOUT_STORAGE_KEY, LEGACY_LAYOUT_STORAGE_KEY);
+    return parseLayoutPrefs(raw);
+  } catch {
+    return {
+      pdfWidthPct: DEFAULT_PDF_WIDTH_PCT,
+      drawerWidth: DEFAULT_DRAWER_WIDTH_PX,
+      graphRatio: DEFAULT_GRAPH_RATIO,
+    };
+  }
+}
+
+function saveLayoutPrefs(pdfWidthPct: number, drawerWidth: number, graphRatio: number): void {
   try {
     window.localStorage.setItem(
       LAYOUT_STORAGE_KEY,
-      JSON.stringify({ pdfWidthPct, drawerWidth })
+      JSON.stringify({ pdfWidthPct, drawerWidth, graphRatio })
     );
   } catch {
     // Ignore storage errors
@@ -142,20 +184,29 @@ function saveLayoutPrefs(pdfWidthPct: number, drawerWidth: number): void {
 
 export function useWorkbenchLayout() {
   const [pdfCollapsed, setPdfCollapsed] = useState<boolean>(() =>
-    loadBoolPref(PDF_COLLAPSED_STORAGE_KEY, LEGACY_PDF_COLLAPSED_STORAGE_KEY, false)
+    loadBoolPref(PDF_COLLAPSED_STORAGE_KEY, LEGACY_PDF_COLLAPSED_STORAGE_KEY, DEFAULT_PDF_COLLAPSED)
   );
   const [summaryCollapsed, setSummaryCollapsed] = useState<boolean>(() =>
-    loadBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, LEGACY_SUMMARY_COLLAPSED_STORAGE_KEY, false)
+    loadBoolPref(
+      SUMMARY_COLLAPSED_STORAGE_KEY,
+      LEGACY_SUMMARY_COLLAPSED_STORAGE_KEY,
+      DEFAULT_SUMMARY_COLLAPSED
+    )
   );
-  const [termDrawerOpen, setTermDrawerOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  const [termDrawerOpen, setTermDrawerOpenState] = useState<boolean>(() =>
+    loadBoolPref(TERM_DRAWER_OPEN_STORAGE_KEY, undefined, DEFAULT_TERM_DRAWER_OPEN)
   );
-  const [innovationCollapsed, setInnovationCollapsed] = useState(false);
-  const [graphRatio, setGraphRatio] = useState(DEFAULT_GRAPH_RATIO);
+  const [innovationCollapsed, setInnovationCollapsedState] = useState<boolean>(() =>
+    loadBoolPref(INNOVATION_COLLAPSED_STORAGE_KEY, undefined, DEFAULT_INNOVATION_COLLAPSED)
+  );
 
   const initialLayout = useMemo(() => loadLayoutPrefs(), []);
+  const [graphRatio, setGraphRatio] = useState<number>(initialLayout.graphRatio);
   const [pdfWidthPct, setPdfWidthPct] = useState<number>(initialLayout.pdfWidthPct);
   const [termDrawerWidth, setTermDrawerWidth] = useState<number>(initialLayout.drawerWidth);
+  const [workbenchWidth, setWorkbenchWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
 
   const pdfCollapsedRef = useRef(pdfCollapsed);
   pdfCollapsedRef.current = pdfCollapsed;
@@ -167,11 +218,16 @@ export function useWorkbenchLayout() {
   graphRatioRef.current = graphRatio;
 
   const workbenchRef = useRef<HTMLDivElement | null>(null);
+  const workbenchObserverRef = useRef<ResizeObserver | null>(null);
   const mainColumnsRef = useRef<HTMLDivElement | null>(null);
   const rightColRef = useRef<HTMLDivElement | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
 
   const setWorkbenchEl = useCallback((el: HTMLDivElement | null) => {
+    if (workbenchObserverRef.current) {
+      workbenchObserverRef.current.disconnect();
+      workbenchObserverRef.current = null;
+    }
     workbenchRef.current = el;
     if (el) {
       applyLayoutCssVars(
@@ -180,6 +236,22 @@ export function useWorkbenchLayout() {
         termDrawerWidthRef.current,
         graphRatioRef.current
       );
+      const initialW = Math.round(el.getBoundingClientRect().width);
+      if (initialW > 0) {
+        setWorkbenchWidth((prev) => (prev === initialW ? prev : initialW));
+      }
+      if (typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          const nextW = Math.round(entry.contentRect.width);
+          if (nextW > 0) {
+            setWorkbenchWidth((prev) => (prev === nextW ? prev : nextW));
+          }
+        });
+        observer.observe(el);
+        workbenchObserverRef.current = observer;
+      }
     }
   }, []);
 
@@ -194,11 +266,13 @@ export function useWorkbenchLayout() {
     saveBoolPref(PDF_COLLAPSED_STORAGE_KEY, pdfCollapsed);
   }, [pdfCollapsed]);
 
-  // Clean up any active splitter drag listeners on unmount
+  // Clean up any active splitter drag listeners & resize observer on unmount
   useEffect(() => {
     return () => {
       activeDragCleanupRef.current?.();
       activeDragCleanupRef.current = null;
+      workbenchObserverRef.current?.disconnect();
+      workbenchObserverRef.current = null;
     };
   }, []);
 
@@ -207,11 +281,35 @@ export function useWorkbenchLayout() {
     saveBoolPref(SUMMARY_COLLAPSED_STORAGE_KEY, next);
   }, []);
 
+  const setTermDrawerOpen: React.Dispatch<React.SetStateAction<boolean>> = useCallback((next) => {
+    setTermDrawerOpenState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      saveBoolPref(TERM_DRAWER_OPEN_STORAGE_KEY, resolved);
+      return resolved;
+    });
+  }, []);
+
+  const setInnovationCollapsed: React.Dispatch<React.SetStateAction<boolean>> = useCallback(
+    (next) => {
+      setInnovationCollapsedState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        saveBoolPref(INNOVATION_COLLAPSED_STORAGE_KEY, resolved);
+        return resolved;
+      });
+    },
+    []
+  );
+
+  const termDrawerOverlay = useMemo(
+    () => shouldOverlayTermDrawer(workbenchWidth, pdfCollapsed),
+    [workbenchWidth, pdfCollapsed]
+  );
+
   const resetPdfWidth = useCallback(() => {
     pdfWidthPctRef.current = DEFAULT_PDF_WIDTH_PCT;
     workbenchRef.current?.style.setProperty('--pp-pdf-width', `${DEFAULT_PDF_WIDTH_PCT}%`);
     setPdfWidthPct(DEFAULT_PDF_WIDTH_PCT);
-    saveLayoutPrefs(DEFAULT_PDF_WIDTH_PCT, termDrawerWidthRef.current);
+    saveLayoutPrefs(DEFAULT_PDF_WIDTH_PCT, termDrawerWidthRef.current, graphRatioRef.current);
     emitPaneResizeEnd('pdf');
   }, []);
 
@@ -219,7 +317,7 @@ export function useWorkbenchLayout() {
     termDrawerWidthRef.current = DEFAULT_DRAWER_WIDTH_PX;
     workbenchRef.current?.style.setProperty('--pp-drawer-width', `${DEFAULT_DRAWER_WIDTH_PX}px`);
     setTermDrawerWidth(DEFAULT_DRAWER_WIDTH_PX);
-    saveLayoutPrefs(pdfWidthPctRef.current, DEFAULT_DRAWER_WIDTH_PX);
+    saveLayoutPrefs(pdfWidthPctRef.current, DEFAULT_DRAWER_WIDTH_PX, graphRatioRef.current);
     emitPaneResizeEnd('drawer');
   }, []);
 
@@ -227,6 +325,7 @@ export function useWorkbenchLayout() {
     graphRatioRef.current = DEFAULT_GRAPH_RATIO;
     workbenchRef.current?.style.setProperty('--pp-graph-ratio', `${DEFAULT_GRAPH_RATIO}%`);
     setGraphRatio(DEFAULT_GRAPH_RATIO);
+    saveLayoutPrefs(pdfWidthPctRef.current, termDrawerWidthRef.current, DEFAULT_GRAPH_RATIO);
     emitPaneResizeEnd('graph');
   }, []);
 
@@ -284,7 +383,7 @@ export function useWorkbenchLayout() {
       pdfWidthPctRef.current = latestPct;
       workbenchEl.style.setProperty('--pp-pdf-width', `${latestPct}%`);
       setPdfWidthPct(latestPct);
-      saveLayoutPrefs(latestPct, termDrawerWidthRef.current);
+      saveLayoutPrefs(latestPct, termDrawerWidthRef.current, graphRatioRef.current);
       emitPaneResizeEnd('pdf');
     };
 
@@ -347,7 +446,7 @@ export function useWorkbenchLayout() {
       termDrawerWidthRef.current = latestWidth;
       workbenchEl.style.setProperty('--pp-drawer-width', `${latestWidth}px`);
       setTermDrawerWidth(latestWidth);
-      saveLayoutPrefs(pdfWidthPctRef.current, latestWidth);
+      saveLayoutPrefs(pdfWidthPctRef.current, latestWidth, graphRatioRef.current);
       emitPaneResizeEnd('drawer');
     };
 
@@ -412,6 +511,7 @@ export function useWorkbenchLayout() {
       graphRatioRef.current = latestRatio;
       workbenchEl.style.setProperty('--pp-graph-ratio', `${latestRatio}%`);
       setGraphRatio(latestRatio);
+      saveLayoutPrefs(pdfWidthPctRef.current, termDrawerWidthRef.current, latestRatio);
       emitPaneResizeEnd('graph');
     };
 
@@ -429,6 +529,7 @@ export function useWorkbenchLayout() {
     handleChangeSummaryCollapsed,
     termDrawerOpen,
     setTermDrawerOpen,
+    termDrawerOverlay,
     innovationCollapsed,
     setInnovationCollapsed,
     graphRatio,

@@ -985,42 +985,10 @@ function unwrapDone(raw: unknown): PaperAnalysisResult | null {
   return null;
 }
 
-export async function analyzePaperStream(
-  paperId: string,
-  options: {
-    force: boolean;
-    resume?: boolean;
-    language?: 'zh' | 'en';
-    domainPreset?: DomainPreset;
-    surveyMode?: boolean;
-    settings: LlmSettings;
-    signal?: AbortSignal;
-  },
+async function consumeAnalyzeSseResponse(
+  res: Response,
   callbacks: AnalyzeStreamCallbacks
 ): Promise<void> {
-  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/analyze`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
-      ...buildLlmHeaders(options.settings),
-    },
-    body: JSON.stringify({
-      force: options.force,
-      resume: options.resume ?? true,
-      language: options.language ?? 'zh',
-      domain_preset: options.domainPreset ?? 'auto',
-      survey_mode: Boolean(options.surveyMode),
-    }),
-    signal: options.signal,
-  });
-
-  if (!res.ok) {
-    const diag = await parseErrorDiagnostic(res, '启动 AI 论文解析失败');
-    callbacks.onError?.(diag);
-    throw new ApiDiagnosticError(diag);
-  }
-
   if (!res.body) {
     const diag = normalizeErrorDiagnostic('浏览器不支持流式响应读取', {
       defaultTitle: '流式读取受限',
@@ -1105,4 +1073,66 @@ export async function analyzePaperStream(
   if (buffer.trim()) {
     dispatchEventBlock(buffer);
   }
+}
+
+export async function analyzePaperStream(
+  paperId: string,
+  options: {
+    force: boolean;
+    resume?: boolean;
+    language?: 'zh' | 'en';
+    domainPreset?: DomainPreset;
+    surveyMode?: boolean;
+    settings: LlmSettings;
+    signal?: AbortSignal;
+  },
+  callbacks: AnalyzeStreamCallbacks
+): Promise<void> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/analyze`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...buildLlmHeaders(options.settings),
+    },
+    body: JSON.stringify({
+      force: options.force,
+      resume: options.resume ?? true,
+      language: options.language ?? 'zh',
+      domain_preset: options.domainPreset ?? 'auto',
+      survey_mode: Boolean(options.surveyMode),
+    }),
+    signal: options.signal,
+  });
+
+  if (!res.ok) {
+    const diag = await parseErrorDiagnostic(res, '启动 AI 论文解析失败');
+    callbacks.onError?.(diag);
+    throw new ApiDiagnosticError(diag);
+  }
+
+  await consumeAnalyzeSseResponse(res, callbacks);
+}
+
+export async function subscribePaperAnalysisStream(
+  paperId: string,
+  options: {
+    signal?: AbortSignal;
+  },
+  callbacks: AnalyzeStreamCallbacks
+): Promise<void> {
+  const res = await safeFetch(`/api/papers/${encodeURIComponent(paperId)}/analyze/stream`, {
+    method: 'GET',
+    headers: {
+      Accept: 'text/event-stream',
+    },
+    signal: options.signal,
+  });
+
+  if (!res.ok) {
+    const diag = await parseErrorDiagnostic(res, '重连 AI 论文解析流失败');
+    throw new ApiDiagnosticError(diag);
+  }
+
+  await consumeAnalyzeSseResponse(res, callbacks);
 }
