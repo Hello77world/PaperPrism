@@ -1,5 +1,7 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, memo, useMemo } from 'react';
 import katex from 'katex';
+
+export type MathHeuristicMode = 'full' | 'safe' | 'none';
 
 const GREEK_TO_LATEX: Record<string, string> = {
   α: '\\alpha',
@@ -115,6 +117,61 @@ const KATEX_MACROS: Record<string, string> = {
   '\\given': '\\mathrel{\\vert}',
 };
 
+const KNOWN_MATH_WORDS = new Set([
+  'sin',
+  'cos',
+  'tan',
+  'cot',
+  'sec',
+  'csc',
+  'sinh',
+  'cosh',
+  'tanh',
+  'exp',
+  'log',
+  'ln',
+  'min',
+  'max',
+  'arg',
+  'argmin',
+  'argmax',
+  'sup',
+  'inf',
+  'lim',
+  'det',
+  'dim',
+  'tr',
+  'diag',
+  'rank',
+  'norm',
+  'sqrt',
+  'pinv',
+  'inv',
+  'std',
+  'var',
+  'cov',
+  'abs',
+  'sign',
+  'sgn',
+  'mod',
+  'softmax',
+  'sigmoid',
+  'relu',
+  'gelu',
+  'silu',
+  'swiglu',
+  'mlp',
+  'ffn',
+  'concat',
+  'mean',
+  'sum',
+  'clip',
+  'topk',
+  'layernorm',
+  'rmsnorm',
+  'loss',
+]);
+
 /**
  * Recover legacy JSON-corrupted control characters inside explicit LaTeX
  * (e.g. \x08eta -> \beta, \x08egin -> \begin, \x0crac -> \frac, \x0dho -> \rho,
@@ -182,6 +239,13 @@ export function normalizeExplicitLatex(raw: string, displayMode = false): string
   return replaceStrayUnicodeMath(healed).trim();
 }
 
+function formatPlainSubscript(sub: string): string {
+  if (sub.length === 1 || /^\d+$/.test(sub)) {
+    return `{${sub}}`;
+  }
+  return `{\\text{${sub}}}`;
+}
+
 /**
  * Convert common plain-text math notation from papers into clean LaTeX for KaTeX.
  * Explicit LaTeX expressions (delimited or containing backslash commands) are
@@ -201,38 +265,51 @@ export function plainMathToLatex(raw: string): string {
 
   let s = replaceStrayUnicodeMath(body);
 
-  // sqrt(...) -> \sqrt{...}
-  s = s.replace(/\bsqrt\(([^()]+)\)/gi, '\\sqrt{$1}');
+  // Scientific notation multiplier before 10^ (e.g., 2.3x10^-4, 2.3*10^-4 -> 2.3 \times 10^-4)
+  s = s.replace(/(\d+(?:\.\d+)?)\s*[xX*]\s*(10\^)/g, '$1 \\times $2');
 
-  // Standard ML operators -> upright operator names
+  // sqrt(...) -> \sqrt{...}
+  s = s.replace(/(?<![\\A-Za-z])sqrt\(([^()]+)\)/gi, '\\sqrt{$1}');
+
+  // Standard ML / linear-algebra operators -> upright operator names
   s = s.replace(
-    /\b(Softmax|Sigmoid|LayerNorm|RMSNorm|TopK|ArgMax|ArgMin|Concat|MLP|FFN|GELU|ReLU|SiLU|SwiGLU|Mean|Sum|Norm|Clip|Exp|Log)\b/g,
+    /(?<![\\_A-Za-z{])(Softmax|Sigmoid|LayerNorm|RMSNorm|TopK|ArgMax|ArgMin|Concat|MLP|FFN|GELU|ReLU|SiLU|SwiGLU|Mean|Sum|Norm|Clip|Exp|Log|pinv|inv|diag|tr|det|rank|argmin|argmax|std|var|cov|sign)\b/g,
     '\\operatorname{$1}'
   );
 
-  // Brace unbraced plain-text subscripts (handles λ_bal, L_total, O_global, K_top, g_t)
+  // Star-superscript + subscript (e.g. N*_cell -> N^*_{\text{cell}}, x*_i -> x^*_{i})
   s = s.replace(
-    /(\\[a-zA-Z]+|[A-Za-z])\s*_\s*([A-Za-z0-9]+)/g,
-    (_m, base: string, sub: string) => {
-      if (sub.length === 1) {
-        return `${base}_{${sub}}`;
+    /(\\[a-zA-Z]+|[A-Za-z]{1,3})\*\s*_\s*(?:\{([^}]+)\}|([A-Za-z0-9]+))/g,
+    (_m, base: string, bracedSub?: string, bareSub?: string) => {
+      if (bracedSub !== undefined) {
+        return `${base}^*_{${bracedSub}}`;
       }
-      return `${base}_{\\text{${sub}}}`;
+      return `${base}^*_${formatPlainSubscript(bareSub ?? '')}`;
     }
   );
 
-  // Transpose ^T -> ^{\top}
-  s = s.replace(/\^T\b/g, '^{\\top}');
+  // Multi-letter uppercase prefix + unbraced subscript (e.g. NB_x, NB_y, NB_t, NN_1, BC_0)
+  s = s.replace(
+    /(?<![\\A-Za-z])([A-Z]{2,3})\s*_\s*(?!\{)([A-Za-z0-9]+)/g,
+    (_m, base: string, sub: string) => `${base}_${formatPlainSubscript(sub)}`
+  );
 
-  // Unbraced exponents like ^2, ^N
-  s = s.replace(/\^([A-Za-z0-9]+)/g, (_m, exp: string) => {
-    return `^{${exp}}`;
-  });
+  // Brace unbraced plain-text subscripts (handles λ_bal, L_total, O_global, N_f, N_bc, I_2, g_t)
+  s = s.replace(
+    /(\\[a-zA-Z]+|[A-Za-z])\s*_\s*(?!\{)([A-Za-z0-9]+)/g,
+    (_m, base: string, sub: string) => `${base}_${formatPlainSubscript(sub)}`
+  );
+
+  // Transpose ^T -> ^{\top} (bare ^T)
+  s = s.replace(/\^T(?![A-Za-z0-9])/g, '^{\\top}');
+
+  // Unbraced exponents including negative exponents like 10^-5, C^0, x^-1, L^2, ^N
+  s = s.replace(/\^\s*(?!\{)(-?[A-Za-z0-9]+)/g, (_m, exp: string) => `^{${exp}}`);
 
   return s.replace(/\s+/g, ' ').trim();
 }
 
-function renderKatexHtml(latex: string, displayMode: boolean): string | null {
+export function renderKatexHtml(latex: string, displayMode: boolean): string | null {
   if (!latex.trim()) return null;
   try {
     return katex.renderToString(latex, {
@@ -248,6 +325,59 @@ function renderKatexHtml(latex: string, displayMode: boolean): string | null {
   }
 }
 
+const SUPERSCRIPT_CHAR_MAP: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻',
+  '(': '⁽',
+  ')': '⁾',
+  i: 'ⁱ',
+  n: 'ⁿ',
+  T: 'ᵀ',
+};
+
+/**
+ * Produce clean human-readable plain text for native HTML title tooltips
+ * (where KaTeX HTML cannot render) by removing raw $ / { / } clutter.
+ */
+export function formatPlainMathForTooltip(raw: string): string {
+  if (!raw) return raw;
+  return raw
+    .replace(/\$\$([^$]+)\$\$/g, '$1')
+    .replace(/\$([^$]+)\$/g, '$1')
+    .replace(/\\text\{([^}]+)\}/g, '$1')
+    .replace(/\\operatorname\{([^}]+)\}/g, '$1')
+    .replace(/\\times\b/g, '×')
+    .replace(/\\cdot\b/g, '·')
+    .replace(/\\top\b/g, 'ᵀ')
+    .replace(/\^\*/g, '*')
+    .replace(/\^\{([^}]+)\}/g, (_m, inner: string) => {
+      const mapped = inner
+        .split('')
+        .map((c) => SUPERSCRIPT_CHAR_MAP[c] ?? c)
+        .join('');
+      return mapped;
+    })
+    .replace(/\^(-?\d+)/g, (_m, exp: string) =>
+      exp
+        .split('')
+        .map((c) => SUPERSCRIPT_CHAR_MAP[c] ?? c)
+        .join('')
+    )
+    .replace(/_\{([^}]+)\}/g, '_$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 interface MathFormulaProps {
   expr: string;
   displayMode?: boolean;
@@ -258,7 +388,11 @@ interface MathFormulaProps {
  * Renders a standalone mathematical symbol or formula using KaTeX.
  * Handles forms like "Eq. (2): O_global = ..." and "ρ (rho)" gracefully.
  */
-export function MathFormula({ expr, displayMode = false, className = '' }: MathFormulaProps) {
+export const MathFormula = memo(function MathFormula({
+  expr,
+  displayMode = false,
+  className = '',
+}: MathFormulaProps) {
   const rendered = useMemo(() => {
     const trimmed = expr.trim();
     if (!trimmed) return null;
@@ -334,9 +468,9 @@ export function MathFormula({ expr, displayMode = false, className = '' }: MathF
       )}
     </span>
   );
-}
+});
 
-interface InlineSegment {
+export interface InlineSegment {
   type: 'text' | 'math' | 'shape';
   content: string;
   displayMode?: boolean;
@@ -379,19 +513,310 @@ export function stripLeakedBlockIds(text: string): string {
     .join('\n');
 }
 
-const PLAIN_HEURISTIC_RE = new RegExp(
-  [
-    // 1. Tensor shapes like (B, H, L, d_h) or [B, L, D] (at least 2 comma-separated dims)
-    '(?<![A-Za-z0-9_])([\\(\\[](?:[A-Za-z0-9_]+(?:\\s*[·*×/+-]\\s*[A-Za-z0-9_]+)?)(?:\\s*,\\s*(?:[A-Za-z0-9_]+(?:\\s*[·*×/+-]\\s*[A-Za-z0-9_]+)?)){1,5}[\\)\\]])',
-    // 2. Inline equations with '=' e.g. O_global = Softmax(Q K_top^T / sqrt(d_h)) V_top, k = ⌊ρ · L⌋, L_total = L_ce + λ_bal · L_bal
-    '(?<![A-Za-z0-9_])((?:[A-Za-zα-ωΓ-Ω](?:_[A-Za-z0-9]+)?|\\b[A-Z][a-z]?_[A-Za-z0-9]+)\\s*=\\s*[A-Za-z0-9α-ωΓ-Ω_\\^\\(\\)\\[\\]⌊⌋⌈⌉·×÷±/+\\-\\s]{2,72}?)(?=[，。；,;：:!?！？\\u4e00-\\u9fa5]|\\s+[a-z]{3,}|$)',
-    // 3. Big-O expressions like O(L^2), O(L · w), O(N log N)
-    '(?<![A-Za-z0-9_])(O\\([A-Za-z0-9α-ω\\^_·×\\s/+\\-*]+\\))',
-    // 4. Math symbols with subscript/superscript or Greek letters (excluding block/table ids like p1_b3, p6_t0)
-    '(?<![A-Za-z0-9_])((?:[α-ωΓΔΘΛΞΠΣΦΨΩϵϕ](?:_[A-Za-z0-9]+)?(?:\\^[A-Za-z0-9]+)?)|(?:(?!p\\d+_[bt]\\d+\\b)[A-Za-z](?:_[A-Za-z0-9]{1,8})(?:\\^[A-Za-z0-9]+)?)|(?:[A-Za-z]\\^[0-9A-Za-z]+))(?![A-Za-z0-9_])',
-  ].join('|'),
-  'g'
-);
+// Non-math tokens to skip cleanly before plain math heuristics
+const SKIP_URL_RE = /^(?:https?:\/\/|www\.)[^\s<>()]+/i;
+const SKIP_FILE_RE =
+  /^[A-Za-z0-9._-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|json|md|pdf|zip|exe|msi|css|html|woff2?|ttf|png|jpe?g|webp|svg|csv|txt|log|db|sqlite|yaml|yml|toml|ini|iss|spec|ps1|sh)\b/i;
+const SKIP_VERSION_RE = /^v\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9.-]+)?\b/;
+const SKIP_BLOCK_ID_RE = /^p\d+_[bt]\d+\b/i;
+const SKIP_SNAKE_CASE_RE = /^[a-z]{2,}(?:_[a-z0-9]+)+\b/;
+const SKIP_UPPER_CONST_RE = /^[A-Z]{2,}(?:_[A-Z]{2,})+\b/;
+
+const SCI_NOTATION_RE =
+  /^(?:(?:\d+(?:\.\d+)?)\s*[×xX*·]\s*)?10\^(?:\{-?\d+\}|-?\d+)(?![A-Za-z0-9_])/;
+
+const BIG_O_RE = /^O\([A-Za-z0-9α-ωΓ-Ω\^_{}·×\s/+,\-*]{1,48}\)/;
+
+const MATH_FUNC_CALL_RE =
+  /^(?:pinv|sqrt|diag|argmin|argmax|Softmax|Sigmoid|LayerNorm|RMSNorm)\([^()]{1,48}\)/;
+
+const SHAPE_TUPLE_RE =
+  /^([(\[])(?:[A-Za-z0-9α-ωΓ-Ω_*^'{}]+(?:\s*[·*×/+-]\s*[A-Za-z0-9α-ωΓ-Ω_*^'{}]+)?)(?:\s*,\s*(?:[A-Za-z0-9α-ωΓ-Ω_*^'{}]+(?:\s*[·*×/+-]\s*[A-Za-z0-9α-ωΓ-Ω_*^'{}]+)?)){1,5}([)\]])/;
+
+const BRACED_MATH_TOKEN_RE =
+  /^(?:[A-Za-zα-ωΓΔΘΛΞΠΣΦΨΩϵϕ][A-Za-z0-9]{0,2}[*']?|\d+)(?:_\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\^\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})+(?:_[A-Za-z0-9]+|\^-?[A-Za-z0-9]+)*(?![A-Za-z0-9_])/;
+
+const STAR_SUB_TOKEN_RE =
+  /^[A-Za-zα-ωΓΔΘΛΞΠΣΦΨΩϵϕ]\*_(?:\{[^{}]+\}|[A-Za-z0-9]{1,10})(?:\^(?:\{[^{}]+\}|-?[A-Za-z0-9]+))?(?![A-Za-z0-9_])/;
+
+const MULTI_UPPER_SUB_RE =
+  /^[A-Z]{2,3}_(?:\{[^{}]+\}|[a-z0-9][A-Za-z0-9]{0,5})(?:\^(?:\{[^{}]+\}|-?[A-Za-z0-9]+))?(?![A-Za-z0-9_])/;
+
+const GREEK_SYMBOL_RE =
+  /^[α-ωΓΔΘΛΞΠΣΦΨΩϵϕ][*']?(?:_(?:\{[^{}]+\}|[A-Za-z0-9]{1,10}))?(?:\^(?:\{[^{}]+\}|-?[A-Za-z0-9]+))?(?![A-Za-z0-9_])/;
+
+const SINGLE_SUB_OR_SUP_RE =
+  /^(?:[A-Za-z](?:_(?:\{[^{}]+\}|[A-Za-z0-9]{1,8})(?:\^(?:\{[^{}]+\}|-?[A-Za-z0-9]+))?|\^(?:\{[^{}]+\}|-?[0-9A-Za-z]+))|\d+\^(?:\{-?[A-Za-z0-9]+\}|-?[A-Za-z0-9]+))(?![A-Za-z0-9_])/;
+
+const EQUATION_LHS_RE =
+  /^(?:(?:[A-Za-zα-ωΓΔΘΛΞΠΣΦΨΩϵϕ][A-Za-z0-9]{0,2}[*']?(?:_\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\^\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|_[A-Za-z0-9]{1,10}|\^-?[A-Za-z0-9]+)+)|(?:[α-ωΓΔΘΛΞΠΣΦΨΩϵϕ](?:\([^()]{1,24}\))?)|(?:(?:pinv|sqrt|diag|Softmax|Sigmoid)\([^()]{1,24}\))|(?:[A-Za-z](?:\([^()]{1,16}\))?)|(?:[A-Z][a-z]))\s*=(?![=>])/;
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
+const SENTENCE_STOP_CHAR_RE = /[，。；;：:!?！？\n\r]/;
+const WORD_CHAR_RE = /[A-Za-z0-9_]/;
+
+function isIdentBoundaryBefore(text: string, idx: number): boolean {
+  if (idx <= 0) return true;
+  return !WORD_CHAR_RE.test(text[idx - 1]);
+}
+
+function hasExplicitMathMarker(str: string): boolean {
+  return /[_^{}α-ωΓΔΘΛΞΠΣΦΨΩϵϕ×·]/.test(str);
+}
+
+/**
+ * Scan a balanced inline plain-text equation starting at `startIdx`, supporting:
+ * - nested `{...}`, `(...)`, `[...]` (including commas inside `{bc,I_2}` or `f(a, b)`)
+ * - chained `=` (e.g. `ξ_{C^0}^{(i)} = φ(...) c^{(i)} - φ(...) c^{(i+1)} = 0`)
+ * - up to 260 characters without splitting mid-formula.
+ */
+function matchPlainEquationAt(text: string, startIdx: number): string | null {
+  const slice = text.slice(startIdx);
+  const lhsMatch = EQUATION_LHS_RE.exec(slice);
+  if (!lhsMatch) return null;
+
+  const eqOffset = lhsMatch[0].length;
+  let pos = startIdx + eqOffset;
+  const maxEnd = Math.min(text.length, startIdx + 260);
+
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let rhsNonSpaceLen = 0;
+
+  while (pos < maxEnd) {
+    const ch = text[pos];
+    const atTopLevel = parenDepth === 0 && braceDepth === 0 && bracketDepth === 0;
+
+    if (CJK_CHAR_RE.test(ch)) break;
+    if (atTopLevel && SENTENCE_STOP_CHAR_RE.test(ch)) break;
+
+    if (ch === '(') {
+      parenDepth += 1;
+      rhsNonSpaceLen += 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+      rhsNonSpaceLen += 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      rhsNonSpaceLen += 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (braceDepth === 0) break;
+      braceDepth -= 1;
+      rhsNonSpaceLen += 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      rhsNonSpaceLen += 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === ']') {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+      rhsNonSpaceLen += 1;
+      pos += 1;
+      continue;
+    }
+
+    if (atTopLevel && ch === ',') {
+      break;
+    }
+
+    // Period ends sentence unless part of a decimal number (e.g. 0.5)
+    if (atTopLevel && ch === '.') {
+      const prevDigit = pos > startIdx && /\d/.test(text[pos - 1]);
+      const nextDigit = pos + 1 < text.length && /\d/.test(text[pos + 1]);
+      if (!(prevDigit && nextDigit)) break;
+    }
+
+    // Stop at ordinary English prose words at top level (3+ lowercase letters not in math vocab)
+    if (atTopLevel && /[a-z]/.test(ch) && (pos === startIdx + eqOffset || /\s/.test(text[pos - 1]))) {
+      const wordMatch = /^[a-z]{3,}(?![A-Za-z0-9_^({])/.exec(text.slice(pos));
+      if (wordMatch && !KNOWN_MATH_WORDS.has(wordMatch[0].toLowerCase())) {
+        break;
+      }
+    }
+
+    // Allow characters valid in math formulas
+    if (
+      /[A-Za-z0-9α-ωΓΔΘΛΞΠΣΦΨΩϵϕ_^'*\-+=/·×÷±≤≥≠≈∈∉⊂⊆∪∩∑∏∫∂∇∞→←↔⇒⌊⌋⌈⌉‖⊤⊥⊙⊕⊗−–.,\s]/.test(
+        ch
+      )
+    ) {
+      if (!/\s/.test(ch)) rhsNonSpaceLen += 1;
+      pos += 1;
+      continue;
+    }
+
+    break;
+  }
+
+  if (parenDepth !== 0 || braceDepth !== 0 || bracketDepth !== 0 || rhsNonSpaceLen === 0) {
+    return null;
+  }
+
+  const candidate = text.slice(startIdx, pos).trim();
+  const eqIdx = candidate.indexOf('=');
+  if (eqIdx === -1) return null;
+  const rhs = candidate.slice(eqIdx + 1).trim();
+  if (!rhs) return null;
+
+  // Reject trivial prose false positives like "a = the"
+  if (/^[a-z]{3,}$/.test(rhs) && !KNOWN_MATH_WORDS.has(rhs)) {
+    return null;
+  }
+
+  return candidate;
+}
+
+function pushPlainChunk(
+  out: InlineSegment[],
+  chunk: string,
+  mode: MathHeuristicMode
+): void {
+  if (!chunk) return;
+  if (mode === 'none') {
+    out.push({ type: 'text', content: chunk });
+    return;
+  }
+
+  let textBuf = '';
+  const flushText = () => {
+    if (textBuf) {
+      out.push({ type: 'text', content: textBuf });
+      textBuf = '';
+    }
+  };
+
+  let i = 0;
+  while (i < chunk.length) {
+    const rest = chunk.slice(i);
+    const boundaryBefore = isIdentBoundaryBefore(chunk, i);
+
+    if (boundaryBefore) {
+      // 1. Protect non-math tokens from heuristic matching
+      const skipMatch =
+        SKIP_URL_RE.exec(rest) ||
+        SKIP_FILE_RE.exec(rest) ||
+        SKIP_VERSION_RE.exec(rest) ||
+        SKIP_BLOCK_ID_RE.exec(rest) ||
+        SKIP_SNAKE_CASE_RE.exec(rest) ||
+        SKIP_UPPER_CONST_RE.exec(rest);
+      if (skipMatch) {
+        textBuf += skipMatch[0];
+        i += skipMatch[0].length;
+        continue;
+      }
+
+      // 2. Compound or inline equations (balanced delimiters, long equations supported)
+      const eqMatch = matchPlainEquationAt(chunk, i);
+      if (eqMatch) {
+        flushText();
+        out.push({ type: 'math', content: eqMatch, displayMode: false, isExplicit: false });
+        i += eqMatch.length;
+        continue;
+      }
+
+      // 3. Scientific notation: 10^-5, 10^{-6}, 2.3×10^-4, 10^3
+      const sciMatch = SCI_NOTATION_RE.exec(rest);
+      if (sciMatch) {
+        flushText();
+        out.push({ type: 'math', content: sciMatch[0], displayMode: false, isExplicit: false });
+        i += sciMatch[0].length;
+        continue;
+      }
+
+      // 4. Big-O & math function calls like O(N log N), pinv(H), sqrt(d_h)
+      const funcMatch = BIG_O_RE.exec(rest) || MATH_FUNC_CALL_RE.exec(rest);
+      if (funcMatch) {
+        flushText();
+        out.push({ type: 'math', content: funcMatch[0], displayMode: false, isExplicit: false });
+        i += funcMatch[0].length;
+        continue;
+      }
+
+      // 5. Tensor shapes / math tuples like (B, H, L, d_h) or [N_f, N_bc]
+      const shapeMatch = SHAPE_TUPLE_RE.exec(rest);
+      if (shapeMatch) {
+        const openBracket = shapeMatch[1];
+        const closeBracket = shapeMatch[2];
+        const bracketsMatch =
+          (openBracket === '(' && closeBracket === ')') ||
+          (openBracket === '[' && closeBracket === ']');
+        const fullShape = shapeMatch[0];
+        if (bracketsMatch && (mode === 'full' || hasExplicitMathMarker(fullShape))) {
+          flushText();
+          if (mode === 'safe') {
+            out.push({ type: 'math', content: fullShape, displayMode: false, isExplicit: false });
+          } else {
+            out.push({ type: 'shape', content: fullShape });
+          }
+          i += fullShape.length;
+          continue;
+        }
+      }
+
+      // 6. Braced sub/superscript tokens: ξ_{C^0}^{(i)}, X_{bc,I_2}^{(i)}, W^{(i)T}, c^{(i)}
+      const bracedMatch = BRACED_MATH_TOKEN_RE.exec(rest);
+      if (bracedMatch) {
+        flushText();
+        out.push({ type: 'math', content: bracedMatch[0], displayMode: false, isExplicit: false });
+        i += bracedMatch[0].length;
+        continue;
+      }
+
+      // 7. Star-subscript tokens: N*_cell, x*_i
+      const starSubMatch = STAR_SUB_TOKEN_RE.exec(rest);
+      if (starSubMatch) {
+        flushText();
+        out.push({ type: 'math', content: starSubMatch[0], displayMode: false, isExplicit: false });
+        i += starSubMatch[0].length;
+        continue;
+      }
+
+      // 8. Multi-letter uppercase prefix + short math subscript: NB_x, NB_y, NB_t
+      const multiUpperMatch = MULTI_UPPER_SUB_RE.exec(rest);
+      if (multiUpperMatch) {
+        flushText();
+        out.push({
+          type: 'math',
+          content: multiUpperMatch[0],
+          displayMode: false,
+          isExplicit: false,
+        });
+        i += multiUpperMatch[0].length;
+        continue;
+      }
+
+      // 9. Greek letters or single-letter/numeric sub/superscripts: N_f, N_bc, L_2, C^0, φ
+      const symMatch = GREEK_SYMBOL_RE.exec(rest) || SINGLE_SUB_OR_SUP_RE.exec(rest);
+      if (symMatch) {
+        flushText();
+        out.push({ type: 'math', content: symMatch[0], displayMode: false, isExplicit: false });
+        i += symMatch[0].length;
+        continue;
+      }
+    }
+
+    textBuf += chunk[i];
+    i += 1;
+  }
+
+  flushText();
+}
 
 function isEscapedAt(text: string, idx: number): boolean {
   let backslashes = 0;
@@ -462,52 +887,20 @@ function findClosingSingleDollar(text: string, openIdx: number): number {
   return -1;
 }
 
-function pushPlainChunk(
-  out: InlineSegment[],
-  chunk: string,
-  disablePlainHeuristics: boolean
-): void {
-  if (!chunk) return;
-  if (disablePlainHeuristics) {
-    out.push({ type: 'text', content: chunk });
-    return;
-  }
+export function segmentMixedText(
+  text: string,
+  modeOrDisable: MathHeuristicMode | boolean = 'full'
+): InlineSegment[] {
+  const mode: MathHeuristicMode =
+    typeof modeOrDisable === 'boolean' ? (modeOrDisable ? 'none' : 'full') : modeOrDisable;
 
-  let lastIndex = 0;
-  PLAIN_HEURISTIC_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = PLAIN_HEURISTIC_RE.exec(chunk)) !== null) {
-    const start = match.index;
-    const full = match[0];
-    if (start > lastIndex) {
-      out.push({ type: 'text', content: chunk.slice(lastIndex, start) });
-    }
-    if (match[1] !== undefined) {
-      out.push({ type: 'shape', content: match[1] });
-    } else if (match[2] !== undefined) {
-      out.push({ type: 'math', content: match[2].trim(), displayMode: false, isExplicit: false });
-    } else if (match[3] !== undefined) {
-      out.push({ type: 'math', content: match[3], displayMode: false, isExplicit: false });
-    } else if (match[4] !== undefined) {
-      out.push({ type: 'math', content: match[4], displayMode: false, isExplicit: false });
-    } else {
-      out.push({ type: 'text', content: full });
-    }
-    lastIndex = start + full.length;
-  }
-  if (lastIndex < chunk.length) {
-    out.push({ type: 'text', content: chunk.slice(lastIndex) });
-  }
-}
-
-function segmentMixedText(text: string, disablePlainHeuristics = false): InlineSegment[] {
   const segments: InlineSegment[] = [];
   let textBuf = '';
   let i = 0;
 
   const flushText = () => {
     if (!textBuf) return;
-    pushPlainChunk(segments, textBuf, disablePlainHeuristics);
+    pushPlainChunk(segments, textBuf, mode);
     textBuf = '';
   };
 
@@ -588,25 +981,31 @@ function segmentMixedText(text: string, disablePlainHeuristics = false): InlineS
 interface MathTextProps {
   text: string | null | undefined;
   className?: string;
-  /** Disable plain-text tensor-shape & bare-identifier heuristics (recommended for prose Markdown). */
+  /** Disable plain-text heuristics completely (legacy shorthand for heuristicMode="none"). */
   disablePlainHeuristics?: boolean;
+  /** Fine-grained heuristic mode: "full" (default), "safe" (prose-friendly math without false-positive pills), or "none". */
+  heuristicMode?: MathHeuristicMode;
 }
 
 /**
  * Renders mixed Chinese/English prose containing explicit LaTeX ($...$, $$...$$,
  * \(...\), \[...\]) and optional plain-text math symbols/equations & tensor shapes.
  */
-export function MathText({
+export const MathText = memo(function MathText({
   text,
   className = '',
   disablePlainHeuristics = false,
+  heuristicMode,
 }: MathTextProps) {
+  const effectiveMode: MathHeuristicMode =
+    heuristicMode ?? (disablePlainHeuristics ? 'none' : 'full');
+
   const segments = useMemo(() => {
     if (!text) return [];
     const sanitized = stripLeakedBlockIds(text);
     if (!sanitized) return [];
-    return segmentMixedText(sanitized, disablePlainHeuristics);
-  }, [text, disablePlainHeuristics]);
+    return segmentMixedText(sanitized, effectiveMode);
+  }, [text, effectiveMode]);
 
   if (!text) return null;
 
@@ -617,12 +1016,20 @@ export function MathText({
           return <Fragment key={idx}>{seg.content}</Fragment>;
         }
         if (seg.type === 'shape') {
+          const shapeHasMath = hasExplicitMathMarker(seg.content);
+          const shapeHtml = shapeHasMath
+            ? renderKatexHtml(plainMathToLatex(seg.content), false)
+            : null;
           return (
             <span
               key={idx}
               className="inline-block font-mono text-[0.9em] px-1.5 py-0.5 mx-0.5 rounded-md bg-paper-100/90 dark:bg-slate-800 border border-paper-200/80 dark:border-slate-700 text-ink-800 dark:text-slate-200 align-baseline"
             >
-              {seg.content}
+              {shapeHtml ? (
+                <span dangerouslySetInnerHTML={{ __html: shapeHtml }} />
+              ) : (
+                seg.content
+              )}
             </span>
           );
         }
@@ -646,17 +1053,22 @@ export function MathText({
             />
           );
         }
+        const isLongFormula = seg.content.length >= 44;
         return (
           <span
             key={idx}
-            className="inline align-baseline mx-[0.5px]"
+            className={
+              isLongFormula
+                ? 'inline-block max-w-full overflow-x-auto overflow-y-visible align-bottom mx-[0.5px] pb-[1px]'
+                : 'inline align-baseline mx-[0.5px]'
+            }
             dangerouslySetInnerHTML={{ __html: html }}
           />
         );
       })}
     </span>
   );
-}
+});
 
 export function containsCjk(str: string): boolean {
   return /[\u4e00-\u9fff]/.test(str);
@@ -668,7 +1080,11 @@ interface TensorShapeBadgeProps {
   compact?: boolean;
 }
 
-export function TensorShapeBadge({ inShape, outShape, compact = false }: TensorShapeBadgeProps) {
+export const TensorShapeBadge = memo(function TensorShapeBadge({
+  inShape,
+  outShape,
+  compact = false,
+}: TensorShapeBadgeProps) {
   const cleanIn = inShape?.trim() || 'N/A';
   const cleanOut = outShape?.trim() || 'N/A';
   const hasShapes = cleanIn !== 'N/A' || cleanOut !== 'N/A';
@@ -680,20 +1096,28 @@ export function TensorShapeBadge({ inShape, outShape, compact = false }: TensorS
     );
   }
 
+  const renderShapeText = (val: string) => {
+    if (val === 'N/A') return val;
+    if (/[_^${}α-ωΓΔΘΛΞΠΣΦΨΩϵϕ×·]/.test(val)) {
+      return <MathText text={val} heuristicMode="safe" />;
+    }
+    return val;
+  };
+
   if (compact) {
     return (
       <div
         className={`flex items-center gap-1 leading-tight text-ink-700 dark:text-slate-300 min-w-0 ${
-          useSans ? 'font-sans text-[11px]' : 'font-mono text-[10.5px]'
+          useSans ? 'font-sans text-[11px]' : 'font-mono pp-tabular text-[10.5px]'
         }`}
-        title={`${cleanIn} → ${cleanOut}`}
+        title={formatPlainMathForTooltip(`${cleanIn} → ${cleanOut}`)}
       >
         <span className="truncate px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-800 border border-black/10 dark:border-slate-700">
-          {cleanIn}
+          {renderShapeText(cleanIn)}
         </span>
         <span className="text-ink-400 dark:text-slate-500 shrink-0">→</span>
         <span className="truncate px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-800 border border-black/10 dark:border-slate-700">
-          {cleanOut}
+          {renderShapeText(cleanOut)}
         </span>
       </div>
     );
@@ -702,16 +1126,16 @@ export function TensorShapeBadge({ inShape, outShape, compact = false }: TensorS
   return (
     <div
       className={`flex items-center flex-wrap gap-1.5 text-ink-900 dark:text-slate-100 ${
-        useSans ? 'font-sans text-[12px]' : 'font-mono text-[11.5px]'
+        useSans ? 'font-sans text-[12px]' : 'font-mono pp-tabular text-[11.5px]'
       }`}
     >
-      <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 shadow-sm break-all">
-        {cleanIn}
+      <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 shadow-sm break-words max-w-full overflow-x-auto">
+        {renderShapeText(cleanIn)}
       </span>
       <span className="text-ink-400 dark:text-slate-500 font-sans text-xs">→</span>
-      <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 shadow-sm break-all">
-        {cleanOut}
+      <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-paper-200 dark:border-slate-700 shadow-sm break-words max-w-full overflow-x-auto">
+        {renderShapeText(cleanOut)}
       </span>
     </div>
   );
-}
+});

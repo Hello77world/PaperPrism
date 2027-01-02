@@ -426,8 +426,8 @@ export const TermDrawer = memo(function TermDrawer({
                       <span className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400 block mb-1">
                         通俗含义
                       </span>
-                      <p className="text-ink-800 dark:text-slate-200 leading-[1.7] break-words">
-                        <MathText text={item.plain_meaning} disablePlainHeuristics />
+                      <p className="text-ink-800 dark:text-slate-200 leading-[1.75] pp-tabular break-words">
+                        <MathText text={item.plain_meaning} heuristicMode="safe" />
                       </p>
                     </div>
 
@@ -435,8 +435,8 @@ export const TermDrawer = memo(function TermDrawer({
                       <span className="text-[10.5px] font-semibold uppercase tracking-wider text-indigo-700/80 dark:text-indigo-300 block mb-1">
                         本文语境作用
                       </span>
-                      <p className="text-indigo-950 dark:text-indigo-100 leading-[1.7] break-words">
-                        <MathText text={item.context_meaning} disablePlainHeuristics />
+                      <p className="text-indigo-950 dark:text-indigo-100 leading-[1.75] pp-tabular break-words">
+                        <MathText text={item.context_meaning} heuristicMode="safe" />
                       </p>
                     </div>
 

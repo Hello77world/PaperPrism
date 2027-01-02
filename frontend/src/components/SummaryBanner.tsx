@@ -180,16 +180,16 @@ export const SummaryBanner = memo(function SummaryBanner({
               <div className="text-[11px] font-semibold tracking-wide text-amber-800 dark:text-amber-300 mb-1">
                 {isSurvey ? '综述范围与核心问题' : '核心问题'}
               </div>
-              <p className="text-[13px] text-ink-800 leading-[1.72] break-words">
-                <MathText text={meta.core_problem} disablePlainHeuristics />
+              <p className="text-[13px] text-ink-800 leading-[1.75] pp-tabular break-words">
+                <MathText text={meta.core_problem} heuristicMode="safe" />
               </p>
             </div>
             <div className="md:pl-4 min-w-0">
               <div className="text-[11px] font-semibold tracking-wide text-accent-ink mb-1">
                 {isSurvey ? '分类框架与组织脉络' : '核心方法'}
               </div>
-              <p className="text-[13px] text-ink-800 leading-[1.72] break-words">
-                <MathText text={meta.core_method} disablePlainHeuristics />
+              <p className="text-[13px] text-ink-800 leading-[1.75] pp-tabular break-words">
+                <MathText text={meta.core_method} heuristicMode="safe" />
               </p>
             </div>
           </div>

@@ -6,7 +6,7 @@ import {
   Crosshair,
   FlaskConical,
   GitBranch,
-  ShieldAlert,
+  Info,
   X,
 } from 'lucide-react';
 import type { InnovationItem } from '../../types';
@@ -15,7 +15,7 @@ import { MathText } from '../MathText';
 import {
   getFallbackVerificationReason,
   getInnovationLinkState,
-  hasInnovationRisk,
+  hasInnovationScopeNote,
 } from './innovationUtils';
 
 interface InnovationCardProps {
@@ -50,7 +50,7 @@ export function InnovationCard({
   onHighlightNodes,
 }: InnovationCardProps) {
   const isVerified = item.status === 'verified';
-  const hasRisk = hasInnovationRisk(item);
+  const hasScopeNote = hasInnovationScopeNote(item);
   const { isClaimActive, isAblationActive, isNodesActive, hasAnyActiveLink } =
     getInnovationLinkState(item.id, activeHighlightKey, activeNodeGroupKey);
 
@@ -108,14 +108,6 @@ export function InnovationCard({
               联动中
             </span>
           )}
-          {hasRisk && !hasAnyActiveLink && (
-            <span
-              className="inline-flex items-center text-rose-500/80 dark:text-rose-400/85"
-              title={isSurvey ? '含适用边界 / 瓶颈说明' : '含代价 / 局限风险提示'}
-            >
-              <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
-            </span>
-          )}
           <span
             className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
               isVerified
@@ -166,8 +158,8 @@ export function InnovationCard({
                   Claim
                 </span>
               </div>
-              <p className="text-ink-800 dark:text-slate-200 leading-[1.75] break-words">
-                <MathText text={item.claim} disablePlainHeuristics />
+              <p className="text-ink-800 dark:text-slate-200 leading-[1.78] pp-tabular break-words">
+                <MathText text={item.claim} heuristicMode="safe" />
               </p>
 
               {item.diff_from_baseline?.trim() && (
@@ -175,8 +167,8 @@ export function InnovationCard({
                   <span className="text-[10.5px] font-medium text-ink-500 dark:text-slate-400 block">
                     {profile.innovation.diffLabel}
                   </span>
-                  <p className="text-[12.5px] text-ink-700 dark:text-slate-300 leading-[1.7] break-words">
-                    <MathText text={item.diff_from_baseline} disablePlainHeuristics />
+                  <p className="text-[12.5px] text-ink-700 dark:text-slate-300 leading-[1.75] pp-tabular break-words">
+                    <MathText text={item.diff_from_baseline} heuristicMode="safe" />
                   </p>
                 </div>
               )}
@@ -218,14 +210,14 @@ export function InnovationCard({
               </div>
 
               <p
-                className={`leading-[1.75] break-words ${
+                className={`leading-[1.78] pp-tabular break-words ${
                   isVerified
                     ? 'text-emerald-950 dark:text-emerald-100'
                     : 'text-ink-800 dark:text-slate-200'
                 }`}
               >
                 {item.ablation_evidence?.trim() ? (
-                  <MathText text={item.ablation_evidence} disablePlainHeuristics />
+                  <MathText text={item.ablation_evidence} heuristicMode="safe" />
                 ) : (
                   <span className="italic opacity-75">原文暂未给出独立定量消融证据</span>
                 )}
@@ -257,22 +249,22 @@ export function InnovationCard({
                       ? '开放方向说明'
                       : '待核验原因'}
                 </span>
-                <p className="text-[12.5px] text-ink-700 dark:text-slate-300 leading-[1.7] break-words">
-                  <MathText text={reasonText} disablePlainHeuristics />
+                <p className="text-[12.5px] text-ink-700 dark:text-slate-300 leading-[1.75] pp-tabular break-words">
+                  <MathText text={reasonText} heuristicMode="safe" />
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Calm Risk / Limitation Callout */}
-          {hasRisk && item.limitations_or_cost && (
-            <div className="min-w-0 rounded-xl px-3.5 py-2.5 bg-rose-50/40 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-500/25 flex items-start gap-2.5 text-[12.5px] text-ink-800 dark:text-slate-200 leading-[1.75]">
-              <ShieldAlert className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 shrink-0 mt-1" />
+          {/* Neutral Academic Scope Boundary / Prerequisite Note */}
+          {hasScopeNote && item.limitations_or_cost && (
+            <div className="min-w-0 rounded-xl px-3.5 py-2.5 bg-surface-subtle/60 dark:bg-slate-800/55 border border-line-subtle dark:border-slate-700/75 flex items-start gap-2.5 text-[12.5px] text-ink-700 dark:text-slate-300 leading-[1.75]">
+              <Info className="w-3.5 h-3.5 text-ink-400 dark:text-slate-400 shrink-0 mt-1" aria-hidden="true" />
               <div className="min-w-0 break-words">
-                <span className="font-semibold text-rose-900 dark:text-rose-200 mr-1">
-                  {isSurvey ? '适用边界 / 现存瓶颈：' : '风险 / 代价提示：'}
+                <span className="font-semibold text-ink-700 dark:text-slate-200 mr-1">
+                  {isSurvey ? '适用边界 / 现存瓶颈：' : '适用边界 / 前提说明：'}
                 </span>
-                <MathText text={item.limitations_or_cost} disablePlainHeuristics />
+                <MathText text={item.limitations_or_cost} heuristicMode="safe" />
               </div>
             </div>
           )}

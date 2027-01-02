@@ -360,6 +360,27 @@ class HealthResponse(BaseModel):
     has_env_gemini: bool
 
 
+class UpdateAssetItem(BaseModel):
+    name: str
+    download_url: str
+    size: int = 0
+
+
+class UpdateCheckResponse(BaseModel):
+    status: Literal["ok", "error", "offline"] = "ok"
+    current_version: str
+    latest_version: str | None = None
+    has_update: bool = False
+    release_name: str = ""
+    release_notes: str = ""
+    release_url: str = ""
+    published_at: str | None = None
+    assets: list[UpdateAssetItem] = Field(default_factory=list)
+    checked_at: str
+    message: str = ""
+    cached: bool = False
+
+
 class PaperListItem(BaseModel):
     id: str
     title: str

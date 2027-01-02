@@ -59,6 +59,7 @@ interface TopBarProps {
   onToggleFavorite?: () => void;
   onOpenSettings: () => void;
   onOpenUsageSettings?: () => void;
+  hasUpdateAvailable?: boolean;
   settings: LlmSettings;
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
@@ -128,6 +129,7 @@ export function TopBar({
   onToggleFavorite,
   onOpenSettings,
   onOpenUsageSettings,
+  hasUpdateAvailable = false,
   settings,
   themeMode,
   onChangeTheme,
@@ -659,7 +661,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-line-subtle bg-surface-subtle/50 text-ink-700 hover:bg-surface-subtle hover:border-line-strong hover:text-ink-900 transition-colors cursor-pointer"
+          className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-line-subtle bg-surface-subtle/50 text-ink-700 hover:bg-surface-subtle hover:border-line-strong hover:text-ink-900 transition-colors cursor-pointer"
           title={`设置中心（${providerPreset.name}${
             settings.model ? ` · ${settings.model}` : ''
           }${
@@ -677,6 +679,12 @@ export function TopBar({
             {formatProviderModelLabel(settings)}
           </span>
           <span className="2xl:hidden">设置</span>
+          {hasUpdateAvailable && (
+            <span
+              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-accent ring-2 ring-surface-panel"
+              aria-label="发现新版本"
+            />
+          )}
         </button>
       </div>
     </header>

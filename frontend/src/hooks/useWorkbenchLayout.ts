@@ -95,9 +95,63 @@ function setGlobalResizingState(splitter: ActiveSplitter): void {
   }
 }
 
+export function computePdfGuideX(
+  baseLeftPx: number,
+  containerWidth: number,
+  pdfWidthPct: number
+): number {
+  return Math.round(baseLeftPx + (pdfWidthPct / 100) * containerWidth);
+}
+
+export function computeDrawerGuideX(workbenchWidth: number, drawerWidthPx: number): number {
+  return Math.round(Math.max(0, workbenchWidth - drawerWidthPx - 3));
+}
+
+export function computeGraphGuideY(
+  baseTopPx: number,
+  containerHeight: number,
+  graphRatioPct: number
+): number {
+  return Math.round(baseTopPx + (graphRatioPct / 100) * containerHeight);
+}
+
+function showVerticalGuide(
+  guideEl: HTMLDivElement | null,
+  xPx: number,
+  topPx: number,
+  heightPx: number
+): void {
+  if (!guideEl) return;
+  guideEl.style.display = 'block';
+  guideEl.style.width = '3px';
+  guideEl.style.height = `${Math.max(0, Math.round(heightPx))}px`;
+  guideEl.style.transform = `translate3d(${Math.round(xPx)}px, ${Math.round(topPx)}px, 0)`;
+}
+
+function showHorizontalGuide(
+  guideEl: HTMLDivElement | null,
+  leftPx: number,
+  yPx: number,
+  widthPx: number
+): void {
+  if (!guideEl) return;
+  guideEl.style.display = 'block';
+  guideEl.style.width = `${Math.max(0, Math.round(widthPx))}px`;
+  guideEl.style.height = '3px';
+  guideEl.style.transform = `translate3d(${Math.round(leftPx)}px, ${Math.round(yPx)}px, 0)`;
+}
+
+function hideGuide(guideEl: HTMLDivElement | null): void {
+  if (!guideEl) return;
+  guideEl.style.display = 'none';
+  guideEl.style.transform = '';
+}
+
 function emitPaneResizeEnd(splitter: Exclude<ActiveSplitter, null>): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent(PANE_RESIZE_END_EVENT, { detail: { splitter } }));
+  window.requestAnimationFrame(() => {
+    window.dispatchEvent(new CustomEvent(PANE_RESIZE_END_EVENT, { detail: { splitter } }));
+  });
 }
 
 function loadBoolPref(key: string, legacyKey?: string, defaultVal = false): boolean {
@@ -221,6 +275,7 @@ export function useWorkbenchLayout() {
   const workbenchObserverRef = useRef<ResizeObserver | null>(null);
   const mainColumnsRef = useRef<HTMLDivElement | null>(null);
   const rightColRef = useRef<HTMLDivElement | null>(null);
+  const splitterGuideRef = useRef<HTMLDivElement | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
 
   const setWorkbenchEl = useCallback((el: HTMLDivElement | null) => {
@@ -339,14 +394,27 @@ export function useWorkbenchLayout() {
     activeDragCleanupRef.current?.();
 
     const startX = e.clientX;
-    const totalWidth = Math.max(container.getBoundingClientRect().width, 400);
+    const containerRect = container.getBoundingClientRect();
+    const wbRect = workbenchEl.getBoundingClientRect();
+    const totalWidth = Math.max(containerRect.width, 400);
+    const baseLeft = containerRect.left - wbRect.left;
+    const baseTop = containerRect.top - wbRect.top;
+    const guideHeight = containerRect.height;
     const startPct = clampPdfWidthPct(pdfWidthPctRef.current, totalWidth);
     let latestPct = startPct;
+    let cancelled = false;
     let rafId: number | null = null;
+    const guideEl = splitterGuideRef.current;
 
     setGlobalResizingState('pdf');
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'col-resize';
+    showVerticalGuide(
+      guideEl,
+      computePdfGuideX(baseLeft, totalWidth, startPct),
+      baseTop,
+      guideHeight
+    );
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPct = ((moveEvent.clientX - startX) / totalWidth) * 100;
@@ -356,9 +424,18 @@ export function useWorkbenchLayout() {
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          pdfWidthPctRef.current = latestPct;
-          workbenchEl.style.setProperty('--pp-pdf-width', `${latestPct}%`);
+          if (guideEl) {
+            const xPx = computePdfGuideX(baseLeft, totalWidth, latestPct);
+            guideEl.style.transform = `translate3d(${xPx}px, ${Math.round(baseTop)}px, 0)`;
+          }
         });
+      }
+    };
+
+    const onKeyDown = (ke: KeyboardEvent) => {
+      if (ke.key === 'Escape') {
+        cancelled = true;
+        cleanup();
       }
     };
 
@@ -367,12 +444,14 @@ export function useWorkbenchLayout() {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      hideGuide(guideEl);
       setGlobalResizingState(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('blur', onMouseUp);
+      window.removeEventListener('keydown', onKeyDown);
       if (activeDragCleanupRef.current === cleanup) {
         activeDragCleanupRef.current = null;
       }
@@ -380,6 +459,8 @@ export function useWorkbenchLayout() {
 
     const onMouseUp = () => {
       cleanup();
+      if (cancelled) return;
+      if (Math.abs(latestPct - startPct) < 0.01) return;
       pdfWidthPctRef.current = latestPct;
       workbenchEl.style.setProperty('--pp-pdf-width', `${latestPct}%`);
       setPdfWidthPct(latestPct);
@@ -391,6 +472,7 @@ export function useWorkbenchLayout() {
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('blur', onMouseUp);
+    window.addEventListener('keydown', onKeyDown);
   }, []);
 
   const handleDrawerSplitterMouseDown = useCallback((e: React.MouseEvent) => {
@@ -402,26 +484,40 @@ export function useWorkbenchLayout() {
     activeDragCleanupRef.current?.();
 
     const startX = e.clientX;
-    const workbenchWidth = workbenchEl.getBoundingClientRect().width;
-    const startWidth = clampDrawerWidthPx(termDrawerWidthRef.current, workbenchWidth);
+    const wbRect = workbenchEl.getBoundingClientRect();
+    const wbWidth = wbRect.width;
+    const guideHeight = wbRect.height;
+    const startWidth = clampDrawerWidthPx(termDrawerWidthRef.current, wbWidth);
     let latestWidth = startWidth;
+    let cancelled = false;
     let rafId: number | null = null;
+    const guideEl = splitterGuideRef.current;
 
     setGlobalResizingState('drawer');
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'col-resize';
+    showVerticalGuide(guideEl, computeDrawerGuideX(wbWidth, startWidth), 0, guideHeight);
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPx = startX - moveEvent.clientX;
-      const nextWidth = clampDrawerWidthPx(startWidth + deltaPx, workbenchWidth);
+      const nextWidth = clampDrawerWidthPx(startWidth + deltaPx, wbWidth);
       if (nextWidth === latestWidth) return;
       latestWidth = nextWidth;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          termDrawerWidthRef.current = latestWidth;
-          workbenchEl.style.setProperty('--pp-drawer-width', `${latestWidth}px`);
+          if (guideEl) {
+            const xPx = computeDrawerGuideX(wbWidth, latestWidth);
+            guideEl.style.transform = `translate3d(${xPx}px, 0px, 0)`;
+          }
         });
+      }
+    };
+
+    const onKeyDown = (ke: KeyboardEvent) => {
+      if (ke.key === 'Escape') {
+        cancelled = true;
+        cleanup();
       }
     };
 
@@ -430,12 +526,14 @@ export function useWorkbenchLayout() {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      hideGuide(guideEl);
       setGlobalResizingState(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('blur', onMouseUp);
+      window.removeEventListener('keydown', onKeyDown);
       if (activeDragCleanupRef.current === cleanup) {
         activeDragCleanupRef.current = null;
       }
@@ -443,6 +541,8 @@ export function useWorkbenchLayout() {
 
     const onMouseUp = () => {
       cleanup();
+      if (cancelled) return;
+      if (latestWidth === startWidth) return;
       termDrawerWidthRef.current = latestWidth;
       workbenchEl.style.setProperty('--pp-drawer-width', `${latestWidth}px`);
       setTermDrawerWidth(latestWidth);
@@ -454,6 +554,7 @@ export function useWorkbenchLayout() {
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('blur', onMouseUp);
+    window.addEventListener('keydown', onKeyDown);
   }, []);
 
   const handleResizeMouseDown = useCallback((e: React.MouseEvent) => {
@@ -466,15 +567,27 @@ export function useWorkbenchLayout() {
     activeDragCleanupRef.current?.();
 
     const startY = e.clientY;
-    const rect = container.getBoundingClientRect();
-    const totalHeight = Math.max(rect.height, 300);
+    const containerRect = container.getBoundingClientRect();
+    const wbRect = workbenchEl.getBoundingClientRect();
+    const totalHeight = Math.max(containerRect.height, 300);
+    const baseLeft = containerRect.left - wbRect.left;
+    const baseTop = containerRect.top - wbRect.top;
+    const guideWidth = containerRect.width;
     const startRatio = clampGraphRatioPct(graphRatioRef.current, totalHeight);
     let latestRatio = startRatio;
+    let cancelled = false;
     let rafId: number | null = null;
+    const guideEl = splitterGuideRef.current;
 
     setGlobalResizingState('graph');
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'row-resize';
+    showHorizontalGuide(
+      guideEl,
+      baseLeft,
+      computeGraphGuideY(baseTop, totalHeight, startRatio),
+      guideWidth
+    );
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const deltaPct = ((moveEvent.clientY - startY) / totalHeight) * 100;
@@ -484,9 +597,18 @@ export function useWorkbenchLayout() {
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          graphRatioRef.current = latestRatio;
-          workbenchEl.style.setProperty('--pp-graph-ratio', `${latestRatio}%`);
+          if (guideEl) {
+            const yPx = computeGraphGuideY(baseTop, totalHeight, latestRatio);
+            guideEl.style.transform = `translate3d(${Math.round(baseLeft)}px, ${yPx}px, 0)`;
+          }
         });
+      }
+    };
+
+    const onKeyDown = (ke: KeyboardEvent) => {
+      if (ke.key === 'Escape') {
+        cancelled = true;
+        cleanup();
       }
     };
 
@@ -495,12 +617,14 @@ export function useWorkbenchLayout() {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      hideGuide(guideEl);
       setGlobalResizingState(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('blur', onMouseUp);
+      window.removeEventListener('keydown', onKeyDown);
       if (activeDragCleanupRef.current === cleanup) {
         activeDragCleanupRef.current = null;
       }
@@ -508,6 +632,8 @@ export function useWorkbenchLayout() {
 
     const onMouseUp = () => {
       cleanup();
+      if (cancelled) return;
+      if (Math.abs(latestRatio - startRatio) < 0.01) return;
       graphRatioRef.current = latestRatio;
       workbenchEl.style.setProperty('--pp-graph-ratio', `${latestRatio}%`);
       setGraphRatio(latestRatio);
@@ -519,6 +645,7 @@ export function useWorkbenchLayout() {
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('blur', onMouseUp);
+    window.addEventListener('keydown', onKeyDown);
   }, []);
 
   return {
@@ -538,6 +665,7 @@ export function useWorkbenchLayout() {
     setWorkbenchEl,
     mainColumnsRef,
     rightColRef,
+    splitterGuideRef,
     handlePdfSplitterMouseDown,
     handleDrawerSplitterMouseDown,
     handleResizeMouseDown,

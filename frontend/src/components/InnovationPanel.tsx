@@ -349,7 +349,7 @@ export const InnovationPanel = memo(function InnovationPanel({
               type="button"
               onClick={() => handleToggleFilter('unverified')}
               aria-pressed={activeFilter === 'unverified'}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 activeFilter === 'unverified'
                   ? isSurvey
                     ? 'bg-violet-600 text-white shadow-sm'
@@ -367,26 +367,7 @@ export const InnovationPanel = memo(function InnovationPanel({
                 }`}
               />
               <span>{isSurvey ? profile.innovation.unverifiedBadgeShort : '待核验'}</span>
-              <span className="font-mono text-[10.5px] opacity-80">{stats.unverified}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleToggleFilter('risk')}
-              aria-pressed={activeFilter === 'risk'}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
-                activeFilter === 'risk'
-                  ? 'bg-rose-600 text-white shadow-sm'
-                  : 'bg-paper-50 dark:bg-slate-800/60 border border-paper-200/80 dark:border-slate-700/80 text-ink-700 dark:text-slate-300 hover:border-rose-300 dark:hover:border-rose-500/45'
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  activeFilter === 'risk' ? 'bg-white' : 'bg-rose-500'
-                }`}
-              />
-              <span>{isSurvey ? '边界/瓶颈' : '风险提示'}</span>
-              <span className="font-mono text-[10.5px] opacity-80">{stats.risk}</span>
+              <span className="font-mono pp-tabular text-[10.5px] opacity-80">{stats.unverified}</span>
             </button>
           </div>
 

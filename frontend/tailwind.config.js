@@ -6,11 +6,11 @@ export default {
     extend: {
       fontFamily: {
         sans: [
-          '"Segoe UI Variable Text"',
+          '"Inter Variable"',
           '"Inter"',
-          '"Segoe UI"',
+          '"Noto Sans SC Variable"',
+          '"Noto Sans SC"',
           '"PingFang SC"',
-          '"HarmonyOS Sans SC"',
           '"Microsoft YaHei"',
           'system-ui',
           '-apple-system',
@@ -22,16 +22,16 @@ export default {
           'Georgia',
           'Cambria',
           '"Source Han Serif SC"',
+          '"Noto Sans SC Variable"',
           '"Noto Serif SC"',
           '"Songti SC"',
-          '"STZhongsong"',
           '"Microsoft YaHei"',
           'serif',
         ],
         mono: [
+          '"JetBrains Mono"',
           '"Cascadia Mono"',
           '"Cascadia Code"',
-          '"JetBrains Mono"',
           '"Consolas"',
           '"SFMono-Regular"',
           'ui-monospace',

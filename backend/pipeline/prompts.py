@@ -196,7 +196,7 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
      * `claim`: 该维度的核心综述洞察、规律总结或关键判断
      * `diff_from_baseline`: 不同方法流派之间的横向差异，或本综述相较早期综述的视角突破
      * `ablation_evidence`: 支撑该洞察的**代表文献归纳、综述对比表格（如 Table X）或跨研究定量趋势**（**严禁机械照搬“缺少消融实验”**！）
-     * `limitations_or_cost`: 该流派/基准的适用边界、现存代价或综述本身覆盖局限
+     * `limitations_or_cost`: 客观记录该流派/基准的适用边界、前提条件、现存瓶颈或综述覆盖局限（使用中性、客观的学术表述，勿使用恐吓或警报式措辞）
      * `status`:
        - `"verified"`: 原文给出了系统的对比表格、多篇代表文献归纳或明确实证/基准趋势支撑；
        - `"unverified"`: 属于开放性挑战、前瞻性趋势预判或尚未达成共识的未来探索方向。
@@ -240,12 +240,15 @@ def build_stage2_system_prompt(domain: str = "ai_cs", paper_type: str | None = N
    - 每个节点必须提供 `anchor_ids`（1–3 个原文真实 `[pX_bY]` 区块 ID）以及可选的 `quote`（摘录原文中完整的一两句关键原话，可跨多行，避免只截断半行片段）。
    - `edges` 的 `source` 和 `target` 必须对应 `nodes` 中的 `id`，保持主流程从左到右清晰无多余交叉，`kind` 只能是 `"flow" | "skip" | "cross" | "loss"`，边 `label` 简短精炼（≤ 8 字）。
 3. `innovations` 约束（2–6 条）：
-   - 必须将作者声称（`claim`）、与现有基线/对照的实质差异（`diff_from_baseline`）、实证/对照/消融证据（`ablation_evidence`）、局限或代价（`limitations_or_cost`）清晰分离。
+   - 必须将作者声称（`claim`）、与现有基线/对照的实质差异（`diff_from_baseline`）、实证/对照/消融证据（`ablation_evidence`）、适用边界与前提说明（`limitations_or_cost`）清晰分离。
+   - `limitations_or_cost` 用于**客观记录该方法的前提假设、适用边界、计算/工程代价或实验覆盖范围**，请采用冷静、中性的学术表述（无需恐吓性“风险/警报”措辞）；若原文未明确提及，可简明客观交代边界或填 `null`。
 {profile.stage2_verification_criteria}
    - **必须填写 `verification_reason`（1–2 句简明中文）**：明确交代为什么判定为 `verified` 或 `unverified`；尤其是 `unverified` 时，必须具体说明原文缺失了哪类对照/检验/验证实验。
    - `related_node_ids` 必须引用 `architecture_graph.nodes` 中真实存在的节点 `id`。
    - `claim_anchors` 与 `ablation_anchors` 必须全部为原文真实存在的 `[pX_bY]` 区块 ID；若无实证证据，`ablation_anchors` 为空数组 `[]`。
-4. `suggested_questions` 约束（**必填，不可留空或省略**，严格输出 **3–4 条**）：
+4. **数学符号与公式排版规范（必填）**：
+   - 在 `details`、`summary`、`claim`、`diff_from_baseline`、`ablation_evidence`、`limitations_or_cost`、`verification_reason`、`in_shape`、`out_shape` 等所有字段中，凡出现数学公式、变量上下标、科学计数法或希腊字母（如 `$10^{{-5}}$`、`$N_f$`、`$N^*_{{\\text{{cell}}}}$`、`$\\xi_{{C^0}}^{{(i)}} = \\dots$`、`$[N_f, N_{{bc}}]$`），**必须统一用标准 LaTeX 行内 `$...$` 包裹**（独立长公式可用 `$$...$$`），严禁裸露未包裹的 `_{{...}}`、`^{{...}}` 或 `10^-5` 原始字符（在 JSON 字符串中注意对反斜杠正确转义为 `\\\\`）。
+5. `suggested_questions` 约束（**必填，不可留空或省略**，严格输出 **3–4 条**）：
    - 必须**紧密结合本篇论文独有的具体方法/模块名、数据集/样本、核心公式/变量、识别策略、实验表格或未验证假设**量身生成（每条 18–55 个中文字，问句形式，有精读洞察力）。
    - **严禁输出可套用于任何论文的泛化模板问句**（例如泛泛问“本文的核心创新点是什么？”“本文的因果识别策略是什么？”却不点名本文实际的方法/变量/实验名称）。
 """
@@ -425,8 +428,8 @@ def build_stage2_user_prompt(
       "claim": "作者宣称的贡献、发现与效果",
       "diff_from_baseline": "与现有基线、标准方案或既有文献相比的具体差异",
       "related_node_ids": ["n_proposed_1"],
-      "ablation_evidence": "具体消融/对照/统计显著性/稳健性/表征验证数据；若无则写明缺失独立验证",
-      "limitations_or_cost": "额外开销、适用边界、前提假设或研究局限性",
+      "ablation_evidence": "具体消融/对照/统计显著性/稳健性/表征验证数据（数学量与科学计数法用 $...$ 包裹，如 $10^{{-5}}$）；若无则写明缺失独立验证",
+      "limitations_or_cost": "客观记录适用边界、前提假设、计算代价或实验覆盖范围（中性学术表述，无需警报措辞；无明确说明可填 null）",
       "status": "verified | unverified",
       "verification_reason": "明确说明判定为 verified 或 unverified 的审稿依据",
       "claim_anchors": ["p1_b4"],

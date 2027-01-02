@@ -6,6 +6,58 @@ import react from '@vitejs/plugin-react';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+function readCanonicalAppVersion(): string {
+  try {
+    const manifestPath = path.resolve(__dirname, '..', 'packaging_manifest.json');
+    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as { version?: string };
+    if (raw.version && raw.version.trim()) return raw.version.trim();
+  } catch {
+    // Fallback to frontend package.json
+  }
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
+    if (pkg.version && pkg.version.trim()) return pkg.version.trim();
+  } catch {
+    // Fallback
+  }
+  return '1.5.0';
+}
+
+/**
+ * Keeps only Latin + Simplified Chinese font subsets from @fontsource-variable packages
+ * so unused Cyrillic/Vietnamese/Greek-ext and the 4.7 MB rare archaic CJK `extra` woff2
+ * are never bundled into `dist/assets/`.
+ */
+function pruneUnusedFontSubsetsPlugin(): Plugin {
+  return {
+    name: 'paperprism-prune-font-subsets',
+    enforce: 'pre',
+    transform(code, id) {
+      const norm = id.replace(/\\/g, '/');
+      if (norm.endsWith('/@fontsource-variable/inter/wght.css')) {
+        const kept = code
+          .split(/(?=@font-face\s*\{)/)
+          .filter((block) => !block.includes('@font-face') || /inter-latin(?:-ext)?-wght-normal\.woff2/.test(block))
+          .join('');
+        return { code: kept, map: null };
+      }
+      if (norm.endsWith('/@fontsource-variable/noto-sans-sc/wght.css')) {
+        const kept = code
+          .split(/(?=@font-face\s*\{)/)
+          .filter(
+            (block) =>
+              !block.includes('@font-face') ||
+              /noto-sans-sc-(?:chinese-simplified|latin)-wght-normal/.test(block)
+          )
+          .join('');
+        return { code: kept, map: null };
+      }
+      return null;
+    },
+  };
+}
+
 /**
  * Serves pdfjs-dist cmaps & standard_fonts in `vite dev` and copies them into
  * `dist/pdfjs/{cmaps,standard_fonts}` on `vite build` so CJK & non-embedded-font
@@ -74,7 +126,10 @@ function pdfjsStaticAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), pdfjsStaticAssetsPlugin()],
+  define: {
+    __APP_VERSION__: JSON.stringify(readCanonicalAppVersion()),
+  },
+  plugins: [pruneUnusedFontSubsetsPlugin(), react(), pdfjsStaticAssetsPlugin()],
   server: {
     port: 5173,
     proxy: {

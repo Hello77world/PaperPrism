@@ -85,6 +85,7 @@ hiddenimports = [
     "backend.services.arxiv_service",
     "backend.services.llm_client",
     "backend.services.diagnostics",
+    "backend.services.update_checker",
     "backend.parsers.base",
     "backend.parsers.pymupdf_parser",
     "backend.storage.db",

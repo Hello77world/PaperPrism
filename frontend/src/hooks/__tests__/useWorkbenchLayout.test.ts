@@ -10,6 +10,9 @@ import {
   clampDrawerWidthPx,
   clampGraphRatioPct,
   clampPdfWidthPct,
+  computeDrawerGuideX,
+  computeGraphGuideY,
+  computePdfGuideX,
   parseLayoutPrefs,
   shouldOverlayTermDrawer,
 } from '../useWorkbenchLayout';
@@ -91,5 +94,13 @@ describe('useWorkbenchLayout defaults and clamping helpers', () => {
     // Short 500px column: min = max(28, 36) = 36%, max = min(84, (500-88)/500*100 = 82.4) = 82.4%
     expect(clampGraphRatioPct(28, 500)).toBe(36);
     expect(clampGraphRatioPct(84, 500)).toBe(82.4);
+  });
+
+  it('computes GPU ghost guide line offsets accurately for all three splitters', () => {
+    expect(computePdfGuideX(0, 1000, 46)).toBe(460);
+    expect(computePdfGuideX(12, 1000, 50)).toBe(512);
+    expect(computeDrawerGuideX(1400, 310)).toBe(1087);
+    expect(computeDrawerGuideX(300, 400)).toBe(0);
+    expect(computeGraphGuideY(40, 800, 64)).toBe(552);
   });
 });

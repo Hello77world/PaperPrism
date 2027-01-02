@@ -35,6 +35,7 @@ import type {
   SearchScope,
   SuggestedQuestionsResponse,
   UndoRevisionResponse,
+  UpdateCheckResponse,
 } from '../types';
 import { buildLlmHeaders, isEffectiveVisionEnabled } from './settings';
 
@@ -220,6 +221,18 @@ export async function getHealth(): Promise<HealthResponse> {
     throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '服务健康检查失败'));
   }
   return (await res.json()) as HealthResponse;
+}
+
+export async function checkAppUpdate(
+  force = false,
+  signal?: AbortSignal
+): Promise<UpdateCheckResponse> {
+  const query = force ? '?force=true' : '';
+  const res = await safeFetch(`/api/system/update-check${query}`, { signal });
+  if (!res.ok) {
+    throw new ApiDiagnosticError(await parseErrorDiagnostic(res, '检查应用更新失败'));
+  }
+  return (await res.json()) as UpdateCheckResponse;
 }
 
 export async function fetchAvailableModels(

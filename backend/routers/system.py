@@ -12,8 +12,10 @@ from backend.schemas import (
     SearchResponse,
     SearchResultItem,
     SearchScope,
+    UpdateCheckResponse,
 )
 from backend.services.diagnostics import AppDiagnosticError, diagnose_llm_exception
+from backend.services.update_checker import check_for_updates
 from backend.storage import db
 
 router = APIRouter()
@@ -26,6 +28,13 @@ async def health() -> HealthResponse:
         has_env_deepseek=has_env_deepseek(),
         has_env_gemini=has_env_gemini(),
     )
+
+
+@router.get("/api/system/update-check", response_model=UpdateCheckResponse)
+async def system_update_check(
+    force: bool = Query(default=False, description="是否绕过服务端缓存强制检查更新"),
+) -> UpdateCheckResponse:
+    return await check_for_updates(force=force)
 
 
 @router.post("/api/models", response_model=ModelsListResponse)

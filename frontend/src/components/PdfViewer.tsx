@@ -121,16 +121,37 @@ interface PageZoomAnchor {
   screenOffsetY: number;
 }
 
+const MAX_CANVAS_SIDE_PX = 3072;
+const MAX_CANVAS_PIXELS = 6_000_000;
+
+/**
+ * Constrain HiDPI render scale so high-zoom PDF pages never allocate massive
+ * GPU textures (e.g., 25MP at 300% zoom) that cause raster/upload stalls in WebView2.
+ */
+function computeEffectiveRenderDpr(
+  viewportWidth: number,
+  viewportHeight: number,
+  rawDeviceDpr: number
+): number {
+  const baseDpr = Math.min(Math.max(rawDeviceDpr || 1, 1), 2);
+  const safeW = Math.max(viewportWidth, 1);
+  const safeH = Math.max(viewportHeight, 1);
+  const maxDprBySide = MAX_CANVAS_SIDE_PX / Math.max(safeW, safeH);
+  const maxDprByArea = Math.sqrt(MAX_CANVAS_PIXELS / (safeW * safeH));
+  return Math.max(0.75, Math.min(baseDpr, maxDprBySide, maxDprByArea));
+}
+
 interface QueuedRenderJob {
   pageNumber: number;
+  urgent: boolean;
   run: (registerCancel: (fn: () => void) => void) => Promise<void>;
 }
 
 /**
  * Serialized, viewport-priority PDF HiDPI render scheduler.
- * Renders the page closest to the current viewport FIRST, one page at a time
- * (yielding an animation frame between pages), and immediately cancels any
- * in-flight offscreen render when a new GPU wheel-zoom gesture starts.
+ * Renders currently visible (urgent) pages FIRST with 1-frame yields, then
+ * staggers offscreen buffer pages via idle/timeout yields, and immediately cancels
+ * any in-flight render when a new GPU wheel-zoom gesture starts.
  */
 class PdfRenderQueue {
   private jobs = new Map<number, QueuedRenderJob>();
@@ -211,7 +232,11 @@ class PdfRenderQueue {
 
         for (const job of this.jobs.values()) {
           const dist = Math.abs(job.pageNumber - anchor);
-          if (dist < bestDist) {
+          if (
+            !bestJob ||
+            (job.urgent && !bestJob.urgent) ||
+            (job.urgent === bestJob.urgent && dist < bestDist)
+          ) {
             bestDist = dist;
             bestJob = job;
           }
@@ -242,10 +267,17 @@ class PdfRenderQueue {
 
         if (this.paused) break;
 
-        // Yield 1 animation frame between pages so user scroll/zoom stays responsive at 60fps
-        await new Promise<void>((resolve) => {
-          window.requestAnimationFrame(() => resolve());
-        });
+        // Visible pages yield 1 animation frame; offscreen buffer pages stagger gently so main thread stays responsive
+        const nextHasUrgent = Array.from(this.jobs.values()).some((j) => j.urgent);
+        if (nextHasUrgent) {
+          await new Promise<void>((resolve) => {
+            window.requestAnimationFrame(() => resolve());
+          });
+        } else if (this.jobs.size > 0) {
+          await new Promise<void>((resolve) => {
+            window.setTimeout(() => resolve(), 40);
+          });
+        }
       }
     } finally {
       this.running = false;
@@ -453,6 +485,7 @@ interface PdfPageCanvasProps {
   pdfDoc: pdfjsLib.PDFDocumentProxy;
   pageNumber: number;
   shouldRender: boolean;
+  isVisiblePage: boolean;
   containerWidth: number;
   zoom: number;
   fitWidth: boolean;
@@ -461,6 +494,7 @@ interface PdfPageCanvasProps {
   snipMode: boolean;
   snipBox: { x: number; y: number; width: number; height: number } | null;
   renderQueue: PdfRenderQueue;
+  textContentCache: Map<number, Awaited<ReturnType<pdfjsLib.PDFPageProxy['getTextContent']>>>;
   pageHighlights: PdfBlock[];
   focusedBlockId: string | null;
   highlightTargetPage: number | null;
@@ -487,6 +521,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   pdfDoc,
   pageNumber,
   shouldRender,
+  isVisiblePage,
   containerWidth,
   zoom,
   fitWidth,
@@ -495,6 +530,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   snipMode,
   snipBox,
   renderQueue,
+  textContentCache,
   pageHighlights,
   focusedBlockId,
   highlightTargetPage,
@@ -517,7 +553,18 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   const textLayerRef = useRef<HTMLDivElement | null>(null);
 
   const [baseDims, setBaseDims] = useState<{ width: number; height: number } | null>(null);
-  const [renderedZoom, setRenderedZoom] = useState(zoom);
+  const [textLayerZoom, setTextLayerZoom] = useState(zoom);
+  const textLayerZoomRef = useRef(zoom);
+  textLayerZoomRef.current = textLayerZoom;
+  const textLayerScaleRef = useRef<number>(0);
+  const panModeRef = useRef(panMode);
+  panModeRef.current = panMode;
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const highlightQuoteRef = useRef(highlightQuote);
+  highlightQuoteRef.current = highlightQuote;
+  const isVisiblePageRef = useRef(isVisiblePage);
+  isVisiblePageRef.current = isVisiblePage;
   const [hasPainted, setHasPainted] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -565,6 +612,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
 
     renderQueue.enqueue({
       pageNumber,
+      urgent: isVisiblePageRef.current,
       run: async (registerCancel) => {
         if (unmounted) return;
         let cancelled = false;
@@ -610,7 +658,11 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
           const clampedScale = Math.min(Math.max(targetScale, 0.4), 3.6);
           const viewport = page.getViewport({ scale: clampedScale });
 
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const dpr = computeEffectiveRenderDpr(
+            viewport.width,
+            viewport.height,
+            window.devicePixelRatio || 1
+          );
           const offscreen = document.createElement('canvas');
           offscreen.width = Math.max(1, Math.floor(viewport.width * dpr));
           offscreen.height = Math.max(1, Math.floor(viewport.height * dpr));
@@ -625,7 +677,11 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
           });
           await renderTask.promise;
-          if (cancelled || unmounted) return;
+          if (cancelled || unmounted) {
+            offscreen.width = 0;
+            offscreen.height = 0;
+            return;
+          }
 
           const visibleCanvas = canvasRef.current;
           if (visibleCanvas) {
@@ -636,18 +692,36 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
               vCtx.setTransform(1, 0, 0, 1, 0, 0);
               vCtx.drawImage(offscreen, 0, 0);
             }
-            setRenderedZoom(zoom);
             setHasPainted(true);
             setRenderError(null);
           }
+          // Release offscreen backing texture immediately to avoid GPU memory spikes
+          offscreen.width = 0;
+          offscreen.height = 0;
 
           const textContainer = textLayerRef.current;
-          if (textContainer) {
+          const needsImmediateTextLayer =
+            Boolean(textContainer) &&
+            (textContainer!.childElementCount === 0 ||
+              !panModeRef.current ||
+              Boolean(searchQueryRef.current.trim()) ||
+              Boolean(highlightQuoteRef.current?.trim()));
+
+          if (textContainer && needsImmediateTextLayer) {
+            // Yield 1 animation frame so the crisp canvas paints to screen before DOM TextLayer rebuild
+            await new Promise<void>((resolve) => {
+              window.requestAnimationFrame(() => resolve());
+            });
+            if (cancelled || unmounted) return;
             try {
               textContainer.innerHTML = '';
               textContainer.style.setProperty('--scale-factor', String(viewport.scale));
-              const textContent = await page.getTextContent();
-              if (cancelled || unmounted) return;
+              let textContent = textContentCache.get(pageNumber);
+              if (!textContent) {
+                textContent = await page.getTextContent();
+                if (cancelled || unmounted) return;
+                textContentCache.set(pageNumber, textContent);
+              }
 
               textLayerInstance = new pdfjsLib.TextLayer({
                 textContentSource: textContent,
@@ -656,6 +730,8 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
               });
               await textLayerInstance.render();
               if (!cancelled && !unmounted) {
+                textLayerScaleRef.current = clampedScale;
+                setTextLayerZoom(zoom);
                 setTextLayerVersion((v) => v + 1);
               }
             } catch (textErr) {
@@ -698,7 +774,70 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       unmounted = true;
       renderQueue.remove(pageNumber);
     };
-  }, [pdfDoc, pageNumber, shouldRender, containerWidth, zoom, fitWidth, renderQueue, retryNonce]);
+  }, [pdfDoc, pageNumber, shouldRender, containerWidth, zoom, fitWidth, renderQueue, retryNonce, textContentCache]);
+
+  // Synchronize TextLayer to exact current zoom whenever user switches to select mode or searches/highlights
+  useEffect(() => {
+    if (!shouldRender || !hasPainted) return;
+    const needsExactTextLayer =
+      !panMode || Boolean(searchQuery.trim()) || Boolean(highlightQuote?.trim());
+    if (!needsExactTextLayer) return;
+    if (Math.abs(textLayerZoomRef.current - zoom) < 0.002 && (textLayerRef.current?.childElementCount ?? 0) > 0) {
+      return;
+    }
+
+    let cancelled = false;
+    let textLayerInstance: pdfjsLib.TextLayer | null = null;
+    void (async () => {
+      try {
+        const page = await pdfDoc.getPage(pageNumber);
+        if (cancelled) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        const availableWidth = Math.max(containerWidth - 32, 260);
+        const targetScale = fitWidth
+          ? (availableWidth / baseViewport.width) * zoom
+          : 1.15 * zoom;
+        const clampedScale = Math.min(Math.max(targetScale, 0.4), 3.6);
+        if (Math.abs(textLayerScaleRef.current - clampedScale) < 0.002 && (textLayerRef.current?.childElementCount ?? 0) > 0) {
+          setTextLayerZoom(zoom);
+          return;
+        }
+        const viewport = page.getViewport({ scale: clampedScale });
+        const textContainer = textLayerRef.current;
+        if (!textContainer || cancelled) return;
+        let textContent = textContentCache.get(pageNumber);
+        if (!textContent) {
+          textContent = await page.getTextContent();
+          if (cancelled) return;
+          textContentCache.set(pageNumber, textContent);
+        }
+        textContainer.innerHTML = '';
+        textContainer.style.setProperty('--scale-factor', String(viewport.scale));
+        textLayerInstance = new pdfjsLib.TextLayer({
+          textContentSource: textContent,
+          container: textContainer,
+          viewport,
+        });
+        await textLayerInstance.render();
+        if (!cancelled) {
+          textLayerScaleRef.current = clampedScale;
+          setTextLayerZoom(zoom);
+          setTextLayerVersion((v) => v + 1);
+        }
+      } catch {
+        // Ignore cancellation errors during rapid mode/zoom switches
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      try {
+        textLayerInstance?.cancel();
+      } catch {
+        // Ignore
+      }
+    };
+  }, [shouldRender, hasPainted, panMode, searchQuery, highlightQuote, zoom, fitWidth, containerWidth, pdfDoc, pageNumber, textContentCache]);
 
   const focusedBlockOnPage = useMemo(
     () => (focusedBlockId ? pageHighlights.find((b) => b.block_id === focusedBlockId) ?? null : null),
@@ -814,7 +953,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   const outerGutterPx = Math.max(0, (containerWidth - displaySize.width) / 2);
   const useOuterGutterPill = outerGutterPx >= 152;
 
-  const textLayerScaleRatio = renderedZoom > 0 ? zoom / renderedZoom : 1;
+  const textLayerScaleRatio = textLayerZoom > 0 ? zoom / textLayerZoom : 1;
 
   return (
     <div
@@ -1389,6 +1528,9 @@ export const PdfViewer = memo(function PdfViewer({
   const annotationElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const pageElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
+  const pageTextContentCacheRef = useRef<
+    Map<number, Awaited<ReturnType<pdfjsLib.PDFPageProxy['getTextContent']>>>
+  >(new Map());
   const explainAbortRef = useRef<AbortController | null>(null);
   const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
   const quickPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -1485,6 +1627,8 @@ export const PdfViewer = memo(function PdfViewer({
   const liveZoomRef = useRef(zoom);
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
+  const visiblePagesRef = useRef(visiblePages);
+  visiblePagesRef.current = visiblePages;
 
   // GPU-composited zero-reflow wheel zoom state (strictly refs -> 0 React renders during gesture!)
   const isGpuZoomingRef = useRef(false);
@@ -1529,13 +1673,13 @@ export const PdfViewer = memo(function PdfViewer({
       let targetEl: HTMLDivElement | null = null;
       let bestDist = Infinity;
 
-      pageElsRef.current.forEach((el, pNum) => {
+      const probePage = (pNum: number, el: HTMLDivElement) => {
         const r = el.getBoundingClientRect();
         if (clientY >= r.top && clientY <= r.bottom) {
           targetPageNum = pNum;
           targetEl = el;
           bestDist = 0;
-          return;
+          return true;
         }
         const dist = Math.min(Math.abs(clientY - r.top), Math.abs(clientY - r.bottom));
         if (dist < bestDist) {
@@ -1543,7 +1687,26 @@ export const PdfViewer = memo(function PdfViewer({
           targetPageNum = pNum;
           targetEl = el;
         }
-      });
+        return false;
+      };
+
+      // Probe currently visible pages + currentPage first to avoid scanning every page in long PDFs
+      const candidatePages = new Set<number>(visiblePagesRef.current);
+      candidatePages.add(currentPageRef.current);
+      let foundDirectHit = false;
+      for (const pNum of candidatePages) {
+        const el = pageElsRef.current.get(pNum);
+        if (el && probePage(pNum, el)) {
+          foundDirectHit = true;
+          break;
+        }
+      }
+      if (!foundDirectHit && !targetEl) {
+        pageElsRef.current.forEach((el, pNum) => {
+          if (bestDist === 0) return;
+          probePage(pNum, el);
+        });
+      }
 
       if (!targetEl) return null;
       const pageRect = (targetEl as HTMLDivElement).getBoundingClientRect();
@@ -1568,13 +1731,18 @@ export const PdfViewer = memo(function PdfViewer({
     const pageEl = pageElsRef.current.get(anchor.pageNum);
     if (!pageEl) return;
 
+    // Batch all layout reads BEFORE writes to prevent interleaved forced sync reflow
     const pageRect = pageEl.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
+    const prevScrollLeft = container.scrollLeft;
+    const prevScrollTop = container.scrollTop;
     const curScreenX = pageRect.left - containerRect.left + anchor.relX * pageRect.width;
     const curScreenY = pageRect.top - containerRect.top + anchor.relY * pageRect.height;
 
-    container.scrollLeft = Math.max(0, container.scrollLeft + (curScreenX - anchor.screenOffsetX));
-    container.scrollTop = Math.max(0, container.scrollTop + (curScreenY - anchor.screenOffsetY));
+    const nextScrollLeft = Math.max(0, prevScrollLeft + (curScreenX - anchor.screenOffsetX));
+    const nextScrollTop = Math.max(0, prevScrollTop + (curScreenY - anchor.screenOffsetY));
+    container.scrollLeft = nextScrollLeft;
+    container.scrollTop = nextScrollTop;
   }, [zoom, containerWidth, fitWidth]);
 
   // Clear GPU transform cleanly and commit final zoom to React state
@@ -1584,6 +1752,7 @@ export const PdfViewer = memo(function PdfViewer({
       commitTimerRef.current = null;
     }
 
+    scrollContainerRef.current?.classList.remove('pp-pdf-zooming');
     const content = pagesContentRef.current;
     if (content) {
       content.style.transform = '';
@@ -1617,6 +1786,7 @@ export const PdfViewer = memo(function PdfViewer({
         window.clearTimeout(commitTimerRef.current);
         commitTimerRef.current = null;
       }
+      scrollContainerRef.current?.classList.remove('pp-pdf-zooming');
       const content = pagesContentRef.current;
       if (content && isGpuZoomingRef.current) {
         content.style.transform = '';
@@ -1661,10 +1831,11 @@ export const PdfViewer = memo(function PdfViewer({
     };
   }, [renderQueue]);
 
-  // Reset explain card and selection toolbar when switching PDF
+  // Reset explain card, textContent cache and selection toolbar when switching PDF
   useEffect(() => {
     explainAbortRef.current?.abort();
     explainAbortRef.current = null;
+    pageTextContentCacheRef.current.clear();
     setSelectionMenu(null);
     setExplainCard(null);
   }, [pdfUrl]);
@@ -2109,7 +2280,7 @@ export const PdfViewer = memo(function PdfViewer({
       liveZoomRef.current = nextLive;
 
       const ratio = nextLive / Math.max(zoomRef.current, 0.1);
-      content.style.transform = `scale(${ratio})`;
+      content.style.transform = `translate3d(0, 0, 0) scale(${ratio})`;
 
       if (zoomLabelRef.current) {
         zoomLabelRef.current.textContent = `${Math.round(nextLive * 100)}%`;
@@ -2129,6 +2300,7 @@ export const PdfViewer = memo(function PdfViewer({
       if (!isGpuZoomingRef.current) {
         isGpuZoomingRef.current = true;
         renderQueue.pauseAndCancelActive();
+        container.classList.add('pp-pdf-zooming');
 
         const contentRect = content.getBoundingClientRect();
         const originX = e.clientX - contentRect.left;
@@ -2148,13 +2320,13 @@ export const PdfViewer = memo(function PdfViewer({
         window.requestAnimationFrame(flushGpuTransform);
       }
 
-      // Commit once ~220ms after wheel gesture settles
+      // Commit once ~240ms after wheel gesture settles
       if (commitTimerRef.current !== null) {
         window.clearTimeout(commitTimerRef.current);
       }
       commitTimerRef.current = window.setTimeout(() => {
         commitGpuZoom();
-      }, 220);
+      }, 240);
     };
 
     container.addEventListener('wheel', onWheel, { passive: false });
@@ -2324,7 +2496,9 @@ export const PdfViewer = memo(function PdfViewer({
       }
     });
 
-    const handlePaneResizeEnd = () => {
+    const handlePaneResizeEnd = (evt: Event) => {
+      const splitter = (evt as CustomEvent<{ splitter?: string }>).detail?.splitter;
+      if (splitter === 'graph') return;
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
@@ -2707,8 +2881,10 @@ export const PdfViewer = memo(function PdfViewer({
 
   const renderedPageSet = useMemo(() => {
     const set = new Set<number>();
+    // Narrow offscreen buffer at high zoom to avoid rendering excess large HiDPI canvases
+    const radius = zoom >= 1.75 ? 1 : 2;
     const addWindow = (p: number) => {
-      for (let d = -2; d <= 2; d += 1) {
+      for (let d = -radius; d <= radius; d += 1) {
         const target = p + d;
         if (target >= 1 && target <= numPages) set.add(target);
       }
@@ -2719,7 +2895,7 @@ export const PdfViewer = memo(function PdfViewer({
     if (activeAnnotation) addWindow(activeAnnotation.page);
     if (activeSearchHit) addWindow(activeSearchHit.page);
     return set;
-  }, [visiblePages, currentPage, targetHighlightPage, activeAnnotation, activeSearchHit, numPages]);
+  }, [visiblePages, currentPage, targetHighlightPage, activeAnnotation, activeSearchHit, numPages, zoom]);
 
   const highlightsByPage = useMemo(() => {
     const map = new Map<number, PdfBlock[]>();
@@ -3199,6 +3375,7 @@ export const PdfViewer = memo(function PdfViewer({
                 pdfDoc={pdfDoc}
                 pageNumber={pageNum}
                 shouldRender={renderedPageSet.has(pageNum)}
+                isVisiblePage={visiblePages.has(pageNum) || pageNum === currentPage}
                 containerWidth={containerWidth}
                 zoom={zoom}
                 fitWidth={fitWidth}
@@ -3216,6 +3393,7 @@ export const PdfViewer = memo(function PdfViewer({
                     : null
                 }
                 renderQueue={renderQueue}
+                textContentCache={pageTextContentCacheRef.current}
                 pageHighlights={highlightsByPage.get(pageNum) ?? EMPTY_HIGHLIGHTS}
                 focusedBlockId={focusedBlock?.block_id ?? null}
                 highlightTargetPage={targetHighlightPage}

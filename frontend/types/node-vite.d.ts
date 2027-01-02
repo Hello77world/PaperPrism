@@ -15,6 +15,7 @@ declare module 'node:fs' {
   export function mkdirSync(p: string, options?: { recursive?: boolean }): void;
   export function readdirSync(p: string, options: { withFileTypes: true }): Dirent[];
   export function copyFileSync(src: string, dest: string): void;
+  export function readFileSync(p: string, encoding: 'utf-8'): string;
   export function createReadStream(p: string): ReadStream;
 }
 

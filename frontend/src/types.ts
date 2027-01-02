@@ -85,8 +85,30 @@ declare global {
 
 export interface HealthResponse {
   status: string;
+  version?: string;
   has_env_deepseek: boolean;
   has_env_gemini: boolean;
+}
+
+export interface UpdateAssetItem {
+  name: string;
+  download_url: string;
+  size: number;
+}
+
+export interface UpdateCheckResponse {
+  status: 'ok' | 'error' | 'offline';
+  current_version: string;
+  latest_version?: string | null;
+  has_update: boolean;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  published_at?: string | null;
+  assets: UpdateAssetItem[];
+  checked_at: string;
+  message?: string;
+  cached?: boolean;
 }
 
 export interface PaperListItem {

@@ -1,13 +1,13 @@
 import type { InnovationItem } from '../../types';
 import type { DomainUiProfile } from '../../lib/domainProfiles';
 
-export type InnovationFilterKey = 'all' | 'verified' | 'unverified' | 'risk';
+export type InnovationFilterKey = 'all' | 'verified' | 'unverified';
 
 export interface InnovationStats {
   total: number;
   verified: number;
   unverified: number;
-  risk: number;
+  withScopeNote: number;
 }
 
 export interface InnovationLinkState {
@@ -18,9 +18,10 @@ export interface InnovationLinkState {
 }
 
 /**
- * Returns true when an innovation item carries explicit limitations, trade-offs, or risk caveats.
+ * Returns true when an innovation item carries explicit scope boundary,
+ * prerequisite assumption, or computational cost notes.
  */
-export function hasInnovationRisk(item: InnovationItem): boolean {
+export function hasInnovationScopeNote(item: InnovationItem): boolean {
   return Boolean(item.limitations_or_cost && item.limitations_or_cost.trim().length > 0);
 }
 
@@ -30,7 +31,7 @@ export function hasInnovationRisk(item: InnovationItem): boolean {
 export function computeInnovationStats(items: readonly InnovationItem[]): InnovationStats {
   let verified = 0;
   let unverified = 0;
-  let risk = 0;
+  let withScopeNote = 0;
 
   for (const item of items) {
     if (item.status === 'verified') {
@@ -38,8 +39,8 @@ export function computeInnovationStats(items: readonly InnovationItem[]): Innova
     } else {
       unverified += 1;
     }
-    if (hasInnovationRisk(item)) {
-      risk += 1;
+    if (hasInnovationScopeNote(item)) {
+      withScopeNote += 1;
     }
   }
 
@@ -47,7 +48,7 @@ export function computeInnovationStats(items: readonly InnovationItem[]): Innova
     total: items.length,
     verified,
     unverified,
-    risk,
+    withScopeNote,
   };
 }
 
@@ -60,8 +61,7 @@ export function filterInnovations(
 ): InnovationItem[] {
   if (filter === 'all') return [...items];
   if (filter === 'verified') return items.filter((item) => item.status === 'verified');
-  if (filter === 'unverified') return items.filter((item) => item.status !== 'verified');
-  return items.filter((item) => hasInnovationRisk(item));
+  return items.filter((item) => item.status !== 'verified');
 }
 
 /**

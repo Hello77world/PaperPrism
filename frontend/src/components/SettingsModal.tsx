@@ -6,6 +6,7 @@ import {
   Brain,
   CheckCircle2,
   Coins,
+  Download,
   Eye,
   EyeOff,
   ExternalLink,
@@ -45,6 +46,7 @@ import type {
   PyWebViewRuntimeInfo,
   ReasoningEffort,
   RemoteModelItem,
+  UpdateCheckResponse,
 } from '../types';
 import { DOMAIN_PRESET_OPTIONS, getDomainProfile } from '../lib/domainProfiles';
 import {
@@ -67,11 +69,16 @@ import {
   type ProviderProfile,
   type StoredLlmConfig,
 } from '../lib/settings';
-import { fetchAccountBalance, fetchAvailableModels } from '../lib/api';
+import { checkAppUpdate, fetchAccountBalance, fetchAvailableModels } from '../lib/api';
+import {
+  formatAssetSize,
+  isVersionIgnored,
+  shouldShowUpdatePrompt,
+} from '../lib/updateCheck';
 import type { ThemeMode } from '../lib/theme';
 import { ThemeToggle } from './ThemeToggle';
 
-export type SettingsTab = 'model' | 'reading' | 'graph' | 'usage';
+export type SettingsTab = 'model' | 'reading' | 'graph' | 'usage' | 'about';
 
 interface SettingsModalProps {
   open: boolean;
@@ -104,6 +111,11 @@ interface SettingsModalProps {
   onChangeShowPdfNoteIcons?: (show: boolean) => void;
   analysisTextSize?: AnalysisTextSize;
   onChangeAnalysisTextSize?: (size: AnalysisTextSize) => void;
+  updateInfo?: UpdateCheckResponse | null;
+  ignoredUpdateVersion?: string | null;
+  onUpdateInfoChange?: (info: UpdateCheckResponse) => void;
+  onIgnoreUpdateVersion?: (version: string) => void;
+  onClearIgnoredUpdateVersion?: () => void;
 }
 
 const PROVIDER_ORDER: LlmProvider[] = ['gemini', 'deepseek', 'openai_compatible'];
@@ -208,6 +220,11 @@ export function SettingsModal({
   onChangeShowPdfNoteIcons,
   analysisTextSize = 'standard',
   onChangeAnalysisTextSize,
+  updateInfo = null,
+  ignoredUpdateVersion = null,
+  onUpdateInfoChange,
+  onIgnoreUpdateVersion,
+  onClearIgnoredUpdateVersion,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [configDraft, setConfigDraft] = useState<StoredLlmConfig>(() => loadAllProviderProfiles());
@@ -228,10 +245,14 @@ export function SettingsModal({
   const [balanceData, setBalanceData] = useState<AccountBalanceResponse | null>(null);
   const [fetchingBalance, setFetchingBalance] = useState(false);
   const [balanceError, setBalanceError] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [localUpdateInfo, setLocalUpdateInfo] = useState<UpdateCheckResponse | null>(updateInfo);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
 
   const wasOpenRef = useRef(false);
   const fetchAbortRef = useRef<AbortController | null>(null);
   const balanceAbortRef = useRef<AbortController | null>(null);
+  const updateAbortRef = useRef<AbortController | null>(null);
   const modelSeqRef = useRef(0);
   const balanceSeqRef = useRef(0);
   const lastFetchedSigRef = useRef<string>('');
@@ -292,11 +313,13 @@ export function SettingsModal({
           is_desktop: true,
           portable_mode: false,
           dpapi_available: hasDesktopSecureStorage(),
-          version: '1.3.0',
+          version: updateInfo?.current_version || __APP_VERSION__,
         });
       } else {
         setDesktopInfo(null);
       }
+      setLocalUpdateInfo(updateInfo);
+      setUpdateCheckError(null);
       setFetchError(null);
       setRemoteModels([]);
       setManualModelMode(false);
@@ -310,10 +333,41 @@ export function SettingsModal({
       wasOpenRef.current = false;
       fetchAbortRef.current?.abort();
       balanceAbortRef.current?.abort();
+      updateAbortRef.current?.abort();
       modelSeqRef.current += 1;
       balanceSeqRef.current += 1;
     }
-  }, [open, initialTab, settings, cachedBalance]);
+  }, [open, initialTab, settings, cachedBalance, updateInfo]);
+
+  useEffect(() => {
+    if (updateInfo) {
+      setLocalUpdateInfo(updateInfo);
+    }
+  }, [updateInfo]);
+
+  const handleManualCheckUpdate = useCallback(async () => {
+    updateAbortRef.current?.abort();
+    const controller = new AbortController();
+    updateAbortRef.current = controller;
+    setCheckingUpdate(true);
+    setUpdateCheckError(null);
+    try {
+      const res = await checkAppUpdate(true, controller.signal);
+      if (controller.signal.aborted) return;
+      setLocalUpdateInfo(res);
+      onUpdateInfoChange?.(res);
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
+      setUpdateCheckError(err instanceof Error ? err.message : '检查更新请求失败，请稍后重试。');
+    } finally {
+      if (updateAbortRef.current === controller) {
+        updateAbortRef.current = null;
+        setCheckingUpdate(false);
+      }
+    }
+  }, [onUpdateInfoChange]);
 
   const isDirty = useMemo(() => {
     if (!initialSnapshotStr) return false;
@@ -669,6 +723,13 @@ export function SettingsModal({
     activeAnalysis?.paper_meta.domain ?? activePaper?.domain
   );
 
+  const effectiveUpdateInfo = localUpdateInfo ?? updateInfo;
+  const resolvedAppVersion =
+    desktopInfo?.version ||
+    effectiveUpdateInfo?.current_version ||
+    __APP_VERSION__;
+  const hasVisibleUpdateDot = shouldShowUpdatePrompt(effectiveUpdateInfo, ignoredUpdateVersion);
+
   const tabSubtitle =
     activeTab === 'reading'
       ? '集中管理界面外观主题、当前论文解析模式、学科预设与批量导入偏好（即时生效）'
@@ -676,7 +737,9 @@ export function SettingsModal({
         ? '自定义流程图排版策略、紧凑密度、缩放保护与交互展开偏好（即时生效）'
         : activeTab === 'usage'
           ? '查看当前论文解析与追问/划词交互的 Token 消耗明细及思考强度生效状态'
-          : '每个厂商独立保存各自的 API Key、模型与思考强度，来回切换永不丢失';
+          : activeTab === 'about'
+            ? '查看当前 PaperPrism 版本、检查 GitHub Releases 新版本与管理忽略记录'
+            : '每个厂商独立保存各自的 API Key、模型与思考强度，来回切换永不丢失';
 
   return (
     /* Backdrop intentionally has NO onClick so accidental outside clicks never close SettingsModal */
@@ -698,6 +761,8 @@ export function SettingsModal({
                   <GitBranch className="w-4 h-4" aria-hidden="true" />
                 ) : activeTab === 'usage' ? (
                   <Coins className="w-4 h-4" aria-hidden="true" />
+                ) : activeTab === 'about' ? (
+                  <Info className="w-4 h-4" aria-hidden="true" />
                 ) : (
                   <KeyRound className="w-4 h-4" aria-hidden="true" />
                 )}
@@ -789,6 +854,26 @@ export function SettingsModal({
               >
                 <Coins className="w-3.5 h-3.5" />
                 <span>消耗与统计</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'about'}
+                onClick={() => setActiveTab('about')}
+                className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                  activeTab === 'about'
+                    ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-200 shadow-sm'
+                    : 'text-ink-600 dark:text-slate-400 hover:text-ink-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>关于与更新</span>
+                {hasVisibleUpdateDot && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
+                    aria-label="发现新版本"
+                  />
+                )}
               </button>
             </div>
           </div>
@@ -1567,6 +1652,239 @@ export function SettingsModal({
               完成
             </button>
           </div>
+          </div>
+        ) : activeTab === 'about' ? (
+          <div className="flex-1 min-h-0 flex flex-col">
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4">
+              {/* Current App Version & Manual Check Card */}
+              <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 p-4 space-y-3.5">
+                <div className="flex items-start justify-between flex-wrap gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src="/logo.png"
+                      alt="PaperPrism"
+                      className="w-10 h-10 rounded-xl object-contain border border-paper-200 dark:border-slate-700 bg-paper-50 dark:bg-slate-900 p-1 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center flex-wrap gap-2">
+                        <span className="text-sm font-semibold text-ink-900 dark:text-slate-100">
+                          PaperPrism
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-paper-100 dark:bg-slate-700 border border-paper-200 dark:border-slate-600 text-[11px] font-mono pp-tabular font-semibold text-ink-800 dark:text-slate-200">
+                          v{resolvedAppVersion}
+                        </span>
+                        {desktopInfo?.is_desktop && (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
+                            {desktopInfo.portable_mode ? '便携桌面版' : '桌面版'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-ink-500 dark:text-slate-400 mt-1">
+                        本地优先学术论文精读桌面工作台 · 启动后静默检测新版本（24h 冷却，离线完全静默）
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={() => void handleManualCheckUpdate()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent hover:bg-accent-hover text-accent-fg shadow-card disabled:opacity-55 transition-colors shrink-0 cursor-pointer"
+                  >
+                    {checkingUpdate ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>{checkingUpdate ? '正在检查...' : '检查更新'}</span>
+                  </button>
+                </div>
+
+                {/* Update Check Status Result */}
+                {updateCheckError ? (
+                  <div className="rounded-lg border border-amber-200/80 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/25 px-3 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{updateCheckError}</span>
+                  </div>
+                ) : effectiveUpdateInfo ? (
+                  <div
+                    className={`rounded-xl border p-3.5 space-y-2.5 ${
+                      effectiveUpdateInfo.status === 'ok' && effectiveUpdateInfo.has_update
+                        ? 'border-accent-border bg-accent-soft/65 dark:bg-indigo-950/25'
+                        : effectiveUpdateInfo.status === 'ok'
+                          ? 'border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/55 dark:bg-emerald-950/20'
+                          : 'border-paper-200 dark:border-slate-700 bg-paper-50/80 dark:bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {effectiveUpdateInfo.status === 'ok' && effectiveUpdateInfo.has_update ? (
+                          <Sparkles className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                        ) : effectiveUpdateInfo.status === 'ok' ? (
+                          <CheckCircle2
+                            className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Info className="w-4 h-4 text-ink-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="text-xs font-semibold text-ink-900 dark:text-slate-100">
+                          {effectiveUpdateInfo.status === 'ok' && effectiveUpdateInfo.has_update
+                            ? `发现新版本 v${effectiveUpdateInfo.latest_version}${
+                                effectiveUpdateInfo.release_name &&
+                                effectiveUpdateInfo.release_name !==
+                                  `v${effectiveUpdateInfo.latest_version}`
+                                  ? ` · ${effectiveUpdateInfo.release_name}`
+                                  : ''
+                              }`
+                            : effectiveUpdateInfo.status === 'ok'
+                              ? effectiveUpdateInfo.message || '当前已是最新版本'
+                              : effectiveUpdateInfo.message || '暂未能连接到 GitHub 更新源'}
+                        </span>
+                      </div>
+                      {effectiveUpdateInfo.published_at && (
+                        <span className="text-[11px] font-mono pp-tabular text-ink-400 dark:text-slate-400">
+                          {effectiveUpdateInfo.published_at.slice(0, 10)}
+                        </span>
+                      )}
+                    </div>
+
+                    {effectiveUpdateInfo.status === 'ok' &&
+                      effectiveUpdateInfo.has_update &&
+                      effectiveUpdateInfo.release_notes && (
+                        <div className="rounded-lg border border-line-subtle bg-surface-panel/90 px-3 py-2.5 max-h-44 overflow-y-auto">
+                          <div className="text-[10.5px] font-semibold text-ink-500 dark:text-slate-400 mb-1">
+                            更新日志摘要
+                          </div>
+                          <pre className="whitespace-pre-wrap break-words font-sans text-xs text-ink-700 dark:text-slate-200 leading-relaxed m-0">
+                            {effectiveUpdateInfo.release_notes}
+                          </pre>
+                        </div>
+                      )}
+
+                    <div className="flex items-center flex-wrap gap-2 pt-0.5">
+                      {effectiveUpdateInfo.status === 'ok' &&
+                        effectiveUpdateInfo.has_update &&
+                        effectiveUpdateInfo.assets.slice(0, 2).map((asset) => (
+                          <a
+                            key={asset.name}
+                            href={asset.download_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-xs font-medium shadow-card transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate max-w-[230px]">{asset.name}</span>
+                            {asset.size > 0 && (
+                              <span className="font-mono pp-tabular text-[10.5px] opacity-85">
+                                ({formatAssetSize(asset.size)})
+                              </span>
+                            )}
+                          </a>
+                        ))}
+
+                      {effectiveUpdateInfo.release_url && (
+                        <a
+                          href={effectiveUpdateInfo.release_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-line-strong bg-surface-panel hover:bg-surface-subtle text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {effectiveUpdateInfo.has_update
+                              ? '前往下载 / 查看 Release'
+                              : '查看 GitHub Releases'}
+                          </span>
+                        </a>
+                      )}
+
+                      {effectiveUpdateInfo.status === 'ok' &&
+                        effectiveUpdateInfo.has_update &&
+                        effectiveUpdateInfo.latest_version &&
+                        onIgnoreUpdateVersion &&
+                        !isVersionIgnored(
+                          effectiveUpdateInfo.latest_version,
+                          ignoredUpdateVersion
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onIgnoreUpdateVersion(effectiveUpdateInfo.latest_version!)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-ink-500 hover:text-ink-900 hover:bg-surface-subtle transition-colors cursor-pointer"
+                          >
+                            <span>暂不提示此版本</span>
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-ink-500 dark:text-slate-400">
+                    尚未执行本次会话更新检查，点击右上角「检查更新」可立即获取 GitHub 最新版本信息。
+                  </p>
+                )}
+              </div>
+
+              {/* Ignored Version Management */}
+              <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5 flex items-center justify-between flex-wrap gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    已忽略的更新版本
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                    {ignoredUpdateVersion
+                      ? `当前已忽略 v${ignoredUpdateVersion}，后续启动将不再提示该版本，直到发布更高版本。`
+                      : '当前未忽略任何版本。点击新版本提示中的「暂不提示此版本」后将记录在此。'}
+                  </p>
+                </div>
+                {ignoredUpdateVersion && onClearIgnoredUpdateVersion ? (
+                  <button
+                    type="button"
+                    onClick={onClearIgnoredUpdateVersion}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-300 dark:border-slate-600 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>清除忽略记录</span>
+                  </button>
+                ) : (
+                  <span className="text-xs font-mono text-ink-400 dark:text-slate-500 shrink-0">
+                    无
+                  </span>
+                )}
+              </div>
+
+              {/* Repository Link */}
+              <div className="rounded-xl border border-paper-200 dark:border-slate-700/80 bg-white dark:bg-slate-800/75 px-4 py-3.5 flex items-center justify-between flex-wrap gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-ink-900 dark:text-slate-100">
+                    开源仓库与反馈
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-slate-400 mt-0.5">
+                    github.com/Hello77world/PaperPrism
+                  </p>
+                </div>
+                <a
+                  href="https://github.com/Hello77world/PaperPrism/releases"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-300 dark:border-slate-600 bg-paper-50 dark:bg-slate-800 hover:bg-paper-100 dark:hover:bg-slate-700 text-xs font-medium text-ink-700 dark:text-slate-200 transition-colors shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>打开 Releases 页面</span>
+                </a>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex items-center justify-end gap-2 px-6 py-3.5 bg-white dark:bg-slate-900 border-t border-paper-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                className="px-5 py-2 rounded-xl text-sm font-medium bg-ink-900 dark:bg-indigo-600 text-white hover:bg-ink-700 dark:hover:bg-indigo-500 transition-colors shadow-sm cursor-pointer"
+              >
+                完成
+              </button>
+            </div>
           </div>
         ) : (
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">

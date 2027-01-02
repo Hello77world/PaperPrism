@@ -215,19 +215,19 @@ export function NodeDetailDrawer({
           <div className="text-[11px] font-semibold text-ink-700 dark:text-slate-300 mb-1">
             {domainProfile.isSurvey ? '分支要点' : '核心作用'}
           </div>
-          <p className="text-ink-700 dark:text-slate-300 leading-relaxed break-words">
+          <p className="text-[12.5px] text-ink-700 dark:text-slate-300 leading-[1.78] pp-tabular break-words">
             <MathText text={selectedNode.summary} />
           </p>
         </div>
 
         {selectedNode.details && (
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-semibold text-ink-700 dark:text-slate-300 mb-1">
               {domainProfile.isSurvey ? '代表工作与细节说明' : '实现细节与公式推导'}
             </div>
-            <p className="text-ink-600 dark:text-slate-300 leading-relaxed whitespace-pre-line break-words">
+            <div className="text-[12.5px] text-ink-700 dark:text-slate-300 leading-[1.82] pp-tabular whitespace-pre-line break-words overflow-x-auto max-w-full">
               <MathText text={selectedNode.details} />
-            </p>
+            </div>
           </div>
         )}
 

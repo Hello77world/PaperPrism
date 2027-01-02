@@ -72,7 +72,8 @@
     padding: 0;
     background-color: rgb(var(--surface-canvas));
     color: rgb(var(--color-ink-900));
-    font-family: "Segoe UI Variable Text", "Inter", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    font-family: "Inter Variable", "Inter", "Noto Sans SC Variable", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -82,7 +83,7 @@
   kbd,
   pre,
   samp {
-    font-family: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+    font-family: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Consolas", "SFMono-Regular", ui-monospace, monospace;
   }
 
   /* Universal keyboard focus indicator (WCAG 2.2 visible focus) */
@@ -110,17 +111,23 @@
   }
 }
 
-/* KaTeX typography harmony with CJK / Latin UI text */
+/* KaTeX typography harmony with Inter Variable & Noto Sans SC Variable */
 .katex {
-  font-size: 1.03em;
-  line-height: 1.35;
+  font-size: 1.02em;
+  line-height: 1.28;
+  text-rendering: auto;
+}
+
+.katex .mord.cjk_fallback {
+  font-family: "Noto Sans SC Variable", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 .katex-display {
-  margin: 0.9rem 0 !important;
-  padding: 0.25rem 0;
+  margin: 0.75rem 0 !important;
+  padding: 0.25rem 0.1rem;
   overflow-x: auto;
-  overflow-y: visible;
+  overflow-y: hidden;
+  max-width: 100%;
 }
 
 .math-fallback {
@@ -339,9 +346,53 @@ html[data-theme='dark'] .react-flow__minimap {
   transition: none !important;
 }
 
-/* Workbench pane splitter drag performance & active feedback */
+/* Workbench pane splitter drag performance & GPU ghost guide line */
 .pp-pane-shell {
   contain: layout style;
+}
+
+.pp-splitter-guide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 45;
+  display: none;
+  pointer-events: none;
+  will-change: transform;
+  border-radius: 9999px;
+  background-color: rgb(var(--accent-primary));
+  box-shadow:
+    0 0 0 2px rgb(var(--accent-primary) / 0.16),
+    0 0 12px rgb(var(--accent-primary) / 0.32);
+}
+
+/* Instant tab-deck visibility optimization (zero layout teardown on tab switch) */
+.pp-tab-deck-pane {
+  position: absolute;
+  inset: 0;
+  contain: layout style paint;
+}
+
+.pp-tab-deck-pane[data-tab-active='false'] {
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.pp-tab-deck-pane[data-tab-active='false'] .react-flow__edge-path {
+  animation-play-state: paused !important;
+}
+
+.pp-tab-deck-pane[data-tab-active='true'] {
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 10;
+}
+
+/* PDF GPU wheel-zoom zero-jank guard */
+.pp-pdf-zooming canvas,
+.pp-pdf-zooming .pdf-text-layer {
+  transition: none !important;
 }
 
 html.pp-pane-resizing .pp-resize-pane-content {

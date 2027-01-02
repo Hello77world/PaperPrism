@@ -1,9 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  type SetStateAction,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Coins,
+  ExternalLink,
   FileUp,
   GripHorizontal,
   KeyRound,
@@ -15,6 +25,7 @@ import {
   Play,
   RefreshCw,
   ScanEye,
+  Sparkles,
   StickyNote,
   X,
 } from 'lucide-react';
@@ -41,8 +52,10 @@ import type {
   RevisionMode,
   RevisionTarget,
   SearchResultItem,
+  UpdateCheckResponse,
 } from './types';
 import {
+  checkAppUpdate,
   fetchAccountBalance,
   getHealth,
   getPaperDetail,
@@ -87,6 +100,14 @@ import { usePaperLibrary } from './hooks/usePaperLibrary';
 import { useWorkbenchLayout } from './hooks/useWorkbenchLayout';
 import { useWindowFileDrop } from './hooks/useWindowFileDrop';
 import { downloadPaperMarkdown, generateBibTeX } from './lib/exportMarkdown';
+import {
+  clearIgnoredUpdateVersion,
+  getIgnoredUpdateVersion,
+  markSilentUpdateCheckDone,
+  setIgnoredUpdateVersion,
+  shouldRunSilentUpdateCheck,
+  shouldShowUpdatePrompt,
+} from './lib/updateCheck';
 import { HomePage } from './components/HomePage';
 import { formatElapsedTime, TopBar } from './components/TopBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
@@ -215,6 +236,11 @@ export default function App() {
   const [reanalyzeSurveyMode, setReanalyzeSurveyMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('model');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [ignoredUpdateVersion, setIgnoredUpdateVersionState] = useState<string | null>(() =>
+    getIgnoredUpdateVersion()
+  );
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [reanalyzeConfirmOpen, setReanalyzeConfirmOpen] = useState(false);
   const [incompletePromptOpen, setIncompletePromptOpen] = useState(false);
   const [cachedBalance, setCachedBalance] = useState<AccountBalanceResponse | null>(null);
@@ -227,7 +253,24 @@ export default function App() {
   } | null>(null);
 
   const [activePaperDetail, setActivePaperDetail] = useState<PaperDetailResponse | null>(null);
-  const [rightPaneTab, setRightPaneTab] = useState<'reading' | 'chat' | 'annotations'>('reading');
+  const [rightPaneTab, setRightPaneTabState] = useState<'reading' | 'chat' | 'annotations'>('reading');
+  const [visitedRightTabs, setVisitedRightTabs] = useState<{
+    reading: boolean;
+    chat: boolean;
+    annotations: boolean;
+  }>({ reading: true, chat: false, annotations: false });
+
+  const setRightPaneTab = useCallback(
+    (next: SetStateAction<'reading' | 'chat' | 'annotations'>) => {
+      setRightPaneTabState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        setVisitedRightTabs((v) => (v[resolved] ? v : { ...v, [resolved]: true }));
+        return resolved;
+      });
+    },
+    []
+  );
+
   const {
     pdfCollapsed,
     setPdfCollapsed,
@@ -245,6 +288,7 @@ export default function App() {
     setWorkbenchEl,
     mainColumnsRef,
     rightColRef,
+    splitterGuideRef,
     handlePdfSplitterMouseDown,
     handleDrawerSplitterMouseDown,
     handleResizeMouseDown,
@@ -262,6 +306,8 @@ export default function App() {
   const [activeHighlight, setActiveHighlight] = useState<ActiveHighlight | null>(null);
   const [highlightedNodeIds, setHighlightedNodeIds] = useState<string[]>([]);
   const [highlightedNodeGroupKey, setHighlightedNodeGroupKey] = useState<string | null>(null);
+  const highlightedNodeGroupKeyRef = useRef<string | null>(null);
+  highlightedNodeGroupKeyRef.current = highlightedNodeGroupKey;
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedInnovationId, setSelectedInnovationId] = useState<string | null>(null);
 
@@ -528,6 +574,31 @@ export default function App() {
     hydrateRunningTasks();
   }, [hydrateRunningTasks, loadDemoOptions, refreshFolders, refreshPapers]);
 
+  // Silent non-blocking update check on startup (24h cooldown; silent on offline/error/latest)
+  useEffect(() => {
+    if (!shouldRunSilentUpdateCheck()) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      checkAppUpdate(false, controller.signal)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.status === 'ok') {
+            markSilentUpdateCheckDone();
+            setUpdateInfo(res);
+          }
+        })
+        .catch(() => {
+          // Stay completely silent on offline or transient errors
+        });
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
+
   // Hydrate desktop DPAPI encrypted API keys at startup (and when pywebviewready fires)
   useEffect(() => {
     let active = true;
@@ -647,7 +718,13 @@ export default function App() {
       setLongPaperEstimateModal(null);
       pendingAnnotationIdRef.current =
         searchJump?.source_type === 'annotation' ? (searchJump.annotation_id ?? null) : null;
-      setRightPaneTab(searchJump?.source_type === 'annotation' ? 'annotations' : 'reading');
+      const initialRightTab = searchJump?.source_type === 'annotation' ? 'annotations' : 'reading';
+      setRightPaneTabState(initialRightTab);
+      setVisitedRightTabs({
+        reading: initialRightTab === 'reading',
+        chat: false,
+        annotations: initialRightTab === 'annotations',
+      });
 
       try {
         const detail = await getPaperDetail(paperId);
@@ -1053,7 +1130,7 @@ export default function App() {
       page: payload.page,
       id: Date.now(),
     });
-  }, []);
+  }, [setRightPaneTab]);
 
   const handleToggleShowPdfNoteIcons = useCallback((show: boolean) => {
     setSettings((prev) => {
@@ -1157,6 +1234,26 @@ export default function App() {
     setSettingsInitialTab('usage');
     setSettingsOpen(true);
   }, []);
+
+  const handleOpenAboutSettings = useCallback(() => {
+    setSettingsInitialTab('about');
+    setSettingsOpen(true);
+  }, []);
+
+  const handleIgnoreUpdateVersion = useCallback((version: string) => {
+    const saved = setIgnoredUpdateVersion(version);
+    setIgnoredUpdateVersionState(saved);
+    setUpdateBannerDismissed(true);
+  }, []);
+
+  const handleClearIgnoredUpdateVersion = useCallback(() => {
+    clearIgnoredUpdateVersion();
+    setIgnoredUpdateVersionState(null);
+    setUpdateBannerDismissed(false);
+  }, []);
+
+  const hasAvailableUpdateNotice = shouldShowUpdatePrompt(updateInfo, ignoredUpdateVersion);
+  const showUpdateNoticeBanner = hasAvailableUpdateNotice && !updateBannerDismissed;
 
   const handleSubmitRevision = useCallback(
     async (req: RevisePaperRequest, signal?: AbortSignal): Promise<RevisePaperResponse> => {
@@ -1525,29 +1622,38 @@ export default function App() {
     [activePaperDetail?.analysis?.suggested_questions, partialAnalysis.suggested_questions]
   );
 
-  const handleLocateTerm = (term: GlossaryTerm) => {
-    toggleHighlight(
-      `term:${term.id}`,
-      term.first_anchor ? [term.first_anchor] : [],
-      term.quote,
-      `${term.kind === 'symbol' ? effectiveDomainProfile.glossary.symbolUnitLabel : '术语'} · ${term.term}`
-    );
-  };
+  const handleLocateTerm = useCallback(
+    (term: GlossaryTerm) => {
+      toggleHighlight(
+        `term:${term.id}`,
+        term.first_anchor ? [term.first_anchor] : [],
+        term.quote,
+        `${term.kind === 'symbol' ? effectiveDomainProfile.glossary.symbolUnitLabel : '术语'} · ${term.term}`
+      );
+    },
+    [toggleHighlight, effectiveDomainProfile.glossary.symbolUnitLabel]
+  );
 
-  const handleLocateClaim = (item: InnovationItem) => {
-    setSelectedInnovationId(item.id);
-    toggleHighlight(`claim:${item.id}`, item.claim_anchors, item.quote, `声称 · ${item.title}`);
-  };
+  const handleLocateClaim = useCallback(
+    (item: InnovationItem) => {
+      setSelectedInnovationId(item.id);
+      toggleHighlight(`claim:${item.id}`, item.claim_anchors, item.quote, `声称 · ${item.title}`);
+    },
+    [toggleHighlight]
+  );
 
-  const handleLocateAblation = (item: InnovationItem) => {
-    setSelectedInnovationId(item.id);
-    toggleHighlight(
-      `ablation:${item.id}`,
-      item.ablation_anchors,
-      item.ablation_evidence,
-      `${effectiveDomainProfile.innovation.evidenceLabel} · ${item.title}`
-    );
-  };
+  const handleLocateAblation = useCallback(
+    (item: InnovationItem) => {
+      setSelectedInnovationId(item.id);
+      toggleHighlight(
+        `ablation:${item.id}`,
+        item.ablation_anchors,
+        item.ablation_evidence,
+        `${effectiveDomainProfile.innovation.evidenceLabel} · ${item.title}`
+      );
+    },
+    [toggleHighlight, effectiveDomainProfile.innovation.evidenceLabel]
+  );
 
   const handleLocateSurveyAnchor = useCallback(
     (anchor: EvidenceAnchor, familyName: string, familyId: string) => {
@@ -1561,9 +1667,9 @@ export default function App() {
     [toggleHighlight]
   );
 
-  const handleHighlightNodes = (item: InnovationItem) => {
+  const handleHighlightNodes = useCallback((item: InnovationItem) => {
     const groupKey = `inn-nodes:${item.id}`;
-    if (highlightedNodeGroupKey === groupKey) {
+    if (highlightedNodeGroupKeyRef.current === groupKey) {
       setHighlightedNodeGroupKey(null);
       setHighlightedNodeIds([]);
       return;
@@ -1574,7 +1680,7 @@ export default function App() {
     if (item.related_node_ids.length === 1) {
       setSelectedNodeId(item.related_node_ids[0]);
     }
-  };
+  }, []);
 
   const showScannedNotice =
     Boolean(activePaperDetail?.paper.is_scanned) &&
@@ -1734,6 +1840,7 @@ export default function App() {
             }
             onOpenSettings={handleOpenSettings}
             onOpenUsageSettings={handleOpenUsageSettings}
+            hasUpdateAvailable={hasAvailableUpdateNotice}
             settings={settings}
             themeMode={themeMode}
             onChangeTheme={setThemeMode}
@@ -1841,6 +1948,8 @@ export default function App() {
 
           {/* Core Resizable 3-Pane Workbench */}
           <div ref={setWorkbenchEl} className="relative flex-1 flex min-h-0 overflow-hidden">
+            {/* GPU-composited ghost guide line for zero-reflow splitter dragging */}
+            <div ref={splitterGuideRef} aria-hidden="true" className="pp-splitter-guide" />
             <div ref={mainColumnsRef} className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
               {/* Left Pane: PDF Viewer (Lazy Loaded, Collapsible) */}
               <div
@@ -1998,210 +2107,213 @@ export default function App() {
                   )}
                 </div>
 
-                <div
-                  className={
-                    rightPaneTab === 'reading'
-                      ? 'flex-1 flex flex-col min-h-0 overflow-hidden'
-                      : 'hidden'
-                  }
-                >
-                  {effectiveMeta && (
-                    <div className="pp-analysis-scope shrink-0">
-                      <Suspense fallback={null}>
-                        <SummaryBanner
-                          meta={effectiveMeta}
-                          paper={activePaperDetail.paper}
-                          paperType={effectivePaperTypeForUi}
-                          hasSurveyOverview={Boolean(effectiveSurveyOverview)}
-                          collapsed={summaryCollapsed}
-                          onCollapsedChange={handleChangeSummaryCollapsed}
-                          onGenerateSurveyOverview={
-                            activePaperDetail.analysis && !stageState.running
-                              ? handleOpenGenerateSurveyOverview
-                              : undefined
+                {/* Stacked Visibility Deck: keeps laid-out trees warm for <1ms tab switching without display:none reflow */}
+                <div className="relative flex-1 min-h-0 overflow-hidden">
+                  {visitedRightTabs.reading && (
+                    <div
+                      data-tab-active={rightPaneTab === 'reading' ? 'true' : 'false'}
+                      aria-hidden={rightPaneTab !== 'reading'}
+                      className="pp-tab-deck-pane flex flex-col min-h-0 overflow-hidden"
+                    >
+                      {effectiveMeta && (
+                        <div className="pp-analysis-scope shrink-0">
+                          <Suspense fallback={null}>
+                            <SummaryBanner
+                              meta={effectiveMeta}
+                              paper={activePaperDetail.paper}
+                              paperType={effectivePaperTypeForUi}
+                              hasSurveyOverview={Boolean(effectiveSurveyOverview)}
+                              collapsed={summaryCollapsed}
+                              onCollapsedChange={handleChangeSummaryCollapsed}
+                              onGenerateSurveyOverview={
+                                activePaperDetail.analysis && !stageState.running
+                                  ? handleOpenGenerateSurveyOverview
+                                  : undefined
+                              }
+                              onReviseSummary={
+                                activePaperDetail.analysis && !stageState.running
+                                  ? handleReviseSummary
+                                  : undefined
+                              }
+                            />
+                          </Suspense>
+                        </div>
+                      )}
+
+                      <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                        <div
+                          style={{
+                            height: innovationCollapsed
+                              ? 'calc(100% - 40px)'
+                              : 'var(--pp-graph-ratio, 64%)',
+                          }}
+                          className="pp-pane-shell pp-resize-pane-content shrink-0 min-h-[180px] overflow-hidden"
+                        >
+                          <ErrorBoundary
+                            mode="panel"
+                            title="交互方法图谱"
+                            resetKey={activePaperDetail.paper.id}
+                            onGoHome={handleGoHome}
+                          >
+                            <Suspense
+                              fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
+                            >
+                              <ArchGraph
+                                graph={effectiveGraph}
+                                domain={effectiveDomain}
+                                paperType={effectivePaperTypeForUi}
+                                innovations={effectiveInnovations}
+                                graphSettings={graphSettings}
+                                onOpenGraphSettings={handleOpenGraphSettings}
+                                suppressEscape={
+                                  settingsOpen ||
+                                  revisionModalState.open ||
+                                  Boolean(deleteTargetPaper)
+                                }
+                                highlightedNodeIds={highlightedNodeIds}
+                                selectedNodeId={selectedNodeId}
+                                activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                                onSelectNode={handleSelectNode}
+                                onLocateNode={handleLocateNode}
+                                onSelectInnovation={handleSelectInnovationFromGraph}
+                                onReviseGraph={
+                                  activePaperDetail.analysis && !stageState.running
+                                    ? handleReviseGraph
+                                    : undefined
+                                }
+                                isStreaming={stageState.running}
+                                elapsedText={
+                                  stageState.running
+                                    ? formatElapsedTime(stageState.elapsedSec)
+                                    : undefined
+                                }
+                                stageMessage={stageState.message}
+                                stoppedManually={Boolean(stageState.stoppedManually)}
+                                canResumePartial={canResumeCurrentPaper}
+                                onResumeAnalysis={handleResumeCurrentPaperAnalysis}
+                                onRestartAnalysis={handleRestartCurrentPaperAnalysis}
+                                onOpenSettings={handleOpenSettings}
+                                isDark={isDark}
+                              />
+                            </Suspense>
+                          </ErrorBoundary>
+                        </div>
+
+                        {!innovationCollapsed && (
+                          <div
+                            data-splitter="graph"
+                            onMouseDown={handleResizeMouseDown}
+                            onDoubleClick={resetGraphRatio}
+                            className="h-2 shrink-0 bg-surface-subtle/80 hover:bg-accent-soft border-y border-line-subtle cursor-row-resize flex items-center justify-center transition-colors group"
+                            title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
+                          >
+                            <GripHorizontal className="w-4 h-3 text-ink-400 group-hover:text-accent transition-colors" aria-hidden="true" />
+                          </div>
+                        )}
+
+                        <div
+                          style={innovationCollapsed ? { height: '40px' } : undefined}
+                          className={
+                            innovationCollapsed
+                              ? 'pp-analysis-scope pp-pane-shell pp-resize-pane-content shrink-0 overflow-hidden'
+                              : 'pp-analysis-scope pp-pane-shell pp-resize-pane-content min-h-[40px] flex-1 overflow-hidden'
                           }
-                          onReviseSummary={
-                            activePaperDetail.analysis && !stageState.running
-                              ? handleReviseSummary
-                              : undefined
-                          }
-                        />
-                      </Suspense>
+                        >
+                          <Suspense
+                            fallback={<WorkbenchPaneSkeleton label="正在加载创新与证据核验面板..." />}
+                          >
+                            <InnovationPanel
+                              innovations={effectiveInnovations}
+                              domain={effectiveDomain}
+                              paperType={effectivePaperTypeForUi}
+                              surveyOverview={effectiveSurveyOverview}
+                              collapsed={innovationCollapsed}
+                              onToggleCollapse={handleToggleInnovationCollapse}
+                              selectedInnovationId={selectedInnovationId}
+                              activeHighlightKey={activeHighlight?.highlightKey ?? null}
+                              activeNodeGroupKey={highlightedNodeGroupKey}
+                              onLocateClaim={handleLocateClaim}
+                              onLocateAblation={handleLocateAblation}
+                              onHighlightNodes={handleHighlightNodes}
+                              onLocateSurveyAnchor={handleLocateSurveyAnchor}
+                              onReviseInnovations={
+                                activePaperDetail.analysis && !stageState.running
+                                  ? handleReviseInnovations
+                                  : undefined
+                              }
+                              onReviseSurveyOverview={
+                                activePaperDetail.analysis && !stageState.running
+                                  ? handleReviseSurveyOverview
+                                  : undefined
+                              }
+                              isStreaming={stageState.running}
+                            />
+                          </Suspense>
+                        </div>
+                      </div>
                     </div>
                   )}
 
-                  <div ref={rightColRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                  {visitedRightTabs.chat && (
                     <div
-                      style={{
-                        height: innovationCollapsed
-                          ? 'calc(100% - 40px)'
-                          : 'var(--pp-graph-ratio, 64%)',
-                      }}
-                      className="pp-pane-shell pp-resize-pane-content shrink-0 min-h-[180px] overflow-hidden"
+                      data-tab-active={rightPaneTab === 'chat' ? 'true' : 'false'}
+                      aria-hidden={rightPaneTab !== 'chat'}
+                      className="pp-tab-deck-pane pp-analysis-scope pp-pane-shell pp-resize-pane-content overflow-hidden"
                     >
                       <ErrorBoundary
                         mode="panel"
-                        title="交互方法图谱"
+                        title="论文追问面板"
                         resetKey={activePaperDetail.paper.id}
                         onGoHome={handleGoHome}
                       >
                         <Suspense
-                          fallback={<WorkbenchPaneSkeleton label="正在加载交互方法图谱画布..." />}
+                          fallback={<WorkbenchPaneSkeleton label="正在加载论文追问对话面板..." />}
                         >
-                          <ArchGraph
-                            graph={effectiveGraph}
+                          <PaperChatPanel
+                            paperId={activePaperDetail.paper.id}
+                            paperTitle={
+                              effectiveMeta?.title ||
+                              activePaperDetail.paper.title ||
+                              activePaperDetail.paper.filename
+                            }
+                            pageCount={activePaperDetail.paper.page_count}
                             domain={effectiveDomain}
-                            paperType={effectivePaperTypeForUi}
-                            innovations={effectiveInnovations}
-                            graphSettings={graphSettings}
-                            onOpenGraphSettings={handleOpenGraphSettings}
-                            suppressEscape={
-                              settingsOpen ||
-                              revisionModalState.open ||
-                              Boolean(deleteTargetPaper)
-                            }
-                            highlightedNodeIds={highlightedNodeIds}
-                            selectedNodeId={selectedNodeId}
-                            activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                            onSelectNode={handleSelectNode}
-                            onLocateNode={handleLocateNode}
-                            onSelectInnovation={handleSelectInnovationFromGraph}
-                            onReviseGraph={
-                              activePaperDetail.analysis && !stageState.running
-                                ? handleReviseGraph
-                                : undefined
-                            }
-                            isStreaming={stageState.running}
-                            elapsedText={
-                              stageState.running
-                                ? formatElapsedTime(stageState.elapsedSec)
-                                : undefined
-                            }
-                            stageMessage={stageState.message}
-                            stoppedManually={Boolean(stageState.stoppedManually)}
-                            canResumePartial={canResumeCurrentPaper}
-                            onResumeAnalysis={handleResumeCurrentPaperAnalysis}
-                            onRestartAnalysis={handleRestartCurrentPaperAnalysis}
+                            suggestedQuestions={effectiveSuggestedQuestions}
+                            isAnalyzing={stageState.running}
+                            isActiveTab={rightPaneTab === 'chat'}
+                            settings={settings}
+                            pendingSnipImage={pendingSnipImage}
+                            onLocateAnchor={handleLocateChatAnchor}
                             onOpenSettings={handleOpenSettings}
-                            isDark={isDark}
+                            onSaveAsAnnotation={handleCreateAnnotation}
+                            onUsageUpdated={handleUsageUpdated}
+                            onSuggestedQuestionsUpdated={handleSuggestedQuestionsUpdated}
                           />
                         </Suspense>
                       </ErrorBoundary>
                     </div>
+                  )}
 
-                    {!innovationCollapsed && (
-                      <div
-                        data-splitter="graph"
-                        onMouseDown={handleResizeMouseDown}
-                        onDoubleClick={resetGraphRatio}
-                        className="h-2 shrink-0 bg-surface-subtle/80 hover:bg-accent-soft border-y border-line-subtle cursor-row-resize flex items-center justify-center transition-colors group"
-                        title="上下拖动调节架构图与创新点面板高度（双击恢复默认）"
-                      >
-                        <GripHorizontal className="w-4 h-3 text-ink-400 group-hover:text-accent transition-colors" aria-hidden="true" />
-                      </div>
-                    )}
-
+                  {visitedRightTabs.annotations && (
                     <div
-                      style={innovationCollapsed ? { height: '40px' } : undefined}
-                      className={
-                        innovationCollapsed
-                          ? 'pp-analysis-scope pp-pane-shell pp-resize-pane-content shrink-0 overflow-hidden'
-                          : 'pp-analysis-scope pp-pane-shell pp-resize-pane-content min-h-[40px] flex-1 overflow-hidden'
-                      }
+                      data-tab-active={rightPaneTab === 'annotations' ? 'true' : 'false'}
+                      aria-hidden={rightPaneTab !== 'annotations'}
+                      className="pp-tab-deck-pane pp-pane-shell pp-resize-pane-content overflow-hidden"
                     >
-                      <Suspense
-                        fallback={<WorkbenchPaneSkeleton label="正在加载创新与证据核验面板..." />}
-                      >
-                        <InnovationPanel
-                          innovations={effectiveInnovations}
-                          domain={effectiveDomain}
-                          paperType={effectivePaperTypeForUi}
-                          surveyOverview={effectiveSurveyOverview}
-                          collapsed={innovationCollapsed}
-                          onToggleCollapse={handleToggleInnovationCollapse}
-                          selectedInnovationId={selectedInnovationId}
-                          activeHighlightKey={activeHighlight?.highlightKey ?? null}
-                          activeNodeGroupKey={highlightedNodeGroupKey}
-                          onLocateClaim={handleLocateClaim}
-                          onLocateAblation={handleLocateAblation}
-                          onHighlightNodes={handleHighlightNodes}
-                          onLocateSurveyAnchor={handleLocateSurveyAnchor}
-                          onReviseInnovations={
-                            activePaperDetail.analysis && !stageState.running
-                              ? handleReviseInnovations
-                              : undefined
-                          }
-                          onReviseSurveyOverview={
-                            activePaperDetail.analysis && !stageState.running
-                              ? handleReviseSurveyOverview
-                              : undefined
-                          }
-                          isStreaming={stageState.running}
+                      <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载批注与笔记面板..." />}>
+                        <AnnotationPanel
+                          annotations={annotations}
+                          loading={loadingAnnotations}
+                          pageCount={activePaperDetail.paper.page_count}
+                          activeAnnotationId={activeAnnotationId}
+                          onSelectAnnotation={handleSelectAnnotationFromPanel}
+                          onCreateAnnotation={handleCreateAnnotation}
+                          onUpdateAnnotation={handleUpdateAnnotation}
+                          onDeleteAnnotation={handleDeleteAnnotation}
                         />
                       </Suspense>
                     </div>
-                  </div>
-                </div>
-
-                <div
-                  className={
-                    rightPaneTab === 'chat'
-                      ? 'pp-analysis-scope pp-pane-shell pp-resize-pane-content flex-1 min-h-0 overflow-hidden'
-                      : 'hidden'
-                  }
-                >
-                  <ErrorBoundary
-                    mode="panel"
-                    title="论文追问面板"
-                    resetKey={activePaperDetail.paper.id}
-                    onGoHome={handleGoHome}
-                  >
-                    <Suspense
-                      fallback={<WorkbenchPaneSkeleton label="正在加载论文追问对话面板..." />}
-                    >
-                      <PaperChatPanel
-                        paperId={activePaperDetail.paper.id}
-                        paperTitle={
-                          effectiveMeta?.title ||
-                          activePaperDetail.paper.title ||
-                          activePaperDetail.paper.filename
-                        }
-                        pageCount={activePaperDetail.paper.page_count}
-                        domain={effectiveDomain}
-                        suggestedQuestions={effectiveSuggestedQuestions}
-                        isAnalyzing={stageState.running}
-                        isActiveTab={rightPaneTab === 'chat'}
-                        settings={settings}
-                        pendingSnipImage={pendingSnipImage}
-                        onLocateAnchor={handleLocateChatAnchor}
-                        onOpenSettings={handleOpenSettings}
-                        onSaveAsAnnotation={handleCreateAnnotation}
-                        onUsageUpdated={handleUsageUpdated}
-                        onSuggestedQuestionsUpdated={handleSuggestedQuestionsUpdated}
-                      />
-                    </Suspense>
-                  </ErrorBoundary>
-                </div>
-
-                <div
-                  className={
-                    rightPaneTab === 'annotations'
-                      ? 'pp-pane-shell pp-resize-pane-content flex-1 min-h-0 overflow-hidden'
-                      : 'hidden'
-                  }
-                >
-                  <Suspense fallback={<WorkbenchPaneSkeleton label="正在加载批注与笔记面板..." />}>
-                    <AnnotationPanel
-                      annotations={annotations}
-                      loading={loadingAnnotations}
-                      pageCount={activePaperDetail.paper.page_count}
-                      activeAnnotationId={activeAnnotationId}
-                      onSelectAnnotation={handleSelectAnnotationFromPanel}
-                      onCreateAnnotation={handleCreateAnnotation}
-                      onUpdateAnnotation={handleUpdateAnnotation}
-                      onDeleteAnnotation={handleDeleteAnnotation}
-                    />
-                  </Suspense>
+                  )}
                 </div>
               </div>
             </div>
@@ -2367,8 +2479,75 @@ export default function App() {
             onChangeShowPdfNoteIcons={handleToggleShowPdfNoteIcons}
             analysisTextSize={analysisTextSize}
             onChangeAnalysisTextSize={handleChangeAnalysisTextSize}
+            updateInfo={updateInfo}
+            ignoredUpdateVersion={ignoredUpdateVersion}
+            onUpdateInfoChange={setUpdateInfo}
+            onIgnoreUpdateVersion={handleIgnoreUpdateVersion}
+            onClearIgnoredUpdateVersion={handleClearIgnoredUpdateVersion}
           />
         </Suspense>
+      )}
+
+      {/* Restrained Non-Intrusive New Version Notice (Only when newer & not ignored) */}
+      {showUpdateNoticeBanner && updateInfo?.latest_version && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-40 max-w-[360px] rounded-xl border border-accent-border bg-surface-elevated/95 backdrop-blur-md shadow-popover px-3.5 py-2.5 text-xs text-ink-800 dark:text-slate-100"
+        >
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-6 h-6 rounded-lg bg-accent-soft border border-accent-border flex items-center justify-center text-accent shrink-0">
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <div className="font-semibold text-ink-900 dark:text-slate-100 truncate">
+                  发现新版本 v{updateInfo.latest_version}
+                </div>
+                <div className="text-[11px] text-ink-500 dark:text-slate-400 pp-tabular">
+                  当前 v{updateInfo.current_version}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUpdateBannerDismissed(true)}
+              className="p-0.5 rounded text-ink-400 hover:text-ink-900 dark:hover:text-slate-100 transition-colors shrink-0 cursor-pointer"
+              aria-label="暂时收起本次提示"
+              title="本次会话暂时收起"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="mt-2.5 flex items-center flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={handleOpenAboutSettings}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg font-medium text-[11px] shadow-card transition-colors cursor-pointer"
+            >
+              <span>查看详情</span>
+            </button>
+            {updateInfo.release_url && (
+              <a
+                href={updateInfo.release_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line-strong bg-surface-panel hover:bg-surface-subtle text-ink-700 dark:text-slate-200 font-medium text-[11px] transition-colors"
+              >
+                <span>前往更新</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => handleIgnoreUpdateVersion(updateInfo.latest_version!)}
+              className="ml-auto px-2 py-1 rounded-lg text-[11px] text-ink-500 hover:text-ink-900 dark:hover:text-slate-100 hover:bg-surface-subtle transition-colors cursor-pointer"
+            >
+              暂不提示此版本
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Long Paper Token & Cost Pre-Analysis Confirmation Modal */}

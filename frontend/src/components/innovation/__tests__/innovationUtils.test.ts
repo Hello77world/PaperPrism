@@ -6,7 +6,7 @@ import {
   filterInnovations,
   getFallbackVerificationReason,
   getInnovationLinkState,
-  hasInnovationRisk,
+  hasInnovationScopeNote,
 } from '../innovationUtils';
 
 const SAMPLE_ITEMS: InnovationItem[] = [
@@ -61,28 +61,28 @@ const SAMPLE_ITEMS: InnovationItem[] = [
 ];
 
 describe('innovationUtils stats and filtering', () => {
-  it('computes accurate verified, unverified, and risk counts', () => {
+  it('computes accurate verified, unverified, and scope-note counts', () => {
     const stats = computeInnovationStats(SAMPLE_ITEMS);
     expect(stats).toEqual({
       total: 4,
       verified: 2,
       unverified: 2,
-      risk: 3,
+      withScopeNote: 3,
     });
   });
 
-  it('detects explicit limitation/cost risk items cleanly', () => {
-    expect(hasInnovationRisk(SAMPLE_ITEMS[0])).toBe(true);
-    expect(hasInnovationRisk(SAMPLE_ITEMS[1])).toBe(false);
+  it('detects explicit scope-boundary/prerequisite notes cleanly', () => {
+    expect(hasInnovationScopeNote(SAMPLE_ITEMS[0])).toBe(true);
+    expect(hasInnovationScopeNote(SAMPLE_ITEMS[1])).toBe(false);
     expect(
-      hasInnovationRisk({
+      hasInnovationScopeNote({
         ...SAMPLE_ITEMS[1],
         limitations_or_cost: '   ',
       })
     ).toBe(false);
   });
 
-  it('filters innovations by all, verified, unverified, and risk', () => {
+  it('filters innovations by all, verified, and unverified', () => {
     expect(filterInnovations(SAMPLE_ITEMS, 'all')).toHaveLength(4);
     expect(filterInnovations(SAMPLE_ITEMS, 'verified').map((i) => i.id)).toEqual([
       'inn-1',
@@ -90,11 +90,6 @@ describe('innovationUtils stats and filtering', () => {
     ]);
     expect(filterInnovations(SAMPLE_ITEMS, 'unverified').map((i) => i.id)).toEqual([
       'inn-2',
-      'inn-4',
-    ]);
-    expect(filterInnovations(SAMPLE_ITEMS, 'risk').map((i) => i.id)).toEqual([
-      'inn-1',
-      'inn-3',
       'inn-4',
     ]);
   });

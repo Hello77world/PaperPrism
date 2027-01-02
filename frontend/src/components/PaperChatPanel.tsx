@@ -799,7 +799,7 @@ export interface RichMathMarkdownProps {
   onLocateAnchor?: (anchor: ChatAnchor) => void;
 }
 
-export function RichMathMarkdown({
+export const RichMathMarkdown = memo(function RichMathMarkdown({
   content,
   anchors,
   onLocateAnchor,
@@ -1173,7 +1173,7 @@ export function RichMathMarkdown({
       })}
     </div>
   );
-}
+});
 
 export const PaperChatPanel = memo(function PaperChatPanel({
   paperId,

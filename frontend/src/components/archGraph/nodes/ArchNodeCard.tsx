@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Flame, Snowflake } from 'lucide-react';
-import { MathText } from '../../MathText';
+import { formatPlainMathForTooltip, MathText } from '../../MathText';
 import {
   compactFormulaPill,
   extractOneLineRole,
@@ -37,9 +37,13 @@ export const ArchNodeCard = memo(function ArchNodeCard({ data }: NodeProps<ArchF
   const hasShapes = hasMeaningfulShape(archNode.in_shape, archNode.out_shape);
 
   const hoverDetails = [
-    archNode.summary?.trim(),
-    hasShapes ? `维度: ${archNode.in_shape || '—'} → ${archNode.out_shape || '—'}` : null,
-    archNode.formula_ref?.trim() ? `公式/定位: ${archNode.formula_ref.trim()}` : null,
+    archNode.summary?.trim() ? formatPlainMathForTooltip(archNode.summary.trim()) : null,
+    hasShapes
+      ? `维度: ${formatPlainMathForTooltip(archNode.in_shape || '—')} → ${formatPlainMathForTooltip(archNode.out_shape || '—')}`
+      : null,
+    archNode.formula_ref?.trim()
+      ? `公式/定位: ${formatPlainMathForTooltip(archNode.formula_ref.trim())}`
+      : null,
   ]
     .filter(Boolean)
     .join('\n');
